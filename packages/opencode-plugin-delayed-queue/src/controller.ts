@@ -72,6 +72,8 @@ export type DelayedQueueControllerOptions = {
   readonly timers?: DelayedQueueTimers
   readonly isBusy: (sessionID: string) => Promise<boolean>
   readonly parentOf: (sessionID: string) => Promise<string | undefined>
+  /** Whether this instance owns the session. Sessions in other folders must never be delivered here. */
+  readonly owns?: (sessionID: string) => Promise<boolean>
   readonly deliver: (sessionID: string, item: DelayedQueueItem) => Promise<void>
   readonly save: (sessionID: string, state: PersistedDelayedQueue) => Promise<void>
   readonly onChange: (status: DelayedQueueStatus) => void
@@ -91,6 +93,7 @@ type State = {
   failures: number
   lastError?: string
   resumePending: boolean
+  lastSnapshot?: string
 }
 
 const MAX_DELIVERY_FAILURES = 3
@@ -173,7 +176,7 @@ export class DelayedQueueController {
       state.updatedAt = this.now()
       await this.replaceJobs(sessionID, jobs)
       if (first) await this.changed(state)
-      else this.options.onChange(this.snapshot(state))
+      else this.emitIfChanged(state)
       await this.kickLocked(state)
       return this.snapshot(state)
     })
@@ -255,7 +258,10 @@ export class DelayedQueueController {
       this.releasePromptPause(state)
       for (const other of this.states.values()) {
         if (other.sessionID === sessionID || other.items.length === 0 || other.paused) continue
-        this.scheduleRecheck(other.sessionID)
+        // Only an ancestor waiting on this session's work should be rechecked. Scheduling a
+        // recheck for every queued session lets an unrelated session's idle boundary deliver
+        // another session's message without that session ever becoming idle.
+        if (await this.isDescendant(sessionID, other.sessionID)) this.scheduleRecheck(other.sessionID)
       }
       if (state.paused || state.items.length === 0 || state.delivering) {
         await this.changed(state)
@@ -347,9 +353,14 @@ export class DelayedQueueController {
     for (const state of this.states.values()) {
       if (state.items.length === 0) continue
       state.observed = true
-      if (!state.paused) this.scheduleRecheck(state.sessionID)
+      const relevant =
+        info.sessionID === state.sessionID ||
+        (this.options.waitDescendants &&
+          (this.knownDescendant(info.sessionID, state.sessionID) ||
+            (info.childSessionID !== undefined && this.knownDescendant(info.childSessionID, state.sessionID))))
+      if (relevant && !state.paused) this.scheduleRecheck(state.sessionID)
+      this.emitIfChanged(state)
     }
-    for (const state of this.states.values()) this.options.onChange(this.snapshot(state))
   }
 
   async onSessionDeleted(sessionID: string): Promise<void> {
@@ -508,14 +519,22 @@ export class DelayedQueueController {
 
   private async deliverLocked(state: State, item: DelayedQueueItem, atIdle = false): Promise<void> {
     if (this.disposed || state.delivering) return
+    if (!(await this.safeOwns(state.sessionID))) {
+      // A session opened in another folder is never consumed by this instance.
+      this.cancelRecheck(state.sessionID)
+      return
+    }
     if (!atIdle && (await this.safeBusy(state.sessionID))) {
       this.scheduleRecheck(state.sessionID)
       return
     }
     state.delivering = true
+    // Claim the item before calling the server. Delivery reuses the stable item id, which the
+    // server inbox deduplicates, so a rejected call can never leave an accepted prompt queued
+    // for a second send.
+    state.items = state.items.filter((entry) => entry.id !== item.id)
     try {
       await this.options.deliver(state.sessionID, item)
-      state.items = state.items.filter((entry) => entry.id !== item.id)
       state.failures = 0
       state.lastError = undefined
       state.updatedAt = this.now()
@@ -525,15 +544,29 @@ export class DelayedQueueController {
       state.lastError = error instanceof Error ? error.message : String(error)
       state.updatedAt = this.now()
       this.options.onError(error, state.sessionID)
-      if (state.failures >= MAX_DELIVERY_FAILURES) {
+      if (state.failures < MAX_DELIVERY_FAILURES) {
+        // Retry with the same id so an already-accepted prompt is not sent twice.
+        state.items.unshift(item)
+        this.scheduleRecheck(state.sessionID)
+      } else {
+        state.items.unshift(item)
         state.paused = true
         state.pauseReason = "delivery"
-      } else {
-        this.scheduleRecheck(state.sessionID)
       }
       await this.changed(state)
     } finally {
       state.delivering = false
+      this.emitIfChanged(state)
+    }
+  }
+
+  private async safeOwns(sessionID: string): Promise<boolean> {
+    if (!this.options.owns) return true
+    try {
+      return await this.options.owns(sessionID)
+    } catch (error) {
+      this.options.onError(error, sessionID)
+      return false
     }
   }
 
@@ -674,7 +707,25 @@ export class DelayedQueueController {
     } catch (error) {
       this.options.onError(error, state.sessionID)
     }
-    this.options.onChange(this.snapshot(state))
+    this.emitIfChanged(state)
+  }
+
+  /** Repaint only when user-visible status actually changed; identical snapshots cause terminal flicker. */
+  private emitIfChanged(state: State): void {
+    const status = this.snapshot(state)
+    const key = JSON.stringify({
+      sessionID: status.sessionID,
+      paused: status.paused,
+      pauseReason: status.pauseReason,
+      items: status.items,
+      waitingFor: status.waitingFor,
+      observed: status.observed,
+      delivering: status.delivering,
+      lastError: status.lastError,
+    })
+    if (state.lastSnapshot === key) return
+    state.lastSnapshot = key
+    this.options.onChange(status)
   }
 
   private async withLock<T>(sessionID: string, run: () => Promise<T>): Promise<T> {

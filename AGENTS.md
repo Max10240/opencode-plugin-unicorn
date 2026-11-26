@@ -29,6 +29,12 @@ Before consulting OpenCode source, update the checkout at `/Users/max/daily/open
 - Switches follow the existing `features` pattern. Disabling one plugin must not affect another. Plugins with server
   and TUI entries must honor the corresponding switch on both sides.
 
+## Multiple Concurrent Working Sessions
+
+Plugins must assume users may have several OpenCode instances working in different folders at the same time, so scope
+persisted state, event watchers, and message delivery to the owning instance and session instead of relying on
+process-wide globals.
+
 ## TUI Input Panels
 
 - A panel with any text input must not bind printable single-character shortcuts, regardless of focus.

@@ -4,6 +4,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { LLMock } from "@copilotkit/aimock"
+import { MESSAGE_SUFFIX } from "../src/setup.js"
 import { packWorkspace } from "../../../scripts/test-artifacts.mjs"
 import type { Archive } from "../../../scripts/test-artifacts.mjs"
 
@@ -208,8 +209,8 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
     // Release the target's tool call only after both delivery modes are queued.
     await writeFile(path.join(workspaceB, "target-busy.marker"), "ready")
 
-    const expectedSteer = `Message from <${steerSender.id}>: ${steerMessage}`
-    const expectedQueue = `Message from <${queueSender.id}>: ${queueMessage}`
+    const expectedSteer = `Message from <${steerSender.id}>${MESSAGE_SUFFIX}: ${steerMessage}`
+    const expectedQueue = `Message from <${queueSender.id}>${MESSAGE_SUFFIX}: ${queueMessage}`
     try {
       await waitFor(async () => {
         const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(

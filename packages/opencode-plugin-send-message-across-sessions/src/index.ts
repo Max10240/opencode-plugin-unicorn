@@ -6,5 +6,5 @@ export default Plugin.define({
   setup: setupSendMessageAcrossSessions,
 })
 
-export { MESSAGE_PREFIX, setupSendMessageAcrossSessions } from "./setup.js"
+export { MESSAGE_PREFIX, MESSAGE_SUFFIX, setupSendMessageAcrossSessions } from "./setup.js"
 export { listOnlineSessions } from "./session-directory.js"

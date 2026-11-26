@@ -9,7 +9,8 @@ const MAX_SCAN_PAGES = 100
 let processBoot: string | undefined
 const boot = () => (processBoot ??= crypto.randomUUID())
 
-type PluginContext = Pick<Context, "session" | "storage" | "event" | "rpc" | "options">
+type PluginContext = Pick<Context, "session" | "storage" | "event" | "rpc" | "options" | "command" | "location">
+const SLASH_NAMES = ["delayed-queue", "delay", "dq"] as const
 
 type IdleWork = {
   readonly kind: string
@@ -63,6 +64,7 @@ export async function setupDelayedQueue(context: PluginContext) {
     now: () => Date.now(),
     isBusy: async (sessionID) => isSessionBusy(await context.session.get({ sessionID })),
     parentOf: async (sessionID) => (await context.session.get({ sessionID })).parentID,
+    owns: async (sessionID) => ownsSession(context, await context.session.get({ sessionID })),
     deliver: async (sessionID, item) => {
       await context.session.prompt({
         sessionID,
@@ -130,6 +132,26 @@ export async function setupDelayedQueue(context: PluginContext) {
     })
   }
 
+  // The current TUI resolves slash commands only from the server command catalog, so a keymap
+  // slash command alone is never expanded when typed in the composer. Register the same names
+  // as server commands so `/delayed-queue <message>` queues the text instead of sending it.
+  const commandRegistration =
+    typeof context.command?.transform === "function"
+      ? await context.command.transform((editor) => {
+          for (const name of SLASH_NAMES) {
+            editor.add({
+              name,
+              description:
+                "Queue a delayed message for this session; it runs after the current turn and its background work finish",
+              execute: async (input) => {
+                const text = input.prompt.text.trim()
+                if (text) await controller.enqueue(input.sessionID, text)
+              },
+            })
+          }
+        })
+      : undefined
+
   const abort = new AbortController()
   void watchEvents(context, controller, abort.signal)
   if (loaded > 0) console.info(`Delayed queue restored ${loaded} session(s)`)
@@ -139,6 +161,7 @@ export async function setupDelayedQueue(context: PluginContext) {
     controller.dispose()
     await idleHook.dispose()
     await promptHook.dispose()
+    await commandRegistration?.dispose()
     await registration.dispose()
   }
 }
@@ -156,6 +179,22 @@ function isSessionBusy(info: { readonly time?: { readonly busy?: number; readonl
   const idle = info?.time?.idle
   if (idle === undefined) return true
   return busy > idle
+}
+
+/**
+ * Plugin storage is shared across folders, so a queue entry found in storage may belong to a
+ * session owned by a different OpenCode instance. Only the instance loaded at that session's
+ * directory may hydrate or deliver it.
+ */
+function ownsSession(
+  context: Pick<PluginContext, "location">,
+  info: { readonly location?: { readonly directory?: string } } | undefined | null,
+): boolean {
+  const own = context.location
+  if (own === undefined) return true
+  const directory = info?.location?.directory
+  if (directory === undefined) return false
+  return directory === own.directory || directory === own.project?.canonical
 }
 
 function storageKey(sessionID: string): string {
@@ -188,12 +227,14 @@ async function loadStored(context: PluginContext, controller: DelayedQueueContro
       if (!state) continue
       const sessionID = entry.key.slice(STORAGE_PREFIX.length)
       if (!sessionID) continue
+      let info: Awaited<ReturnType<typeof context.session.get>>
       try {
-        await context.session.get({ sessionID: sessionID as never })
+        info = await context.session.get({ sessionID: sessionID as never })
       } catch (error) {
         console.warn(`Delayed queue skipped a missing session ${sessionID}: ${describe(error)}`)
         continue
       }
+      if (!ownsSession(context, info)) continue
       controller.hydrate(sessionID, state)
       loaded++
     }

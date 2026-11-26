@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool"
-import { MESSAGE_PREFIX, REPLY_REQUEST, SEND_TOOL_DESCRIPTION, setupSendMessageAcrossSessions } from "../src/setup.js"
+import { MESSAGE_PREFIX, MESSAGE_SUFFIX, REPLY_REQUEST, SEND_TOOL_DESCRIPTION, setupSendMessageAcrossSessions } from "../src/setup.js"
 import { listOnlineSessionsAcrossContexts, resetSessionDirectoryForTests } from "../src/session-directory.js"
 
 beforeEach(() => resetSessionDirectoryForTests())
@@ -71,12 +71,12 @@ test("uses steer delivery by default and supports an explicit queue", async () =
 
     const defaultResult = await send(registered, { target_session_id: TARGET_ID, message: "default", need_reply: false })
     expect(prompts[0]).toMatchObject({ sessionID: TARGET_ID, delivery: "steer" })
-    expect(prompts[0]?.text).toBe(`${MESSAGE_PREFIX} <${SENDER_ID}>: default`)
+    expect(prompts[0]?.text).toBe(`${MESSAGE_PREFIX} <${SENDER_ID}>${MESSAGE_SUFFIX}: default`)
     expect(defaultResult.metadata).toMatchObject({ sent: true, delivery: "steer" })
 
     await send(registered, { target_session_id: TARGET_ID, message: "queued", need_reply: true, delivery: "queue" })
     expect(prompts[1]).toMatchObject({ sessionID: TARGET_ID, delivery: "queue" })
-    expect(prompts[1]?.text).toBe(`${MESSAGE_PREFIX} <${SENDER_ID}>: queued${REPLY_REQUEST}`)
+    expect(prompts[1]?.text).toBe(`${MESSAGE_PREFIX} <${SENDER_ID}>${MESSAGE_SUFFIX}: queued${REPLY_REQUEST}`)
     expect(prompts[1]?.text).toContain("\n\n---\n")
     expect(prompts[1]?.text).toContain("send_message_across_sessions")
     expect(prompts[1]?.text).toContain("target_session_id")
