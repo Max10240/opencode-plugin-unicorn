@@ -23,7 +23,6 @@ async function startNotepad() {
     const sessionID = await createSession(e2e, "Notepad-TUI-E2E")
     const tui = createTui(e2e, sessionID, "notepad-tui", { width: 160, height: 48 })
     await tui.waitFor("Notepad-TUI-E2E", "the TUI did not start")
-    await Bun.sleep(1_000)
     await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "session agent and model did not settle", 30_000)
     await openNotepad(tui)
     return { e2e, tui }
@@ -38,7 +37,14 @@ async function openNotepad(tui: Awaited<ReturnType<typeof startNotepad>>["tui"])
   await tui.waitFor("session, folder, and global notes", "the notepad command did not appear", 10_000)
   tui.send(["Enter"])
   await tui.waitFor("Search in Current Session", "the notepad panel did not open")
-  await Bun.sleep(300)
+  await tui.waitFor("New note in Current Session", "the notepad panel did not finish rendering")
+  // The panel focuses its search input on a short timer after mounting.
+  await Bun.sleep(100)
+}
+
+async function closeNotepad(tui: Tui) {
+  tui.send(["Escape"])
+  await tui.waitUntil(() => !tui.pane().includes("New note in Current Session"), "the notepad panel did not close")
 }
 
 function promptRequest(e2e: Awaited<ReturnType<typeof startNotepad>>["e2e"], text: string) {
@@ -94,19 +100,17 @@ test.serial("quick create, scope switching, placeholders, and list navigation", 
     expect(rules[0]?.length).toBeGreaterThan(60)
     expect(rules[1]?.length).toBe(rules[0]?.length)
     tui.send(["Tab"])
-    await Bun.sleep(150)
+    await Bun.sleep(100)
     expect(underlineLines(tui.pane())).toEqual(rules)
     tui.send(["Tab"])
-    await Bun.sleep(150)
+    await Bun.sleep(100)
 
     // Search Enter is intentionally unbound and must not open the editor.
     tui.send(["Enter"])
-    await Bun.sleep(300)
-    expect(tui.pane()).not.toContain("Edit note")
-
     // The search box starts focused and printable characters filter the list.
     tui.type("NOTE")
     await tui.waitFor("No notes match in Current Session", "typing did not filter the list")
+    expect(tui.pane()).not.toContain("Edit note")
     tui.send(["BSpace", "BSpace", "BSpace", "BSpace"])
     await tui.waitFor("No notes in Current Session yet", "clearing the search did not restore the empty state")
 
@@ -117,7 +121,6 @@ test.serial("quick create, scope switching, placeholders, and list navigation", 
     tui.send(["M-Enter"])
     tui.type("SECOND_LINE")
     tui.send(["Enter"])
-    await Bun.sleep(300)
     await tui.waitFor("session ·", "enter in the create box did not create a note")
     expect(tui.pane()).not.toContain("Edit note")
 
@@ -160,14 +163,14 @@ test.serial("quick create, scope switching, placeholders, and list navigation", 
     tui.send(["C-a"])
     await tui.waitFor("Show notes in Current Directory", "ctrl+a did not return to the session scope")
     await tui.waitFor("SESSION_NOTE_ALPHA SECOND_LINE", "the session note did not return")
-    await Bun.sleep(200)
+    await tui.waitUntil(() => !tui.pane().includes("GLOBAL_NOTE_GAMMA"), "the global note leaked into the session scope")
+    await tui.waitUntil(() => !tui.pane().includes("DIRECTORY_NOTE_BETA!"), "the directory note leaked into the session scope")
     expect(tui.pane()).not.toContain("GLOBAL_NOTE_GAMMA")
     expect(tui.pane()).not.toContain("DIRECTORY_NOTE_BETA!")
 
     // A new note is selected first; Down moves to the older note.
     tui.type("SESSION_NOTE_DELTA")
     tui.send(["Enter"])
-    await Bun.sleep(300)
     await tui.waitFor("SESSION_NOTE_DELTA", "the second session note was not created")
     tui.send(["Down"])
     tui.send(["C-d"])
@@ -191,7 +194,6 @@ test.serial("goal note is first, protected, and injected into session context", 
     await Bun.sleep(100)
     tui.type("GOAL_CONTEXT_ALPHA")
     tui.send(["Enter"])
-    await Bun.sleep(300)
     await tui.waitFor("session ·", "the goal note was not created")
     tui.send(["C-t"])
     await tui.waitFor("🎯 GOAL_CONTEXT_ALPHA", "ctrl+t did not mark the goal")
@@ -206,20 +208,18 @@ test.serial("goal note is first, protected, and injected into session context", 
     // The goal stays first even when the search query does not match it.
     tui.type("OTHER_CONTEXT_BETA")
     tui.send(["Enter"])
-    await Bun.sleep(300)
     await tui.waitFor("OTHER_CONTEXT_BETA", "the second note was not created")
     tui.send(["Tab"])
     await Bun.sleep(100)
     tui.type("NO_MATCH_QUERY")
-    await Bun.sleep(200)
+    await tui.waitUntil(() => !tui.pane().includes("OTHER_CONTEXT_BETA"), "the filter did not hide the non-matching note")
     expect(tui.pane()).toContain("GOAL_CONTEXT_ALPHA")
     expect(tui.pane()).not.toContain("OTHER_CONTEXT_BETA")
     tui.send(["BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace"])
     await tui.waitFor("Search in Current Session", "clearing the search did not restore the placeholder")
 
     // The goal reaches the next model request as session context.
-    tui.send(["Escape"])
-    await Bun.sleep(300)
+    await closeNotepad(tui)
     const first = await sendPrompt(e2e, tui, "GOAL_TEST_PROMPT")
     expect(first).toBeDefined()
     const firstPayload = JSON.stringify(first?.messages)
@@ -239,13 +239,11 @@ test.serial("goal note is first, protected, and injected into session context", 
     tui.send(["C-a"])
     await tui.waitFor("Show notes in Current Session", "scope did not reach global")
     tui.send(["C-t"])
-    await Bun.sleep(300)
-    expect(tui.pane()).toContain("🎯 OTHER_CONTEXT_BETA")
     tui.send(["C-a"])
     await tui.waitFor("Show notes in Current Directory", "scope did not return to the session")
+    expect(tui.pane()).toContain("🎯 OTHER_CONTEXT_BETA")
 
-    tui.send(["Escape"])
-    await Bun.sleep(300)
+    await closeNotepad(tui)
     const second = await sendPrompt(e2e, tui, "GOAL_TEST_PROMPT_2")
     expect(second).toBeDefined()
     const secondPayload = JSON.stringify(second?.messages)

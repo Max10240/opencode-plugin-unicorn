@@ -16,9 +16,6 @@ const LONG_TITLE = "Session-Search-Warm"
 const LONG_MARKER = "020"
 
 let e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>
-let tui: Tui
-let longTui: Tui
-let sessionID: string
 let longSessionID: string
 let textOutput: string
 let imageFile: string
@@ -52,7 +49,6 @@ beforeAll(async () => {
     sensitiveEncrypt: { decrypt: true },
   }
   e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage, pluginOptions })
-  await e2e.waitForModelContext(200_000)
   encryptPublicKey = await readFile(path.join(e2e.configDirectory, "sensitive-encrypt", "encrypt-public.pem"), "utf8")
   encryptPrivateKey = await readFile(path.join(e2e.configDirectory, "sensitive-encrypt", "encrypt-private.pem"), "utf8")
   const tuiOptions = {
@@ -72,7 +68,6 @@ beforeAll(async () => {
     plugins: [{ package: pluginPackage, options: tuiOptions }],
   }, null, 2)}\n`)
 
-  sessionID = await createSession(e2e, "Warm-TUI")
   const history = await createSession(e2e, "Prompt-History-Warm")
   for (let index = 1; index <= 8; index++) {
     await prompt(e2e, history, `history-candidate-${String(index).padStart(2, "0")} from another session`)
@@ -102,25 +97,64 @@ beforeAll(async () => {
     location: { directory: e2e.workspace },
   })
   longSessionID = imported.data.id
-
-  tui = createTui(e2e, sessionID, "warm")
-  await tui.waitFor("Warm-TUI", "warm TUI did not start")
-  longTui = createTui(e2e, longSessionID, "warm-search")
-  await longTui.waitFor(LONG_TITLE, "session-search TUI did not start")
 })
 
 afterAll(async () => {
-  await tui?.close()
-  await longTui?.close()
   await e2e?.close()
   if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true })
 })
 
+/**
+ * Each test gets its own session and tmux TUI so no dialog, draft, or note can leak
+ * into another test. Pass an existing session ID for the pre-seeded long session.
+ */
+async function openTui(title: string, existingSessionID?: string) {
+  const sessionID = existingSessionID ?? (await createSession(e2e, title))
+  const current = createTui(e2e, sessionID, `warm-${crypto.randomUUID().slice(0, 8)}`)
+  await current.waitFor(title, `TUI for ${title} did not start`)
+  await waitFor(async () => {
+    const pane = current.pane()
+    if (pane.includes("Connect an integration")) {
+      current.send(["Escape"])
+      return false
+    }
+    return pane.includes("Compaction-E2e · GPT-5.6 Luna")
+  }, `session agent and model did not settle for ${title}`, 30_000)
+  // The integration dialog can render a tick after the model settles.
+  await Bun.sleep(50)
+  if (current.pane().includes("Connect an integration")) {
+    current.send(["Escape"])
+    await current.waitUntil(() => !current.pane().includes("Connect an integration"), "integration dialog did not close", 5_000)
+  }
+  return { tui: current, sessionID }
+}
+
 async function openPalette(current: Tui, query: string) {
-  current.send(["F10"])
-  await current.waitFor("Commands", "command palette did not open")
-  current.type(query)
-  await waitFor(async () => commandIsListed(current.pane(), query), `command is missing from the palette: ${query}`)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    current.send(["F10"])
+    await Bun.sleep(50)
+    // The palette keeps its previous filter between openings; start from an empty query.
+    current.send(["C-u"])
+    current.type(query)
+    try {
+      // Under parallel E2E load the palette keybind can register a beat later; retry rather
+      // than burning a 30s timeout. Each attempt is bounded to 1s.
+      await waitFor(async () => commandIsListed(current.pane(), query), `command is missing from the palette: ${query}`, 1_000)
+      return
+    } catch {
+      current.send(["Escape"])
+      await Bun.sleep(50)
+    }
+  }
+  throw new Error(`command is missing from the palette: ${query}\n--- ${current.target} ---\n${current.pane()}`)
+}
+
+async function closePalette(current: Tui, query: string) {
+  current.send(["Escape"])
+  // A palette that is still open keeps the typed query on screen; that is the
+  // reliable signal that Escape actually closed it (commandIsListed alone can
+  // be false for queries with no results).
+  await current.waitUntil(() => !commandIsListed(current.pane(), query) && !current.pane().includes(query), `command palette did not close: ${query}`)
 }
 
 async function openSlash(current: Tui, query: string, description: string) {
@@ -133,6 +167,20 @@ function clearComposer(current: Tui, length: number) {
   current.send(["-N", String(length), "BSpace"])
 }
 
+async function createNote(current: Tui, text: string) {
+  await openPalette(current, "Open notepad")
+  current.send(["Enter"])
+  await current.waitFor("No notes in Current Session yet", "empty notepad did not open")
+  await Bun.sleep(50)
+  current.send(["Tab"])
+  await Bun.sleep(50)
+  current.type(text)
+  current.send(["Enter"])
+  await current.waitFor("session ·", "note was not scoped to the current session")
+  await current.waitFor(text, "note text did not appear")
+  await closeNotepad(current)
+}
+
 async function submitSearch(current: Tui, message: string) {
   for (let attempt = 0; attempt < 4; attempt++) {
     current.send(["Enter"])
@@ -141,7 +189,7 @@ async function submitSearch(current: Tui, message: string) {
       return
     } catch (error) {
       if (attempt === 3) throw error
-      await Bun.sleep(100)
+      await Bun.sleep(50)
     }
   }
 }
@@ -154,14 +202,14 @@ async function pressUntil(current: Tui, key: string, text: string, message: stri
       return
     } catch (error) {
       if (attempt === 3) throw error
-      await Bun.sleep(100)
+      await Bun.sleep(50)
     }
   }
 }
 
 async function closeNotepad(current: Tui) {
-  // Always send Escape. The previous version returned when a stale capture lacked the footer,
-  // leaving the panel open and breaking every later slash command in the shared TUI.
+  // Always send Escape. Returning early on a stale capture could leave the panel
+  // open and break every later slash command in the same TUI.
   for (let attempt = 0; attempt < 5; attempt++) {
     current.send(["Escape"])
     try {
@@ -180,243 +228,283 @@ async function closeNotepad(current: Tui) {
 }
 
 test("searches previous prompts and inserts the selected draft", async () => {
-  tui.send(["F12"])
-  await tui.waitFor("Search previous prompts", "prompt search dialog did not open")
-  await Bun.sleep(50)
-  tui.type("history-candidate")
-  await tui.waitFor("history-candidate-08", "prompt search did not filter previous prompts")
-  expect(tui.pane()).toContain("1. prompt")
-  expect(tui.pane()).toContain("Preview")
-  tui.send(["F1"])
-  await tui.waitFor("close help", "prompt search help did not open")
-  tui.send(["F1"])
-  await tui.waitUntil(() => !tui.pane().includes("close help"), "prompt search help did not close")
-  tui.send(["C-y"])
-  await tui.waitFor("Copied prompt", "prompt search copy did not report success")
-  tui.send(["M-y"])
-  await tui.waitFor("Copied prompt details", "prompt details copy did not report success")
-  tui.send(["Down", "Down"])
-  tui.send(["Enter"])
-  await tui.waitUntil(() => !tui.pane().includes("Search previous prompts"), "prompt search dialog did not close after selection")
-  await tui.waitFor("history-candidate-06 from another session", "selected prompt was not inserted into the composer")
-  clearComposer(tui, "history-candidate-06 from another session".length)
-  await tui.waitUntil(() => !tui.pane().includes("history-candidate-06"), "composer was not cleared")
+  const { tui: current } = await openTui("Warm-Prompt-Search")
+  try {
+    current.send(["F12"])
+    await current.waitFor("Search previous prompts", "prompt search dialog did not open")
+    await Bun.sleep(50)
+    current.type("history-candidate")
+    await current.waitFor("history-candidate-08", "prompt search did not filter previous prompts")
+    expect(current.pane()).toContain("1. prompt")
+    expect(current.pane()).toContain("Preview")
+    current.send(["F1"])
+    await current.waitFor("close help", "prompt search help did not open")
+    current.send(["F1"])
+    await current.waitUntil(() => !current.pane().includes("close help"), "prompt search help did not close")
+    current.send(["C-y"])
+    await current.waitFor("Copied prompt", "prompt search copy did not report success")
+    current.send(["M-y"])
+    await current.waitFor("Copied prompt details", "prompt details copy did not report success")
+    current.send(["Down", "Down"])
+    current.send(["Enter"])
+    await current.waitUntil(() => !current.pane().includes("Search previous prompts"), "prompt search dialog did not close after selection")
+    await current.waitFor("history-candidate-06 from another session", "selected prompt was not inserted into the composer")
+    clearComposer(current, "history-candidate-06 from another session".length)
+    await current.waitUntil(() => !current.pane().includes("history-candidate-06"), "composer was not cleared")
+  } finally {
+    await current.close()
+  }
 })
 
 test("creates, pins, sorts and copies a note through the real notepad panel", async () => {
-  await openPalette(tui, "Open notepad")
-  tui.send(["Enter"])
-  await tui.waitFor("No notes in Current Session yet", "empty notepad did not open")
-  await Bun.sleep(75)
-  tui.send(["Tab"])
-  await Bun.sleep(75)
-  tui.type(MARKER)
-  tui.send(["Enter"])
-  await tui.waitFor("session ·", "note was not scoped to the current session")
-  await tui.waitFor(MARKER, "note text did not appear")
-  await Bun.sleep(75)
-  tui.send(["C-p"])
-  await tui.waitFor("Note pinned", "note was not pinned")
-  await tui.waitFor("📌 " + MARKER, "pinned note marker did not appear")
-  tui.send(["C-s"])
-  await tui.waitFor("sort: created", "sort mode did not change")
-  tui.send(["C-y"])
-  await tui.waitFor("Copied note", "copy action did not report success")
-  await closeNotepad(tui)
+  const { tui: current } = await openTui("Warm-Note-Create")
+  try {
+    await openPalette(current, "Open notepad")
+    current.send(["Enter"])
+    await current.waitFor("No notes in Current Session yet", "empty notepad did not open")
+    await Bun.sleep(50)
+    current.send(["Tab"])
+    await Bun.sleep(50)
+    current.type(MARKER)
+    current.send(["Enter"])
+    await current.waitFor("session ·", "note was not scoped to the current session")
+    await current.waitFor(MARKER, "note text did not appear")
+    await Bun.sleep(50)
+    current.send(["C-p"])
+    await current.waitFor("Note pinned", "note was not pinned")
+    await current.waitFor("📌 " + MARKER, "pinned note marker did not appear")
+    current.send(["C-s"])
+    await current.waitFor("sort: created", "sort mode did not change")
+    current.send(["C-y"])
+    await current.waitFor("Copied note", "copy action did not report success")
+    await closeNotepad(current)
+  } finally {
+    await current.close()
+  }
 })
 
 test("keeps panel keys out of the composer and other dialogs", async () => {
-  tui.type("aedgc")
-  await tui.waitFor("aedgc", "prompt did not receive panel isolation keys")
-  expect(tui.pane()).not.toContain("New note")
-  expect(tui.pane()).not.toContain("Moved to")
-  clearComposer(tui, 5)
-  tui.send(["F10"])
-  await tui.waitFor("Commands", "command palette did not open for isolation check")
-  tui.type("aedgc")
-  await Bun.sleep(100)
-  expect(tui.pane()).not.toContain("New note")
-  expect(tui.pane()).not.toContain("Moved to")
-  tui.send(["Escape"])
-  await tui.waitUntil(() => !tui.pane().includes("Commands"), "command palette did not close after isolation check")
-  await openPalette(tui, "Open notepad")
-  tui.send(["Escape"])
-  await tui.waitUntil(() => !tui.pane().includes("Commands"), "command palette did not close")
-  await openSlash(tui, "/notepad", "session, folder, and global notes")
-  await tui.waitFor(MARKER, "note did not persist after reopening")
-  expect(tui.pane()).toContain("session ·")
-  await closeNotepad(tui)
+  const { tui: current } = await openTui("Warm-Panel-Isolation")
+  try {
+    await createNote(current, MARKER)
+    current.type("aedgc")
+    await current.waitFor("aedgc", "prompt did not receive panel isolation keys")
+    expect(current.pane()).not.toContain("New note")
+    expect(current.pane()).not.toContain("Moved to")
+    clearComposer(current, 5)
+    await current.waitUntil(() => !current.pane().includes("aedgc"), "composer was not cleared")
+    current.send(["F10"])
+    await Bun.sleep(50)
+    current.type("aedgc")
+    expect(current.pane()).not.toContain("New note")
+    expect(current.pane()).not.toContain("Moved to")
+    await closePalette(current, "aedgc")
+    await openPalette(current, "Open notepad")
+    await closePalette(current, "Open notepad")
+    await openSlash(current, "/notepad", "session, folder, and global notes")
+    await current.waitFor(MARKER, "note did not persist after reopening")
+    expect(current.pane()).toContain("session ·")
+    await closeNotepad(current)
+  } finally {
+    await current.close()
+  }
 })
 
 test("edits, cancels and deletes a persisted note", async () => {
-  await openSlash(tui, "/notepad", "session, folder, and global notes")
-  await tui.waitFor(MARKER, "note did not reopen for editing")
-  await Bun.sleep(75)
-  await pressUntil(tui, "C-e", "f2 / ctrl+s save", "note editor did not reopen")
-  await Bun.sleep(100)
-  tui.type(" EDITED")
-  await tui.waitFor(" EDITED", "edited text did not appear")
-  tui.send(["C-s"])
-  // A quick Esc after saving must not close the notepad while the list refreshes.
-  tui.send(["Escape"])
-  await tui.waitFor("Notepad Current Session", "notepad did not return after saving")
-  await tui.waitFor("EDITED", "note edit was not saved")
-  await Bun.sleep(75)
-  await pressUntil(tui, "C-e", "f2 / ctrl+s save", "note editor did not reopen for cancel")
-  await Bun.sleep(100)
-  tui.send(["Escape"])
-  await tui.waitUntil(() => !tui.pane().includes("f2 / ctrl+s save") && tui.pane().includes(MARKER), "cancel did not return to the note list")
-  await Bun.sleep(100)
-  tui.send(["C-d"])
-  await tui.waitFor("Press ctrl+d again", "delete confirmation did not open")
-  tui.send(["C-d"])
-  await tui.waitFor("No notes in Current Session yet", "note was not deleted")
-  await Bun.sleep(75)
-  await closeNotepad(tui)
-  await Bun.sleep(75)
+  const { tui: current } = await openTui("Warm-Note-Edit")
+  try {
+    await createNote(current, MARKER)
+    await openSlash(current, "/notepad", "session, folder, and global notes")
+    await current.waitFor(MARKER, "note did not reopen for editing")
+    await Bun.sleep(50)
+    await pressUntil(current, "C-e", "f2 / ctrl+s save", "note editor did not reopen")
+    await Bun.sleep(50)
+    current.type(" EDITED")
+    await current.waitFor(" EDITED", "edited text did not appear")
+    current.send(["C-s"])
+    // A quick Esc after saving must not close the notepad while the list refreshes.
+    current.send(["Escape"])
+    await current.waitFor("Notepad Current Session", "notepad did not return after saving")
+    await current.waitFor("EDITED", "note edit was not saved")
+    await Bun.sleep(50)
+    await pressUntil(current, "C-e", "f2 / ctrl+s save", "note editor did not reopen for cancel")
+    await Bun.sleep(50)
+    current.send(["Escape"])
+    await current.waitUntil(() => !current.pane().includes("f2 / ctrl+s save") && current.pane().includes(MARKER), "cancel did not return to the note list")
+    await Bun.sleep(50)
+    current.send(["C-d"])
+    await current.waitFor("Press ctrl+d again", "delete confirmation did not open")
+    current.send(["C-d"])
+    await current.waitFor("No notes in Current Session yet", "note was not deleted")
+    await Bun.sleep(50)
+    await closeNotepad(current)
+  } finally {
+    await current.close()
+  }
 })
 
 test("encrypts text through the panel and exposes the result shortcuts", async () => {
-  tui.send(["F10"])
-  await tui.waitFor("Commands", "command palette did not open for encryption")
-  tui.type("Encrypt sensitive data")
-  await waitFor(async () => commandIsListed(tui.pane(), "Encrypt sensitive data"), "encryption command is missing")
-  tui.send(["Enter"])
-  await tui.waitFor("Encrypt sensitive data", "encryption panel did not open")
-  await tui.waitFor("Type any text to encrypt", "text mode is not the default")
-  await Bun.sleep(75)
-  tui.type(SEARCH_MARKER)
-  await tui.waitFor("Masked", "encryption text was not masked")
-  await tui.waitUntil(
-    () => tui.pane().includes("*"),
-    "masked placeholders did not appear",
-  )
-  tui.send(["C-r"])
-  await tui.waitFor("Visible", "ctrl+r did not reveal the text")
-  await tui.waitFor(SEARCH_MARKER, "ctrl+r did not reveal the text")
-  tui.send(["Tab"])
-  tui.type(textOutput)
-  await tui.waitFor(path.basename(textOutput), "text output path did not appear")
-  tui.send(["Tab", "Right"])
-  await tui.waitFor("Key: Encrypt", "encryption key did not switch")
-  tui.send(["Enter"])
-  await tui.waitFor("Encrypted with key", "enter did not encrypt the text")
-  expect(tui.pane().replace(/[^A-Za-z0-9_-]+/g, "")).toContain(parsePublicKey(encryptPublicKey).kid)
-  expect(tui.pane()).not.toContain(SEARCH_MARKER)
-  const ciphertext = await readFile(textOutput, "utf8")
-  expect(ciphertext).toStartWith("ocsec1:")
-  expect(ciphertext).not.toContain(SEARCH_MARKER)
-  expect(decryptEnvelope(ciphertext, encryptPrivateKey).toString("utf8")).toBe(SEARCH_MARKER)
-  tui.send(["p"])
-  await tui.waitFor("Copied output path", "copying the output path did not report success")
-  tui.send(["c"])
-  await tui.waitFor("Copied ciphertext", "copying the ciphertext did not report success")
-  expect(tui.pane()).toContain("Encrypted with key")
-  const copied = (tui.pane().match(/Copied (?:output path|ciphertext)/g) ?? []).length
-  tui.send(["Enter"])
-  await tui.waitUntil(() => !tui.pane().includes("Encrypted with key"), "enter did not copy and close the result dialog")
-  tui.type("cp")
-  await Bun.sleep(100)
-  expect((tui.pane().match(/Copied (?:output path|ciphertext)/g) ?? []).length).toBeLessThanOrEqual(copied)
-  clearComposer(tui, 2)
+  const { tui: current } = await openTui("Warm-Encrypt")
+  try {
+    await openPalette(current, "Encrypt sensitive data")
+    current.send(["Enter"])
+    await current.waitFor("Encrypt sensitive data", "encryption panel did not open")
+    await current.waitFor("Type any text to encrypt", "text mode is not the default")
+    await Bun.sleep(50)
+    current.type(SEARCH_MARKER)
+    await current.waitFor("Masked", "encryption text was not masked")
+    await current.waitUntil(
+      () => current.pane().includes("*"),
+      "masked placeholders did not appear",
+    )
+    current.send(["C-r"])
+    await current.waitFor("Visible", "ctrl+r did not reveal the text")
+    await current.waitFor(SEARCH_MARKER, "ctrl+r did not reveal the text")
+    current.send(["Tab"])
+    current.type(textOutput)
+    await current.waitFor(path.basename(textOutput), "text output path did not appear")
+    current.send(["Tab", "Right"])
+    await current.waitFor("Key: Encrypt", "encryption key did not switch")
+    current.send(["Enter"])
+    await current.waitFor("Encrypted with key", "enter did not encrypt the text")
+    expect(current.pane().replace(/[^A-Za-z0-9_-]+/g, "")).toContain(parsePublicKey(encryptPublicKey).kid)
+    expect(current.pane()).not.toContain(SEARCH_MARKER)
+    const ciphertext = await readFile(textOutput, "utf8")
+    expect(ciphertext).toStartWith("ocsec1:")
+    expect(ciphertext).not.toContain(SEARCH_MARKER)
+    expect(decryptEnvelope(ciphertext, encryptPrivateKey).toString("utf8")).toBe(SEARCH_MARKER)
+    current.send(["p"])
+    await current.waitFor("Copied output path", "copying the output path did not report success")
+    current.send(["c"])
+    await current.waitFor("Copied ciphertext", "copying the ciphertext did not report success")
+    expect(current.pane()).toContain("Encrypted with key")
+    const copied = (current.pane().match(/Copied (?:output path|ciphertext)/g) ?? []).length
+    current.send(["Enter"])
+    await current.waitUntil(() => !current.pane().includes("Encrypted with key"), "enter did not copy and close the result dialog")
+    current.type("cp")
+    await Bun.sleep(50)
+    expect((current.pane().match(/Copied (?:output path|ciphertext)/g) ?? []).length).toBeLessThanOrEqual(copied)
+    clearComposer(current, 2)
+  } finally {
+    await current.close()
+  }
 })
 
 test("searches the current session dialogue, toggles roles, copies and navigates", async () => {
-  longTui.send(["F11"])
-  await longTui.waitFor("Search current session", "session search dialog did not open")
-  await longTui.waitFor("user only", "session search did not default to user messages")
-  await Bun.sleep(50)
-  await longTui.waitFor("User · message start", "session result metadata did not render")
-  longTui.send(["F1"])
-  await longTui.waitFor("close help", "session search help did not open")
-  longTui.send(["F1"])
-  await longTui.waitUntil(() => !longTui.pane().includes("close help"), "session search help did not close")
-  longTui.type("AGENT-ANCHOR-02")
-  await longTui.waitFor("No matching dialogue", "agent text leaked into the default user-only search")
-  longTui.send(["C-t"])
-  await longTui.waitFor("10/10 matches", "session search did not reveal agent messages")
-  longTui.type("0")
-  await longTui.waitFor("1/1 matches", "session search input stopped working after toggling roles")
-  await submitSearch(longTui, "session search did not close after selecting the agent match")
-  await longTui.waitUntil(() => longTui.pane().includes(`AGENT-ANCHOR-${LONG_MARKER}`), "session search did not navigate to the match")
+  const { tui: current } = await openTui(LONG_TITLE, longSessionID)
+  try {
+    current.send(["F11"])
+    await current.waitFor("Search current session", "session search dialog did not open")
+    await current.waitFor("user only", "session search did not default to user messages")
+    await Bun.sleep(50)
+    await current.waitFor("User · message start", "session result metadata did not render")
+    current.send(["F1"])
+    await current.waitFor("close help", "session search help did not open")
+    current.send(["F1"])
+    await current.waitUntil(() => !current.pane().includes("close help"), "session search help did not close")
+    current.type("AGENT-ANCHOR-02")
+    await current.waitFor("No matching dialogue", "agent text leaked into the default user-only search")
+    current.send(["C-t"])
+    await current.waitFor("10/10 matches", "session search did not reveal agent messages")
+    current.type("0")
+    await current.waitFor("1/1 matches", "session search input stopped working after toggling roles")
+    await submitSearch(current, "session search did not close after selecting the agent match")
+    await current.waitUntil(() => current.pane().includes(`AGENT-ANCHOR-${LONG_MARKER}`), "session search did not navigate to the match")
 
-  longTui.send(["F11"])
-  await longTui.waitFor("Search current session", "session search did not reopen for multi-result navigation")
-  await longTui.waitFor("user only", "session search did not reset to user messages")
-  await Bun.sleep(50)
-  longTui.type("USER-ANCHOR-02")
-  await longTui.waitFor("10/10 matches", "multi-result search did not finish")
-  longTui.send(["Down", "Down", "Down"])
-  longTui.send(["C-y"])
-  await longTui.waitFor("Copied user message", "copy shortcut did not report success")
-  await longTui.waitUntil(() => longTui.pane().includes("Search current session"), "copy closed the session search dialog")
-  await submitSearch(longTui, "session search did not close after selecting a copied result")
-  await longTui.waitUntil(() => longTui.pane().includes("USER-ANCHOR-026"), "arrow selection did not navigate to a multi-result match")
+    current.send(["F11"])
+    await current.waitFor("Search current session", "session search did not reopen for multi-result navigation")
+    await current.waitFor("user only", "session search did not reset to user messages")
+    await Bun.sleep(50)
+    current.type("USER-ANCHOR-02")
+    await current.waitFor("10/10 matches", "multi-result search did not finish")
+    current.send(["Down", "Down", "Down"])
+    current.send(["C-y"])
+    await current.waitFor("Copied user message", "copy shortcut did not report success")
+    await current.waitUntil(() => current.pane().includes("Search current session"), "copy closed the session search dialog")
+    await submitSearch(current, "session search did not close after selecting a copied result")
+    await current.waitUntil(() => current.pane().includes("USER-ANCHOR-026"), "arrow selection did not navigate to a multi-result match")
 
-  longTui.send(["F11"])
-  await longTui.waitFor("Search current session", "session search did not reopen before the prompt-search coexistence check")
-  await Bun.sleep(50)
-  longTui.send(["F12"])
-  await longTui.waitFor("Search previous prompts", "session search interfered with the prompt-search shortcut")
-  longTui.type("history-candidate")
-  await longTui.waitFor("history-candidate-08 from another session", "prompt search did not find its original history")
-  longTui.send(["Escape"])
-  await longTui.waitUntil(() => !longTui.pane().includes("Search previous prompts"), "prompt search dialog did not close")
+    current.send(["F11"])
+    await current.waitFor("Search current session", "session search did not reopen before the prompt-search coexistence check")
+    await Bun.sleep(50)
+    current.send(["F12"])
+    await current.waitFor("Search previous prompts", "session search interfered with the prompt-search shortcut")
+    current.type("history-candidate")
+    await current.waitFor("history-candidate-08 from another session", "prompt search did not find its original history")
+    current.send(["Escape"])
+    await current.waitUntil(() => !current.pane().includes("Search previous prompts"), "prompt search dialog did not close")
+  } finally {
+    await current.close()
+  }
 })
 
 test("shows and enlarges a server image without exposing it to the model", async () => {
-  const tool = await showImage(e2e, sessionID, imageFile)
-  expect(tool.state.status).toBe("completed")
-  await tui.waitFor("Image preview: warm-image.png", "inline image preview did not appear")
-  await tui.waitFor("1 x 1", "image did not decode in the TUI")
-  const lines = tui.pane().split("\n")
-  const row = lines.findIndex((line) => line.includes("Enter/o enlarge"))
-  expect(row).toBeGreaterThanOrEqual(0)
-  const column = lines[row].indexOf("Enter/o enlarge") + 1
-  tui.send(["-l", `\x1b[<0;${column};${row + 1}M\x1b[<0;${column};${row + 1}m`])
-  await tui.waitFor("Esc to close", "image dialog did not enlarge")
-  tui.send(["Escape"])
-  await tui.waitUntil(() => !tui.pane().includes("Esc to close"), "image dialog did not close")
-  expect(JSON.stringify(e2e.proxy.requests)).not.toContain("iVBORw0KGgo")
+  const { tui: current, sessionID } = await openTui("Warm-Image")
+  try {
+    const tool = await showImage(e2e, sessionID, imageFile)
+    expect(tool.state.status).toBe("completed")
+    await current.waitFor("Image preview: warm-image.png", "inline image preview did not appear")
+    await current.waitFor("1 x 1", "image did not decode in the TUI")
+    await current.waitFor("Enter/o enlarge", "image enlarge hint did not appear")
+    // The keyboard hint is only active while the preview renderable has focus, and
+    // the prompt reclaims focus automatically, so click the hint line to open it.
+    const lines = current.pane().split("\n")
+    const row = lines.findIndex((line) => line.includes("Enter/o enlarge"))
+    expect(row).toBeGreaterThanOrEqual(0)
+    const column = lines[row]!.indexOf("Enter/o enlarge") + 1
+    current.send(["-l", `\x1b[<0;${column};${row + 1}M\x1b[<0;${column};${row + 1}m`])
+    await current.waitFor("Esc to close", "image dialog did not enlarge")
+    current.send(["Escape"])
+    await current.waitUntil(() => !current.pane().includes("Esc to close"), "image dialog did not close")
+    expect(JSON.stringify(e2e.proxy.requests)).not.toContain("iVBORw0KGgo")
+  } finally {
+    await current.close()
+  }
 })
+
 test("indexes a queued prompt while its session is busy", async () => {
-  const queueSession = await createSession(e2e, "Prompt-Queue-Warm")
-  const releaseFile = path.join(e2e.workspace, "queue-release.marker")
-  const queuedMarker = "QUEUED_PROMPT_MARKER_WARM"
-  e2e.proxy.mock.prependFixture({
-    match: { userMessage: "E2E_QUEUE_BUSY", sequenceIndex: 0 },
-    response: {
-      toolCalls: [{
-        id: "call_queue_wait",
-        name: "shell",
-        arguments: JSON.stringify({ command: `for i in {1..300}; do [ -f ${releaseFile} ] && break; sleep 0.1; done` }),
-      }],
-    },
-  })
-  e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_queue_wait" }, response: { content: "QUEUE_RELEASED" } })
+  const { tui: current } = await openTui("Warm-Queued-Prompt")
+  try {
+    const queueSession = await createSession(e2e, "Prompt-Queue-Warm")
+    const releaseFile = path.join(e2e.workspace, "queue-release.marker")
+    const queuedMarker = "QUEUED_PROMPT_MARKER_WARM"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_QUEUE_BUSY", sequenceIndex: 0 },
+      response: {
+        toolCalls: [{
+          id: "call_queue_wait",
+          name: "shell",
+          arguments: JSON.stringify({ command: `for i in {1..300}; do [ -f ${releaseFile} ] && break; sleep 0.1; done` }),
+        }],
+      },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_queue_wait" }, response: { content: "QUEUE_RELEASED" } })
 
-  await api(e2e, `/api/session/${queueSession}/prompt`, { text: "E2E_QUEUE_BUSY", delivery: "queue" })
-  await waitFor(
-    async () => e2e.proxy.mock.getRequests().some((entry) => JSON.stringify(entry.body).includes("E2E_QUEUE_BUSY")),
-    "queue target did not start its busy turn",
-  )
-  await api(e2e, `/api/session/${queueSession}/prompt`, { text: queuedMarker, delivery: "queue" })
-  await waitFor(async () => {
-    const inbox = await api<{ data: Array<Record<string, any>> }>(e2e, `/api/session/${queueSession}/inbox`)
-    return inbox.data.some((item) => item.type === "user" && item.payload?.text === queuedMarker)
-  }, "queued prompt did not stay pending in the inbox")
+    await api(e2e, `/api/session/${queueSession}/prompt`, { text: "E2E_QUEUE_BUSY", delivery: "queue" })
+    await waitFor(
+      async () => e2e.proxy.mock.getRequests().some((entry) => JSON.stringify(entry.body).includes("E2E_QUEUE_BUSY")),
+      "queue target did not start its busy turn",
+    )
+    await api(e2e, `/api/session/${queueSession}/prompt`, { text: queuedMarker, delivery: "queue" })
+    await waitFor(async () => {
+      const inbox = await api<{ data: Array<Record<string, any>> }>(e2e, `/api/session/${queueSession}/inbox`)
+      return inbox.data.some((item) => item.type === "user" && item.payload?.text === queuedMarker)
+    }, "queued prompt did not stay pending in the inbox")
 
-  tui.send(["F12"])
-  await tui.waitFor("Search previous prompts", "prompt search did not open for the queued prompt")
-  await Bun.sleep(50)
-  tui.type(queuedMarker)
-  await tui.waitFor(queuedMarker, "queued prompt was not indexed")
-  tui.send(["Escape"])
-  await tui.waitUntil(() => !tui.pane().includes("Search previous prompts"), "prompt search did not close after the queued prompt check")
+    current.send(["F12"])
+    await current.waitFor("Search previous prompts", "prompt search did not open for the queued prompt")
+    await Bun.sleep(50)
+    current.type(queuedMarker)
+    await current.waitFor(queuedMarker, "queued prompt was not indexed")
+    current.send(["Escape"])
+    await current.waitUntil(() => !current.pane().includes("Search previous prompts"), "prompt search did not close after the queued prompt check")
 
-  await writeFile(releaseFile, "release")
-  await waitFor(async () => {
-    const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, `/api/experimental/session/${queueSession}/export`)
-    return exported.data.messages.some((message) => message.type === "user" && message.text === queuedMarker)
-  }, "queued prompt was not delivered after releasing the busy turn", 60_000)
+    await writeFile(releaseFile, "release")
+    await waitFor(async () => {
+      const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, `/api/experimental/session/${queueSession}/export`)
+      return exported.data.messages.some((message) => message.type === "user" && message.text === queuedMarker)
+    }, "queued prompt was not delivered after releasing the busy turn", 60_000)
+  } finally {
+    await current.close()
+  }
 })

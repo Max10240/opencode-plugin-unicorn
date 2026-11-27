@@ -23,6 +23,8 @@ beforeAll(async () => {
     pluginPackage: PACKAGE_ROOT,
     pluginOptions: { recheckMs: 1_000 },
   })
+  // Model/agent hydration is shared with other concurrent E2E suites on a loaded machine;
+  // wait for it so TUI readiness waits cannot time out.
   await e2e.waitForModelContext(200_000)
   await writeFile(path.join(e2e.configDirectory, "cli.json"), cliConfig("f10"))
 })
@@ -95,22 +97,41 @@ async function delayedStatus(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>,
   return (await api<{ output?: Record<string, unknown> }>(e2e, `/api/rpc/max10240.delayed-queue/status${query}`, { input: { sessionID } })).output
 }
 
+/** Keeps a TUI turn busy with a shell tool that waits for a marker file, then returns a release fn. */
+async function hold(tui: ReturnType<typeof createTui>, userMessage: string, content: string) {
+  const marker = path.join(e2e.workspace, `${userMessage}-${crypto.randomUUID()}.marker`)
+  const toolID = `call_hold_${userMessage}`
+  e2e.proxy.mock.prependFixture({
+    match: { userMessage, sequenceIndex: 0 },
+    response: {
+      toolCalls: [
+        {
+          id: toolID,
+          name: "shell",
+          arguments: JSON.stringify({
+            command: `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo HOLD_RELEASED`,
+          }),
+        },
+      ],
+    },
+  })
+  e2e.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content } })
+  tui.type(userMessage)
+  tui.send(["Enter"])
+  await tui.waitFor("esc interrupt", "the holding turn did not start", 20_000)
+  return () => writeFile(marker, "ready")
+}
+
 test("shows the pending bar and delivers the delayed message after the turn", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-TUI")
   const tui = createTui(e2e, sessionID, "delayed-queue", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-TUI")
-    e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_DQ_TUI_BEGIN", sequenceIndex: 0 },
-      response: { content: "BEGIN_TUI_OK" },
-      latency: 3_000,
-    })
     fixture(e2e, "E2E_DQ_TUI_DELAYED", "DELAYED_TUI_OK")
 
-    tui.type("E2E_DQ_TUI_BEGIN")
-    tui.send(["Enter"])
-    await tui.waitFor("esc interrupt", "the holding turn did not start", 20_000)
+    const release = await hold(tui, "E2E_DQ_TUI_BEGIN", "BEGIN_TUI_OK")
     await queueDelayed(tui, "E2E_DQ_TUI_DELAYED", 1)
+    await release()
     await tui.waitFor("BEGIN_TUI_OK", "first turn did not finish", 15_000)
     await tui.waitFor("E2E_DQ_TUI_DELAYED", "pending text did not appear")
     await tui.waitFor("DELAYED_TUI_OK", "delayed message was not delivered", 20_000)
@@ -129,16 +150,9 @@ test("opens the management panel and deletes one pending message", async () => {
   const tui = createTui(e2e, sessionID, "delayed-queue-panel", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Panel")
-    e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_DQ_PANEL_BEGIN", sequenceIndex: 0 },
-      response: { content: "PANEL_BEGIN_OK" },
-      latency: 4_000,
-    })
     fixture(e2e, "E2E_DQ_PANEL_KEEP", "PANEL_KEEP_OK")
 
-    tui.type("E2E_DQ_PANEL_BEGIN")
-    tui.send(["Enter"])
-    await tui.waitFor("esc interrupt", "the holding turn did not start", 20_000)
+    const release = await hold(tui, "E2E_DQ_PANEL_BEGIN", "PANEL_BEGIN_OK")
     await queueDelayed(tui, "E2E_DQ_PANEL_DELETE", 1)
     await queueDelayed(tui, "E2E_DQ_PANEL_KEEP", 2)
 
@@ -158,6 +172,7 @@ test("opens the management panel and deletes one pending message", async () => {
     tui.send(["Escape"])
     await tui.waitFor("1 delayed", "deleted message was not removed from the dock")
 
+    await release()
     await tui.waitFor("PANEL_KEEP_OK", "remaining message was not delivered", 20_000)
     expect(tui.pane()).not.toContain("PANEL_DELETE_SHOULD_NOT_RUN")
   } finally {
@@ -173,15 +188,8 @@ test("ctrl+p pauses the whole queue without opening the command palette", async 
     const ui = createTui(e2e, sessionID, "delayed-queue-pause", { width: 180, height: 48 })
     tui = ui
     await readyTui(ui, "Delayed-Queue-Pause")
-    e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_DQ_PAUSE_BEGIN", sequenceIndex: 0 },
-      response: { content: "PAUSE_BEGIN_OK" },
-      latency: 8_000,
-    })
     fixture(e2e, "E2E_DQ_PAUSE_HELD", "PAUSE_HELD_OK")
-    ui.type("E2E_DQ_PAUSE_BEGIN")
-    ui.send(["Enter"])
-    await ui.waitFor("esc interrupt", "the holding turn did not start", 20_000)
+    const release = await hold(ui, "E2E_DQ_PAUSE_BEGIN", "PAUSE_BEGIN_OK")
     await queueDelayed(ui, "E2E_DQ_PAUSE_HELD", 1)
 
     ui.send(["C-x", "d"])
@@ -196,6 +204,7 @@ test("ctrl+p pauses the whole queue without opening the command palette", async 
     await ui.waitFor("ctrl+p pause queue", "ctrl+p did not resume the queue")
     expect(ui.pane()).not.toContain("Whole queue paused")
     expect((await delayedStatus(e2e, sessionID))?.paused).toBe(false)
+    await release()
   } finally {
     try {
       await tui?.close()
@@ -210,22 +219,16 @@ test("deleting the last pending message closes the panel", async () => {
   const tui = createTui(e2e, sessionID, "delayed-queue-delete-last", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Delete-Last")
-    e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_DQ_LAST_BEGIN", sequenceIndex: 0 },
-      response: { content: "LAST_BEGIN_OK" },
-      latency: 5_000,
-    })
-    tui.type("E2E_DQ_LAST_BEGIN")
-    tui.send(["Enter"])
-    await tui.waitFor("esc interrupt", "the holding turn did not start", 20_000)
+    const release = await hold(tui, "E2E_DQ_LAST_BEGIN", "LAST_BEGIN_OK")
     await queueDelayed(tui, "E2E_DQ_LAST_DELETE", 1)
 
     tui.send(["C-x", "d"])
     await tui.waitFor("Delayed prompts", "management panel did not open")
     tui.send(["C-d"])
     await tui.waitUntil(() => !tui.pane().includes("Delayed prompts"), "panel did not close after deleting the last prompt", 5_000)
-    expect(tui.pane()).not.toContain("1 delayed")
+    await tui.waitUntil(() => !tui.pane().includes("1 delayed"), "pending bar did not clear after deleting the last prompt", 5_000)
 
+    await release()
     await tui.waitFor("LAST_BEGIN_OK", "the holding turn did not finish", 20_000)
     expect((await text(e2e, sessionID)).includes("E2E_DQ_LAST_DELETE")).toBe(false)
   } finally {
@@ -238,6 +241,7 @@ test("waits for a background shell before delivering in the TUI", async () => {
   const tui = createTui(e2e, sessionID, "delayed-queue-background", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Background-TUI")
+    const bgMarker = path.join(e2e.workspace, `dq-tui-bg-${crypto.randomUUID()}.marker`)
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_DQ_TUI_BG", sequenceIndex: 0 },
       response: {
@@ -245,7 +249,10 @@ test("waits for a background shell before delivering in the TUI", async () => {
           {
             id: "call_tui_bg",
             name: "shell",
-            arguments: JSON.stringify({ command: "sleep 4; echo TUI_BG_DONE", background: true }),
+            arguments: JSON.stringify({
+              command: `i=0; while [ $i -lt 600 ]; do [ -f "${bgMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo TUI_BG_DONE`,
+              background: true,
+            }),
           },
         ],
       },
@@ -257,8 +264,9 @@ test("waits for a background shell before delivering in the TUI", async () => {
     tui.type("E2E_DQ_TUI_BG")
     await submitPrompt(tui, "TUI_BG_STARTED")
     await queueDelayed(tui, "E2E_DQ_TUI_BG_DELAYED", 1)
-    await Bun.sleep(2_000)
+    // The shell is still held by its marker, so the queued message cannot have been delivered.
     expect(tui.pane()).not.toContain("TUI_BG_DELIVERED")
+    await writeFile(bgMarker, "ready")
     await tui.waitFor("TUI_BG_DELIVERED", "delayed message did not wait for the shell", 20_000)
   } finally {
     await tui.close()
@@ -270,17 +278,11 @@ test("pauses after manual interrupt and resumes after the next prompt", async ()
   const tui = createTui(e2e, sessionID, "delayed-queue-interrupt", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Interrupt-TUI")
-    e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_DQ_TUI_INTERRUPT", sequenceIndex: 0 },
-      response: { content: "INTERRUPT_LATE" },
-      latency: 10_000,
-    })
     fixture(e2e, "E2E_DQ_TUI_RESUME", "RESUME_TUI_OK")
     fixture(e2e, "E2E_DQ_TUI_INTERRUPT_DELIVERED", "INTERRUPT_TUI_DELIVERED")
 
-    tui.type("E2E_DQ_TUI_INTERRUPT")
-    tui.send(["Enter"])
-    await tui.waitFor("esc interrupt", "the holding turn did not start", 20_000)
+    // The shell tool keeps the turn busy so the interrupt is applied while work is running.
+    const release = await hold(tui, "E2E_DQ_TUI_INTERRUPT", "INTERRUPT_LATE")
     await queueDelayed(tui, "E2E_DQ_TUI_INTERRUPT_DELIVERED", 1)
     tui.send(["Escape"])
     await Bun.sleep(150)
@@ -289,6 +291,7 @@ test("pauses after manual interrupt and resumes after the next prompt", async ()
     // "paused" is emitted when the interrupt is accepted; wait for cleanup to settle before
     // submitting the resume prompt so it cannot race the stopping turn.
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+    await release()
 
     tui.type("E2E_DQ_TUI_RESUME")
     await submitPrompt(tui, "RESUME_TUI_OK")

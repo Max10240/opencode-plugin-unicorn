@@ -53,7 +53,7 @@ test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate"
       ui: { dialog: { show: () => {}, set: () => {}, clear: () => {} } },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(layers).toBe(enabled ? 3 : 2)
+    expect(layers).toBe(enabled ? 4 : 3)
     expect(subscriptions).toBe(enabled ? 3 : 0)
     if (cleanup) await cleanup()
   }
@@ -84,7 +84,7 @@ test("dead loop is wired through Unicorn's independent TUI feature gate", async 
       keymap: { layer: () => { layers++ } },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(layers).toBe(enabled ? 3 : 2)
+    expect(layers).toBe(enabled ? 4 : 3)
     if (cleanup) await cleanup()
   }
 })
@@ -169,7 +169,7 @@ test("retry is wired through Unicorn's independent TUI feature gate", async () =
       keymap: { layer: () => { layers++ } },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(layers).toBe(enabled ? 3 : 2)
+    expect(layers).toBe(enabled ? 4 : 3)
     if (cleanup) await cleanup()
   }
 })
@@ -201,7 +201,7 @@ test("delayed queue is wired through Unicorn's independent TUI feature gate", as
       ui: { slot: () => { slots++; return () => { slots-- } } },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(layers).toBe(enabled ? 3 : 2)
+    expect(layers).toBe(enabled ? 4 : 3)
     expect(slots).toBe(enabled ? 1 : 0)
     if (cleanup) await cleanup()
   }

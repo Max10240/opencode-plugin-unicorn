@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
@@ -74,6 +75,39 @@ async function userTexts(e2e: Awaited<ReturnType<typeof createE2E>>, sessionID: 
     })
 }
 
+/** Keeps a turn busy with a shell tool that waits for a marker file, then returns a release fn. */
+async function hold(
+  e2e: Awaited<ReturnType<typeof createE2E>>,
+  sessionID: string,
+  userMessage: string,
+  content: string,
+) {
+  const marker = path.join(e2e.workspace, `${userMessage}-${crypto.randomUUID()}.marker`)
+  const toolID = `call_hold_${userMessage}`
+  e2e.proxy.mock.prependFixture({
+    match: { userMessage, sequenceIndex: 0 },
+    response: {
+      toolCalls: [
+        {
+          id: toolID,
+          name: "shell",
+          arguments: JSON.stringify({
+            command: `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo HOLD_RELEASED`,
+          }),
+        },
+      ],
+    },
+  })
+  e2e.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content } })
+  await api(e2e, `/api/session/${sessionID}/prompt`, { text: userMessage })
+  await waitFor(
+    async () => e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body ?? "").includes(userMessage)),
+    `${userMessage} hold request did not start`,
+    20_000,
+  )
+  return () => writeFile(marker, "ready")
+}
+
 test("delivers a queued message when the session is idle", async () => {
   const e2e = sharedLease()
   try {
@@ -105,6 +139,7 @@ test("waits for a background shell before delivering", async () => {
   const e2e = sharedLease()
   try {
     const sessionID = await createSession(e2e, "Delayed-Queue-Background")
+    const bgMarker = path.join(e2e.workspace, `dq-bg-${crypto.randomUUID()}.marker`)
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_DQ_BG", sequenceIndex: 0 },
       response: {
@@ -112,7 +147,10 @@ test("waits for a background shell before delivering", async () => {
           {
             id: "call_dq_bg",
             name: "shell",
-            arguments: JSON.stringify({ command: "sleep 4; echo DQ_BG_DONE", background: true }),
+            arguments: JSON.stringify({
+              command: `i=0; while [ $i -lt 600 ]; do [ -f "${bgMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo DQ_BG_DONE`,
+              background: true,
+            }),
           },
         ],
       },
@@ -128,8 +166,9 @@ test("waits for a background shell before delivering", async () => {
     }, "background shell was not registered", 15_000)
 
     await rpc<Status>(e2e, "enqueue", { sessionID, text: "E2E_DQ_BG_DELIVERED" })
-    await Bun.sleep(500)
+    // The shell is still held by its marker, so the queued message cannot have been delivered.
     expect((await userTexts(e2e, sessionID)).includes("E2E_DQ_BG_DELIVERED")).toBe(false)
+    await writeFile(bgMarker, "ready")
 
     await waitFor(
       async () => (await userTexts(e2e, sessionID)).includes("E2E_DQ_BG_DELIVERED"),
@@ -146,11 +185,6 @@ test("pauses on a user interrupt and resumes after the next prompt", async () =>
   try {
     const sessionID = await createSession(e2e, "Delayed-Queue-Interrupt")
     e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_DQ_INTERRUPT", sequenceIndex: 0 },
-      response: { content: "INTERRUPT_OK" },
-      latency: 10_000,
-    })
-    e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_DQ_RESUME", sequenceIndex: 0 },
       response: { content: "RESUME_OK" },
     })
@@ -159,12 +193,14 @@ test("pauses on a user interrupt and resumes after the next prompt", async () =>
       response: { content: "INTERRUPT_DELIVERED_OK" },
     })
 
-    await api(e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_DQ_INTERRUPT" })
-    await Bun.sleep(250)
+    // The shell tool keeps the turn busy so the interrupt lands while work is running.
+    const release = await hold(e2e, sessionID, "E2E_DQ_INTERRUPT", "INTERRUPT_OK")
     await rpc<Status>(e2e, "enqueue", { sessionID, text: "E2E_DQ_INTERRUPT_DELIVERED" })
     await api(e2e, `/api/session/${sessionID}/interrupt`, { resume: true })
     await waitFor(async () => (await rpc<Status>(e2e, "status", { sessionID })).paused, "queue did not pause")
     expect((await rpc<Status>(e2e, "status", { sessionID })).pauseReason).toBe("interrupted")
+    // Writing the marker guarantees the held shell ends so the turn can settle before resume.
+    await release()
 
     await prompt(e2e, sessionID, "E2E_DQ_RESUME")
     await waitFor(
@@ -182,11 +218,6 @@ test("pauses after an execution failure and resumes after the next prompt", asyn
   try {
     const sessionID = await createSession(e2e, "Delayed-Queue-Failure")
     e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_DQ_SLOW_TURN", sequenceIndex: 0 },
-      response: { content: "SLOW_OK" },
-      latency: 4_000,
-    })
-    e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_DQ_FAIL_ONLY", sequenceIndex: 0 },
       response: { error: { message: "E2E intentional failure", type: "invalid_request_error" }, status: 400 },
     })
@@ -199,11 +230,12 @@ test("pauses after an execution failure and resumes after the next prompt", asyn
       response: { content: "FAIL_DELIVERED_OK" },
     })
 
-    await api(e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_DQ_SLOW_TURN" })
+    const release = await hold(e2e, sessionID, "E2E_DQ_SLOW_TURN", "SLOW_OK")
     await waitFor(() => busy(e2e, sessionID), "slow turn did not start")
     await rpc<Status>(e2e, "enqueue", { sessionID, text: "E2E_DQ_DELIVER_AFTER_FAIL" })
     await waitFor(async () => (await rpc<Status>(e2e, "status", { sessionID })).items.length === 1, "delayed message was not held")
     await api(e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_DQ_FAIL_ONLY" })
+    await release()
 
     await waitFor(async () => {
       const status = await rpc<Status>(e2e, "status", { sessionID })
@@ -286,11 +318,22 @@ test("waits for a real subagent before delivering", async () => {
       match: { toolCallId: "call_dq_subagent" },
       response: { content: "SUBAGENT_STARTED" },
     })
+    const childMarker = path.join(e2e.workspace, `dq-child-${crypto.randomUUID()}.marker`)
     e2e.proxy.mock.prependFixture({
       match: { userMessage: /E2E_DQ_CHILD_WORK/ },
-      response: { content: "CHILD_DONE" },
-      latency: 4_000,
+      response: {
+        toolCalls: [
+          {
+            id: "call_dq_child_hold",
+            name: "shell",
+            arguments: JSON.stringify({
+              command: `i=0; while [ $i -lt 600 ]; do [ -f "${childMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo CHILD_HOLD_RELEASED`,
+            }),
+          },
+        ],
+      },
     })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_dq_child_hold" }, response: { content: "CHILD_DONE" } })
     e2e.proxy.mock.prependFixture({ match: { userMessage: /CHILD_DONE/ }, response: { content: "SUBAGENT_NOTICE_OK" } })
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_DQ_SUBAGENT_DELIVERED" },
@@ -305,8 +348,9 @@ test("waits for a real subagent before delivering", async () => {
 
     const status = await rpc<Status>(e2e, "enqueue", { sessionID, text: "E2E_DQ_SUBAGENT_DELIVERED" })
     expect(status.waitingFor.some((work) => work.kind === "subagent")).toBe(true)
-    await Bun.sleep(500)
+    // The child's marker-gated shell is still running, so delivery cannot have happened.
     expect((await userTexts(e2e, sessionID)).includes("E2E_DQ_SUBAGENT_DELIVERED")).toBe(false)
+    await writeFile(childMarker, "ready")
     await waitFor(
       async () => (await userTexts(e2e, sessionID)).includes("E2E_DQ_SUBAGENT_DELIVERED"),
       "delayed message did not wait for the subagent",

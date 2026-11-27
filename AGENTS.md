@@ -7,10 +7,12 @@ Before consulting OpenCode source, update the checkout at `/Users/max/daily/open
 ## Check Commands
 
 - `bun run check:quick`: fast local feedback (build, typecheck, unit/render). Never use it as a release gate.
-- `bun run check`: complete everyday gate. Runs every unit, render, E2E, and packaged test; reuses only build,
-  typecheck, and packed-tarball artifacts.
-- `bun run check:release`: complete uncached release gate. Runs the same test set without cache reuse and serializes
-  phases. Releases call this command.
+- `bun run check`: everyday gate. Runs unit, render, and packaged tests; reuses only build, typecheck, and
+  packed-tarball artifacts. The slow real-server/TUI suites are excluded here and run in `bun run test:e2e`.
+- `bun run test:e2e`: the real-server/TUI suites (multi-session, hooks, restart, TUI keys). Run this before
+  handoff or when changing plugin activation, hooks, RPC, persistence, or TUI behavior.
+- `bun run check:release`: complete uncached release gate. Runs every stage, including E2E, without cache reuse and
+  serializes phases. Releases call this command.
 - `bun run test*`: scoped test commands, not complete checks.
 - Test results are never cached or skipped. No check or release stage runs `npm install`.
 

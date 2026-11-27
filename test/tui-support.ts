@@ -12,7 +12,7 @@ function tmuxSocketPath(socket: string) {
 
 export type Tui = ReturnType<typeof createTui>
 
-export function createTui(e2e: OpenCodeE2E, sessionID: string, name: string, options: { width?: number; height?: number; environment?: Record<string, string> } = {}) {
+export function createTui(e2e: OpenCodeE2E, sessionID: string, name: string, options: { width?: number; height?: number; directory?: string; environment?: Record<string, string> } = {}) {
   const socket = `unicorn-test-${process.pid}-${crypto.randomUUID()}`
   const tmux = createTmux(undefined, socket)
   const stopTmux = () => {
@@ -40,7 +40,7 @@ export function createTui(e2e: OpenCodeE2E, sessionID: string, name: string, opt
   }
   const binary = process.env.OPENCODE_BIN ?? "opencode"
   const command = [
-    `cd ${quote(e2e.workspace)} && env -i`,
+    `cd ${quote(options.directory ?? e2e.workspace)} && env -i`,
     ...Object.entries(environment).map(([key, value]) => `${key}=${quote(value)}`),
     [binary, "--server", e2e.baseURL, "--session", sessionID].map(quote).join(" "),
   ].join(" ")

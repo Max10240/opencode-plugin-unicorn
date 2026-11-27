@@ -66,7 +66,6 @@ test("auto-registers encrypted input, redacts direct reads, and redacts shell ou
     },
   })
   try {
-    await e2e.waitForModelContext(200_000)
     const encrypted = await runTool(e2e, "ENCRYPT_PROTECTED", "encrypt_sensitive", {
       file: literal(secret),
       out: literal(out),

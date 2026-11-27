@@ -11,8 +11,9 @@ import { setupRecommendedConfigTui } from "@max10240/opencode-plugin-recomended-
 import { setupInfiniteLoopTui } from "@max10240/opencode-plugin-infinite-loop/tui"
 import { setupDelayedQueueTui } from "@max10240/opencode-plugin-delayed-queue/tui"
 import { setupRetryTui } from "@max10240/opencode-plugin-retry/tui"
+import { setupMemoriesTui } from "@max10240/opencode-plugin-memories/tui"
 import { unicornStatusCommand } from "./status-dialog.js"
-import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled } from "./options.js"
+import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled } from "./options.js"
 import { disposeAllSync } from "./cleanup.js"
 
 export default Plugin.define({
@@ -47,6 +48,7 @@ export default Plugin.define({
       const cleanup = setupRetryTui(childContext(context, "retry"))
       if (cleanup) cleanups.push(cleanup)
     }
+    if (memoriesFeatureEnabled(context.options)) setupMemoriesTui(childContext(context, "memories"))
     return () => disposeAllSync(cleanups)
   },
 })

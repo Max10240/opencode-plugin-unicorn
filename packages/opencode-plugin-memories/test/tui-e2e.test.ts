@@ -1,0 +1,75 @@
+import { expect, setDefaultTimeout, test } from "bun:test"
+import path from "node:path"
+import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
+import { api, createSession, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { createTui } from "../../../test/tui-support.js"
+
+setDefaultTimeout(120_000)
+
+const RPC = "max10240.memories"
+const PACKAGE_ROOT = path.resolve(import.meta.dir, "..")
+
+test("memories panel ignores printable action keys and needs a second ctrl+d to delete", async () => {
+  const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: PACKAGE_ROOT })
+  const sessionID = await createSession(e2e, "Memories-TUI")
+  const tui = createTui(e2e, sessionID, "memories-tui", { width: 180, height: 48 })
+  const query = `?location[directory]=${encodeURIComponent(e2e.workspace)}`
+  const count = async () => {
+    const state = await api<{ output?: { entries: unknown[] } }>(e2e, `/api/rpc/${RPC}/list${query}`, {
+      input: { sessionID, directory: e2e.workspace },
+    })
+    return state.output?.entries.length ?? 0
+  }
+  try {
+    await tui.waitFor("Memories-TUI", "TUI did not start")
+    await Bun.sleep(600)
+    if (tui.pane().includes("Connect an integration")) {
+      tui.send(["Escape"])
+      await tui.waitUntil(() => !tui.pane().includes("Connect an integration"), "integration dialog did not close", 5_000)
+    }
+    await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
+    await prompt(e2e, sessionID, "MEMORIES_TUI_FIRST")
+    await prompt(e2e, sessionID, "MEMORIES_TUI_SECOND")
+
+    // Open via the registered slash command (avoids terminal-specific ctrl+shift encodings).
+    tui.type("/memories")
+    await Bun.sleep(200)
+    tui.send(["Enter"])
+    await tui.waitFor("Important memories", "memories panel did not open", 10_000)
+    // The panel focuses its search input on a timer; wait for that before typing.
+    await Bun.sleep(300)
+
+    // Panel has a search input: printable action letters must only filter, never act.
+    tui.type("dxaer")
+    await tui.waitFor("dxaer", "the panel search input did not receive the text")
+    expect(tui.pane()).not.toContain("Press ctrl+d again")
+    expect(tui.pane()).toContain("Selected 0 user turn(s)")
+    expect(await count()).toBe(0)
+    for (let index = 0; index < 5; index++) tui.send(["BSpace"])
+    await tui.waitUntil(() => !tui.pane().includes("dxaer"), "search filter did not clear")
+
+    tui.send(["C-x"])
+    await tui.waitFor("Selected 1 user turn(s)", "ctrl+x did not select the turn")
+    tui.send(["C-a"])
+    // The success toast is transient; assert the durable Saved view and stored entry instead.
+    await tui.waitFor("Important memories Saved", "ctrl+a did not save the selection")
+    expect(await count()).toBe(1)
+
+    // In Saved view a bare printable 'd' must not delete the entry.
+    tui.type("d")
+    await Bun.sleep(150)
+    expect(tui.pane()).not.toContain("Press ctrl+d again")
+    expect(await count()).toBe(1)
+    tui.send(["BSpace"])
+
+    // First ctrl+d arms; second confirms.
+    tui.send(["C-d"])
+    await tui.waitFor("Press ctrl+d again", "first ctrl+d did not request confirmation")
+    expect(await count()).toBe(1)
+    tui.send(["C-d"])
+    await waitFor(async () => (await count()) === 0, "second ctrl+d did not delete the entry", 10_000)
+  } finally {
+    await tui.close()
+    await e2e.close()
+  }
+})

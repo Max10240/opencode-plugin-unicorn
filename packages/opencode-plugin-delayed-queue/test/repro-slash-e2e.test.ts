@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession } from "../../opencode-plugin-show-img/test/e2e-utils.js"
@@ -15,7 +16,6 @@ beforeAll(async () => {
     pluginPackage: PACKAGE_ROOT,
     pluginOptions: { recheckMs: 1_000 },
   })
-  await e2e.waitForModelContext(200_000)
 })
 
 afterAll(async () => {
@@ -39,12 +39,24 @@ test("REPRO: /delayed-queue with arguments queues instead of sending a plain mes
     }
     await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "session agent and model did not settle", 30_000)
 
-    // Hold the session busy so a queued item stays visible in the pending bar.
+    // Hold the session busy with a marker-gated shell tool so a queued item stays visible.
+    const marker = path.join(e2e.workspace, `slash-hold-${crypto.randomUUID()}.marker`)
+    const toolID = "call_slash_hold"
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_REPRO_SLASH_HOLD", sequenceIndex: 0 },
-      response: { content: "SLASH_HOLD_OK" },
-      latency: 8_000,
+      response: {
+        toolCalls: [
+          {
+            id: toolID,
+            name: "shell",
+            arguments: JSON.stringify({
+              command: `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo SLASH_HOLD_RELEASED`,
+            }),
+          },
+        ],
+      },
     })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content: "SLASH_HOLD_OK" } })
     tui.type("E2E_REPRO_SLASH_HOLD")
     tui.send(["Enter"])
     await tui.waitFor("esc interrupt", "the holding turn did not start", 20_000)
@@ -54,6 +66,7 @@ test("REPRO: /delayed-queue with arguments queues instead of sending a plain mes
     tui.send(["Enter"])
 
     await tui.waitFor("1 delayed", "slash command did not queue the message", 10_000)
+    await writeFile(marker, "ready")
     const state = await delayedStatus(sessionID)
     expect((state?.items as Array<{ text: string }> | undefined)?.map((item) => item.text)).toContain("E2E_REPRO_SLASH_ARG")
   } finally {

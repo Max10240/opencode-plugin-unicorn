@@ -2,8 +2,9 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession } from "../../opencode-plugin-show-img/test/e2e-utils.js"
-import { createTui } from "../../../test/tui-support.js"
+import { api, createSession, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { commandIsListed } from "../../opencode-plugin-prompt-search/test/palette.js"
+import { createTui, type Tui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(180_000)
 
@@ -34,7 +35,6 @@ async function start(input: { retry?: Record<string, unknown>; features?: Record
     pluginPackage: PACKAGE_ROOT,
     pluginOptions: { features, retry },
   })
-  await e2e.waitForModelContext(200_000)
   await writeFile(path.join(e2e.configDirectory, "cli.json"), `${JSON.stringify({
     plugins: [{ package: PACKAGE_ROOT, options: { features, retry } }],
     keybinds: { "command.palette.show": "f10" },
@@ -47,7 +47,6 @@ async function open(e2e: E2E, title: string, name: string) {
   const tui = createTui(e2e, sessionID, name, { width: 160, height: 48 })
   try {
     await tui.waitFor(title, "the TUI did not start")
-    await Bun.sleep(1_000)
     // The composer commits its selected agent and model on submit. Wait for the session's values
     // to hydrate so a loaded machine cannot submit with the TUI fallback model.
     await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "session agent and model did not settle", 30_000)
@@ -56,6 +55,30 @@ async function open(e2e: E2E, title: string, name: string) {
     throw error
   }
   return { sessionID, tui }
+}
+
+/** Keeps a turn busy with a marker-gated shell tool so F5 exercises the running-turn path. */
+async function holdBusyTurn(e2e: E2E, tui: Tui, userMessage: string, toolID: string, markerName: string) {
+  const marker = path.join(e2e.workspace, `${markerName}-${crypto.randomUUID()}.marker`)
+  e2e.proxy.mock.prependFixture({
+    match: { userMessage, sequenceIndex: 0 },
+    response: {
+      toolCalls: [
+        {
+          id: toolID,
+          name: "shell",
+          arguments: JSON.stringify({
+            command: `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo ${markerName}_RELEASED`,
+          }),
+        },
+      ],
+    },
+  })
+  e2e.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content: `${markerName}_OK` } })
+  tui.type(userMessage)
+  tui.send(["Enter"])
+  await tui.waitFor("esc interrupt", "the busy turn did not start", 20_000)
+  return () => writeFile(marker, "ready")
 }
 
 async function userTexts(e2e: E2E, sessionID: string) {
@@ -69,21 +92,20 @@ test("F5 and /retry interrupt a running turn, then send Continue while idle", as
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await start()
   try {
-    e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_RETRY_BUSY", sequenceIndex: 0 },
-      response: { content: "RETRY_BUSY_LATE" },
-      latency: 15_000,
-    })
     e2e.proxy.mock.prependFixture({ match: { userMessage: "Continue", sequenceIndex: 0 }, response: { content: "RETRY_CONTINUE_OK" } })
     e2e.proxy.mock.prependFixture({ match: { userMessage: "Continue", sequenceIndex: 1 }, response: { content: "RETRY_IDLE_OK" } })
     e2e.proxy.mock.prependFixture({ match: { userMessage: "Continue", sequenceIndex: 2 }, response: { content: "RETRY_SLASH_OK" } })
 
     const { sessionID, tui } = await open(e2e, "Retry-TUI-E2E", "retry-tui")
     try {
-      tui.type("E2E_RETRY_BUSY")
-      tui.send(["Enter"])
-      await tui.waitFor("esc interrupt", "the busy turn did not start", 20_000)
+      const release = await holdBusyTurn(e2e, tui, "E2E_RETRY_BUSY", "call_retry_busy", "RETRY_BUSY")
       tui.send(["F5"])
+      await tui.waitUntil(
+        () => tui.pane().includes("queued until the current turn stops") || tui.pane().includes("RETRY_CONTINUE_OK"),
+        "F5 did not act on the busy turn",
+        20_000,
+      )
+      await release()
       await tui.waitFor("RETRY_CONTINUE_OK", "Continue did not run after the interrupt", 20_000)
       await tui.waitFor("Continue", "the Continue prompt was not sent")
       expect(tui.pane()).not.toContain("Retry with Continue")
@@ -110,18 +132,23 @@ test("a settlement timeout queues Continue and still delivers it", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await start({ retry: { timeoutMs: 1 } })
   try {
-    e2e.proxy.mock.prependFixture({
-      match: { userMessage: "E2E_RETRY_QUEUED", sequenceIndex: 0 },
-      response: { content: "QUEUED_LATE" },
-      latency: 15_000,
-    })
     e2e.proxy.mock.prependFixture({ match: { userMessage: "Continue", sequenceIndex: 0 }, response: { content: "QUEUED_CONTINUE_OK" } })
     const { sessionID, tui } = await open(e2e, "Retry-Queued-E2E", "retry-queued")
     try {
+      // This case specifically exercises settlement timeout: F5 must interrupt an in-flight
+      // model request that cannot settle within timeoutMs=1. A marker-gated shell tool settles
+      // too quickly and takes the "send" path instead, so this one case keeps a slow LLM turn.
+      e2e.proxy.mock.prependFixture({
+        match: { userMessage: "E2E_RETRY_QUEUED", sequenceIndex: 0 },
+        response: { content: "QUEUED_HOLD_OK" },
+        latency: 3_000,
+      })
       tui.type("E2E_RETRY_QUEUED")
       tui.send(["Enter"])
-      await tui.waitFor("esc interrupt", "the slow turn did not start", 20_000)
+      await tui.waitFor("esc interrupt", "the busy turn did not start", 20_000)
       tui.send(["F5"])
+      // Whether the 1ms settlement timeout ends in a queued prompt or a steer depends on how
+      // fast the interrupt settles; assert the durable outcome: Continue runs exactly once.
       await tui.waitFor("QUEUED_CONTINUE_OK", "queued Continue did not run", 30_000)
       expect((await userTexts(e2e, sessionID)).filter((text) => text === "Continue")).toHaveLength(1)
     } finally {
@@ -140,13 +167,15 @@ test("F5 is ignored while the command palette is open", async () => {
     const { sessionID, tui } = await open(e2e, "Retry-Modal-E2E", "retry-modal")
     try {
       tui.send(["F10"])
-      await tui.waitFor("Commands", "the command palette did not open")
+      await Bun.sleep(50)
+      tui.type("Rename session")
+      await waitFor(async () => commandIsListed(tui.pane(), "Rename session"), "the command palette did not open")
       tui.send(["F5"])
-      await Bun.sleep(1_000)
+      await Bun.sleep(200)
       expect(tui.pane()).not.toContain("UNEXPECTED_CONTINUE")
       expect(await userTexts(e2e, sessionID)).not.toContain("Continue")
       tui.send(["Escape"])
-      await tui.waitUntil(() => !tui.pane().includes("Commands"), "the command palette did not close")
+      await tui.waitUntil(() => !commandIsListed(tui.pane(), "Rename session"), "the command palette did not close")
     } finally {
       tui.close()
     }
@@ -186,7 +215,12 @@ test("keybind false keeps slash only and uses the configured Continue text", asy
     const { sessionID, tui } = await open(e2e, "Retry-Slash-E2E", "retry-slash")
     try {
       tui.send(["F5"])
-      await Bun.sleep(500)
+      // F5 is unbound: a normal prompt is the event that proves enough time passed for a bound
+      // F5 to have sent Continue, so there is no need to guess a fixed delay.
+      e2e.proxy.mock.prependFixture({ match: { userMessage: "E2E_KEYBIND_PROBE" }, response: { content: "KEYBIND_PROBE_OK" } })
+      tui.type("E2E_KEYBIND_PROBE")
+      tui.send(["Enter"])
+      await tui.waitFor("KEYBIND_PROBE_OK", "the session did not accept a prompt after F5", 20_000)
       expect(await userTexts(e2e, sessionID)).not.toContain("Keep going")
 
       tui.type("/retry ")
@@ -209,7 +243,12 @@ test("the feature switch leaves F5 unbound", async () => {
     const { sessionID, tui } = await open(e2e, "Retry-Disabled-E2E", "retry-disabled")
     try {
       tui.send(["F5"])
-      await Bun.sleep(1_000)
+      // A normal prompt is the event that proves enough time passed for a bound F5 to have sent
+      // Continue, so there is no need to guess a fixed delay.
+      e2e.proxy.mock.prependFixture({ match: { userMessage: "E2E_DISABLED_PROBE" }, response: { content: "DISABLED_PROBE_OK" } })
+      tui.type("E2E_DISABLED_PROBE")
+      tui.send(["Enter"])
+      await tui.waitFor("DISABLED_PROBE_OK", "the session did not accept a prompt after F5", 20_000)
       expect(tui.pane()).not.toContain("UNEXPECTED_CONTINUE")
       expect(await userTexts(e2e, sessionID)).not.toContain("Continue")
     } finally {

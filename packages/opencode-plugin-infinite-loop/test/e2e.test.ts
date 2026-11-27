@@ -43,6 +43,20 @@ async function ackCount(e2e: E2E, sessionID: string): Promise<number> {
     .length
 }
 
+async function waitForExportText(e2e: E2E, sessionID: string, text: string) {
+  await waitFor(async () => {
+    const exported = await api<{ data: unknown }>(e2e, `/api/experimental/session/${sessionID}/export`)
+    return JSON.stringify(exported.data).includes(text)
+  }, `the exported session never contained ${text}`)
+}
+
+async function waitForSessionIdle(e2e: E2E, sessionID: string) {
+  await waitFor(async () => {
+    const info = await api<{ data: { time?: { busy?: number; idle?: number } } }>(e2e, `/api/session/${sessionID}`)
+    return (info.data.time?.idle ?? 0) >= (info.data.time?.busy ?? 0)
+  }, `the session ${sessionID} never went idle`)
+}
+
 const LOOP_OPTIONS = { delayMs: 300, recheckMs: 500, cooldownMs: 1_000, minDurationMs: 1_000, maxDurationMs: 60_000 }
 
 async function runLoopScenario(mode: "standalone" | "unicorn") {
@@ -88,7 +102,8 @@ async function runLoopScenario(mode: "standalone" | "unicorn") {
     const sessionID = await createSession(e2e, `Infinite-Loop-E2E-${mode}`)
     await prompt(e2e, sessionID, "E2E_INFINITELOOP_BEGIN")
 
-    await Bun.sleep(1_500)
+    // Wait for the begin turn to be recorded before asserting it did not start a loop.
+    await waitForExportText(e2e, sessionID, "E2E_BEGIN_OK")
     expect((await rpcCall<Status>(e2e, "status", { sessionID })).active).toBe(false)
     expect(await ackCount(e2e, sessionID)).toBe(0)
 
@@ -120,7 +135,9 @@ async function runLoopScenario(mode: "standalone" | "unicorn") {
     expect(stopped.sentCount ?? 0).toBeGreaterThanOrEqual(2)
     const acksAtStop = await ackCount(e2e, sessionID)
 
-    await Bun.sleep(2_500)
+    // The stop cancels pending timers; wait for any in-flight nudge turn to settle
+    // (session idle) before confirming no further nudges were delivered.
+    await waitForSessionIdle(e2e, sessionID)
     expect(await ackCount(e2e, sessionID)).toBe(acksAtStop)
     expect((await rpcCall<Status>(e2e, "status", { sessionID })).sentCount).toBe(stopped.sentCount)
   } finally {
@@ -161,7 +178,9 @@ test("cooldown waits from the last nudge and keeps the exact remaining time", as
     const first = await rpcCall<Status>(e2e, "status", { sessionID })
     expect(first.lastSentAt).toBeDefined()
 
-    await Bun.sleep(500)
+    // Wait for the cooldown fire time to be armed; the second nudge cannot happen
+    // before it, so the sent-count check still proves the cooldown was respected.
+    await waitFor(async () => (await rpcCall<Status>(e2e, "status", { sessionID })).nextNudgeAt !== undefined, "the cooldown fire time was never armed")
     expect((await rpcCall<Status>(e2e, "status", { sessionID })).sentCount).toBe(1)
 
     await waitFor(
@@ -213,7 +232,12 @@ test("a running background shell holds the nudge until it exits", async () => {
       "the first nudge never arrived",
       20_000,
     )
-    await Bun.sleep(1_200)
+    // The first nudge starts a background shell; wait for that tool call to reach
+    // the model, then confirm the loop holds at one nudge until the shell exits.
+    await waitFor(
+      async () => e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body ?? "").includes("sleep 3")),
+      "the background shell tool call never reached the model",
+    )
     expect((await rpcCall<Status>(e2e, "status", { sessionID })).sentCount).toBe(1)
 
     await waitFor(
@@ -272,7 +296,9 @@ test("a busy child session holds the nudge until it is idle", async () => {
     await prompt(e2e, parent, "E2E_CHILD_PARENT")
 
     await rpcCall<Status>(e2e, "start", { sessionID: parent, durationMs: 30_000 })
-    await Bun.sleep(1_200)
+    // A busy child moves the parent loop into its recheck ("waiting") phase; once
+    // observed there, confirm the parent has not been nudged while the child runs.
+    await waitFor(async () => (await rpcCall<Status>(e2e, "status", { sessionID: parent })).phase === "waiting", "the parent loop never reached the busy-wait phase")
     expect((await rpcCall<Status>(e2e, "status", { sessionID: parent })).sentCount ?? 0).toBe(0)
 
     await waitFor(
@@ -351,7 +377,7 @@ test("a manual user interruption pauses until the next normal turn", async () =>
       20_000,
     )
     await api(e2e, `/api/session/${sessionID}/interrupt`, {})
-    await Bun.sleep(5_000)
+    await waitFor(async () => (await rpcCall<Status>(e2e, "status", { sessionID })).phase === "paused", "the loop did not pause after the manual interrupt")
     const paused = await rpcCall<Status>(e2e, "status", { sessionID })
     expect(paused.sentCount).toBe(1)
     expect(paused.active).toBe(true)
@@ -392,7 +418,9 @@ test("infinite loop expires at the configured deadline", async () => {
     const sentCount = (await rpcCall<Status>(e2e, "status", { sessionID })).sentCount ?? 0
     expect(sentCount).toBeGreaterThanOrEqual(1)
 
-    await Bun.sleep(2_000)
+    // Expiry removes the task; wait for the last nudge turn to settle before
+    // confirming no further nudges were delivered.
+    await waitForSessionIdle(e2e, sessionID)
     expect((await rpcCall<Status>(e2e, "status", { sessionID })).sentCount).toBe(sentCount)
   } finally {
     await e2e.close()

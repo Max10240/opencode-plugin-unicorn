@@ -1,0 +1,225 @@
+import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { imageBytes, openDB, readMessages, resolveDBPath } from "../src/db.js"
+import { compactArgs, renderRecall, renderTurn, truncate } from "../src/format.js"
+import { parseImageID, recoverImage } from "../src/images.js"
+import { buildSnapshot } from "../src/reader.js"
+import { selectInjectedTurns } from "../src/strategy.js"
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+function fixture(turns: number, compactEvery = 0) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "recall-unit-"))
+  const file = path.join(root, "opencode.db")
+  const sqlite = new Database(file)
+  sqlite.exec(`
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));
+    CREATE TABLE blob (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, data BLOB NOT NULL, time_created INTEGER NOT NULL);
+  `)
+  const insert = sqlite.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)")
+  const insertPart = sqlite.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?)")
+  for (let index = 0; index < turns; index++) {
+    const seq = index * 10 + 1
+    const withImage = index === 2
+    const data = {
+      text: `USER-${index}`,
+      ...(withImage ? { files: [{ data: PNG, mime: "image/png", name: "shot.png" }, { data: PNG, mime: "image/jpeg", name: "second.jpg" }] } : {}),
+    }
+    insert.run(`msg_${seq}`, "ses_test", "user", seq, 1000 + seq, JSON.stringify(data))
+    insertPart.run(`msg_${seq + 1}`, "ses_test", 0, "text", null, JSON.stringify({ type: "text", text: `AGENT-${index}` }))
+    insertPart.run(`msg_${seq + 1}`, "ses_test", 1, "tool", "call_1", JSON.stringify({
+      type: "tool",
+      id: "call_1",
+      name: index % 2 === 0 ? "shell" : "write",
+      state: { status: "completed", input: index % 2 === 0 ? { command: `bun run check ${"x".repeat(300)}` } : { file_path: `/repo/file-${index}.ts`, content: "SECRET" } },
+    }))
+    sqlite.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)").run(`msg_${seq + 1}`, "ses_test", "assistant", seq + 1, 1001 + seq, JSON.stringify({}))
+    if (compactEvery > 0 && (index + 1) % compactEvery === 0) {
+      sqlite.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)").run(`msg_c_${index}`, "ses_test", "compaction", seq + 2, 1002 + seq, JSON.stringify({ status: "completed", reason: "auto", summary: "summary" }))
+    }
+  }
+  sqlite.close()
+  return { root, file }
+}
+
+test("truncates long values with head and tail", () => {
+  const value = "A".repeat(100) + "B".repeat(100)
+  expect(truncate(value, 120)).toHaveLength(120)
+  expect(truncate(value, 120).startsWith("A")).toBe(true)
+  expect(truncate(value, 120).endsWith("B")).toBe(true)
+})
+
+test("file tools keep only the path", () => {
+  expect(compactArgs("write", { file_path: "/repo/a.ts", content: "SECRET" })).toBe("path=/repo/a.ts")
+  expect(compactArgs("edit", { path: "/repo/b.ts", oldString: "SECRET" })).toBe("path=/repo/b.ts")
+  expect(compactArgs("shell", { command: "x".repeat(300) })).toContain("…")
+})
+
+test("reads all messages from the database across multiple compactions", async () => {
+  const { root, file } = fixture(120, 20)
+  try {
+    const db = await openDB(file)
+    expect(db).toBeDefined()
+    const messages = readMessages(db!, "ses_test")
+    expect(messages.filter((message) => message.type === "user")).toHaveLength(120)
+    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    expect(snapshot.total).toBe(120)
+    expect(snapshot.turns[0].seq).toBe(1191)
+    expect(snapshot.turns.at(-1)!.seq).toBe(1)
+    const text = renderRecall(snapshot, { limit: 50 })
+    expect(text).toContain("--- [U1191]")
+    expect(text).not.toContain("--- [U691]")
+    expect(text).not.toContain("SECRET")
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("image IDs map to the right image and recover bytes from the database", async () => {
+  const { root, file } = fixture(5)
+  try {
+    const db = await openDB(file)
+    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    const turn = snapshot.turns.find((item) => item.images.length > 0)!
+    expect(turn.images.map((image) => image.id)).toEqual(["U21.0", "U21.1"])
+    expect(renderTurn(turn)).toContain("Image IDs: U21.0, U21.1")
+    const tempDir = path.join(root, "images")
+    const first = await recoverImage(db!, "ses_test", "U21.0", { tempDir })
+    const second = await recoverImage(db!, "ses_test", "U21.1", { tempDir })
+    expect(first).toBe(path.join(tempDir, "ses_test", "U21.0.png"))
+    expect(second).toBe(path.join(tempDir, "ses_test", "U21.1.jpg"))
+    expect(Buffer.from(fs.readFileSync(first!)).toString("base64")).toBe(PNG)
+    const ref = snapshot.turns.find((item) => item.images.length > 0)!.images[0]
+    expect(Buffer.from(imageBytes(db!, ref)!.bytes).toString("base64")).toBe(PNG)
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("one user turn keeps every agent reply fragment until the next user message", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "recall-fragment-"))
+  const file = path.join(root, "opencode.db")
+  const sqlite = new Database(file)
+  sqlite.exec("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));")
+  const row = sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)")
+  row.run("u1", "ses_test", "user", 1, 1000, JSON.stringify({ text: "question" }))
+  row.run("a1", "ses_test", "assistant", 2, 1001, JSON.stringify({}))
+  row.run("i1", "ses_test", "idle", 3, 1002, JSON.stringify({}))
+  row.run("a2", "ses_test", "assistant", 4, 1003, JSON.stringify({}))
+  row.run("u2", "ses_test", "user", 5, 1004, JSON.stringify({ text: "next question" }))
+  const part = sqlite.prepare("INSERT INTO session_part VALUES (?,?,?,?,?,?)")
+  part.run("a1", "ses_test", 0, "text", null, JSON.stringify({ type: "text", text: "FIRST_FRAGMENT" }))
+  part.run("a2", "ses_test", 0, "text", null, JSON.stringify({ type: "text", text: "SECOND_FRAGMENT" }))
+  sqlite.close()
+  try {
+    const db = await openDB(file)
+    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    expect(snapshot.turns).toHaveLength(2)
+    expect(snapshot.turns[1].assistantText).toEqual(["FIRST_FRAGMENT", "SECOND_FRAGMENT"])
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("image ID parsing rejects malformed and unsafe ids", () => {
+  expect(parseImageID("U21.0")).toEqual({ seq: 21, index: 0 })
+  expect(parseImageID("U21")).toBeUndefined()
+  expect(parseImageID("U21.-1")).toBeUndefined()
+  expect(parseImageID("U-1.0")).toBeUndefined()
+  expect(parseImageID("../../etc/passwd")).toBeUndefined()
+  expect(parseImageID("U21.0.extra")).toBeUndefined()
+})
+
+test("image recovery never returns bytes for another session or an out-of-range index", async () => {
+  const { root, file } = fixture(5)
+  try {
+    const db = await openDB(file)
+    const options = { tempDir: path.join(root, "images") }
+    expect(await recoverImage(db!, "ses_test", "U21.0", options)).toBeTypeOf("string")
+    // Another session must not be able to resolve this session's image id.
+    expect(await recoverImage(db!, "ses_other", "U21.0", options)).toBeUndefined()
+    // Index beyond the images present in the turn.
+    expect(await recoverImage(db!, "ses_test", "U21.9", options)).toBeUndefined()
+    // Malformed ids never reach the database.
+    expect(await recoverImage(db!, "ses_test", "not-an-id", options)).toBeUndefined()
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("renderRecall honors offset and the character budget, noting omitted turns", async () => {
+  const { root, file } = fixture(20)
+  try {
+    const db = await openDB(file)
+    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    const first = renderRecall(snapshot, { limit: 5, offset: 0, maxChars: 2_000 })
+    const second = renderRecall(snapshot, { limit: 5, offset: 5, maxChars: 2_000 })
+    expect(first).toContain("offset 0")
+    expect(second).toContain("offset 5")
+    expect(first).not.toBe(second)
+    const capped = renderRecall(snapshot, { limit: 20, maxChars: 400 })
+    expect(capped.length).toBeLessThan(2_000)
+    expect(capped).toContain("older turns omitted")
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("snapshot and reads are scoped to one session", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "recall-scope-"))
+  const file = path.join(root, "opencode.db")
+  const sqlite = new Database(file)
+  sqlite.exec("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));")
+  const row = sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)")
+  row.run("m1", "ses_a", "user", 1, 1000, JSON.stringify({ text: "A_ONLY" }))
+  row.run("m2", "ses_b", "user", 1, 1000, JSON.stringify({ text: "B_ONLY" }))
+  sqlite.close()
+  try {
+    const db = await openDB(file)
+    const a = buildSnapshot(db!, "ses_a", 200)
+    expect(a.total).toBe(1)
+    expect(renderRecall(a)).toContain("A_ONLY")
+    expect(renderRecall(a)).not.toContain("B_ONLY")
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("resolves OPENCODE_DB before XDG defaults", () => {
+  const previous = process.env.OPENCODE_DB
+  process.env.OPENCODE_DB = "/tmp/custom.opencode.db"
+  try {
+    expect(resolveDBPath({})).toBe("/tmp/custom.opencode.db")
+    expect(resolveDBPath({ dbPath: "/tmp/override.db" })).toBe("/tmp/override.db")
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_DB
+    else process.env.OPENCODE_DB = previous
+  }
+})
+
+test("injection strategies cap turns without dropping recent history", () => {
+  const turn = (seq: number) => ({
+    seq,
+    createdAt: seq,
+    userText: `U${seq}`,
+    images: [],
+    assistantText: [],
+    calls: [],
+    counts: { commands: 0, edits: 0, reads: 0 },
+  })
+  const snapshot = { sessionID: "ses", turns: [turn(5), turn(4), turn(3), turn(2), turn(1)], total: 5 }
+  const important = new Set([5, 3])
+  expect(selectInjectedTurns(snapshot, important, "recent", 2).map((item) => item.seq)).toEqual([5, 4])
+  expect(selectInjectedTurns(snapshot, important, "recent", 3).map((item) => item.seq)).toEqual([5, 4, 3])
+  expect(selectInjectedTurns(snapshot, important, "important", 2).map((item) => item.seq)).toEqual([5, 3])
+})

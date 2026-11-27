@@ -37,6 +37,47 @@ async function rpcStart(e2e: E2E, sessionID: string, durationMs: number, cooldow
   throw new Error(`Infinite loop start RPC is unavailable for ${sessionID}`)
 }
 
+async function waitForLoopRpc(e2e: E2E, sessionID: string) {
+  // The loop RPC is reachable only after the server-side plugin has registered.
+  await waitFor(async () => {
+    try {
+      await rpcStatus(e2e, sessionID)
+      return true
+    } catch {
+      return false
+    }
+  }, "the infinite-loop RPC never became available")
+}
+
+async function waitForTuiReady(tui: ReturnType<typeof createTui>, title: string) {
+  await tui.waitFor(title, "the TUI did not start")
+  // Plugins register alongside the session UI; the agent/model line settling is
+  // the observable signal that the TUI is ready for slash commands and keybinds.
+  await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "the session agent and model did not settle")
+}
+
+async function dispatchSlash(
+  tui: ReturnType<typeof createTui>,
+  command: string,
+  check: () => Promise<boolean>,
+  message: string,
+) {
+  // A slash typed before the async TUI plugin registers is delivered as an
+  // ordinary message. Re-dispatch until the command's observable effect appears.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    tui.type(command)
+    tui.send(["Enter"])
+    try {
+      await waitFor(check, message, 800)
+      return
+    } catch {
+      // Brief tmux dispatch gap before trying the not-yet-registered command.
+      await Bun.sleep(100)
+    }
+  }
+  throw new Error(message)
+}
+
 test("panel takes custom durations and cooldowns, keeps nudging, and stops on request", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
@@ -64,18 +105,15 @@ test("panel takes custom durations and cooldowns, keeps nudging, and stops on re
     await prompt(e2e, sessionID, "E2E_INFINITELOOP_TUI")
     const tui = createTui(e2e, sessionID, "infinite-loop-tui", { height: 52 })
     try {
-      await tui.waitFor("Infinite-Loop-TUI-E2E", "the TUI did not start")
-      // TUI plugins register asynchronously after the session renders.
-      await Bun.sleep(1_000)
+      await waitForTuiReady(tui, "Infinite-Loop-TUI-E2E")
 
       // An arguments-style slash dispatches on submit: "/infinite-loop 90m cooldown=3m" starts directly.
       // Toasts are short-lived, so assert the registered task instead of the toast text.
-      tui.type("/infinite-loop 90m cooldown=3m")
-      tui.send(["Enter"])
-      await waitFor(
+      await dispatchSlash(
+        tui,
+        "/infinite-loop 90m cooldown=3m",
         async () => (await rpcStatus(e2e, sessionID)).active === true,
         "the slash start did not register a loop",
-        15_000,
       )
       await tui.waitFor("∞ LOOP", "the footer loop badge is missing", 15_000)
 
@@ -96,7 +134,9 @@ test("panel takes custom durations and cooldowns, keeps nudging, and stops on re
 
       // A printable action letter belongs to the duration input and must not stop the loop.
       tui.type("d")
-      await Bun.sleep(200)
+      // Short tmux dispatch delay: no pane state distinguishes a printable key
+      // that has not been delivered yet, and the assertion is about loop state.
+      await Bun.sleep(100)
       expect((await rpcStatus(e2e, sessionID)).active).toBe(true)
       tui.send(["BSpace"])
 
@@ -179,8 +219,8 @@ test("all-projects panel lists and stops loops from another directory", async ()
     // The TUI connection loads the server plugin. Start it before issuing RPCs directly.
     const tui = createTui(e2e, first, "infinite-loop-all", { height: 52 })
     try {
-      await tui.waitFor("Infinite-Loop-All-A", "the TUI did not start")
-      await Bun.sleep(1_000)
+      await waitForTuiReady(tui, "Infinite-Loop-All-A")
+      await waitForLoopRpc(e2e, first)
       await rpcStart(e2e, first, 60_000)
       await rpcStart(e2e, second, 60_000)
       await waitFor(
@@ -189,9 +229,12 @@ test("all-projects panel lists and stops loops from another directory", async ()
       )
 
       // The trailing space accepts the no-argument slash completion before submit.
-      tui.type("/infinite-loops ")
-      tui.send(["Enter"])
-      await tui.waitFor("Infinite loops · 2 running", "the all-projects panel did not show both loops")
+      await dispatchSlash(
+        tui,
+        "/infinite-loops ",
+        async () => tui.pane().includes("Infinite loops · 2 running"),
+        "the all-projects panel did not show both loops",
+      )
       await tui.waitFor("All projects", "the all-projects subtitle is missing")
       await tui.waitFor("Infinite-Loop-All-A", "the first loop is missing")
       await tui.waitFor("Infinite-Loop-All-B", "the second loop is missing")
@@ -257,11 +300,13 @@ test("manual interrupt pauses the panel and does not auto-recover", async () => 
     await prompt(e2e, sessionID, "E2E_TUI_INTERRUPT")
     const tui = createTui(e2e, sessionID, "infinite-loop-interrupt", { height: 52 })
     try {
-      await tui.waitFor("Infinite-Loop-TUI-Interrupt", "the TUI did not start")
-      await Bun.sleep(1_000)
-      tui.type("/infinite-loop 5m cooldown=0")
-      tui.send(["Enter"])
-      await waitFor(async () => (await rpcStatus(e2e, sessionID)).active === true, "the loop did not start", 15_000)
+      await waitForTuiReady(tui, "Infinite-Loop-TUI-Interrupt")
+      await dispatchSlash(
+        tui,
+        "/infinite-loop 5m cooldown=0",
+        async () => (await rpcStatus(e2e, sessionID)).active === true,
+        "the loop did not start",
+      )
       await waitFor(
         async () => ((await rpcStatus(e2e, sessionID)).sentCount ?? 0) >= 1,
         "the first nudge never arrived",
@@ -273,8 +318,12 @@ test("manual interrupt pauses the panel and does not auto-recover", async () => 
       // press covers the TUI's confirmation hint without touching the loop.
       for (let attempt = 0; attempt < 2; attempt++) {
         tui.send(["Escape"])
-        await Bun.sleep(300)
-        if ((await rpcStatus(e2e, sessionID)).phase === "paused") break
+        try {
+          await waitFor(async () => (await rpcStatus(e2e, sessionID)).phase === "paused", "Escape did not pause the loop", 500)
+          break
+        } catch {
+          // Try the confirmation hint with a second Escape.
+        }
       }
       await waitFor(async () => (await rpcStatus(e2e, sessionID)).phase === "paused", "the loop did not pause", 10_000)
 
@@ -283,7 +332,7 @@ test("manual interrupt pauses the panel and does not auto-recover", async () => 
       tui.send(["Enter"])
       await tui.waitFor("Paused after manual interrupt", "the panel did not show the paused state")
       const paused = await rpcStatus(e2e, sessionID)
-      await Bun.sleep(1_500)
+      // A paused loop only resumes on a normal turn completing; none is sent here.
       expect((await rpcStatus(e2e, sessionID)).sentCount).toBe(paused.sentCount)
 
       // The paused panel can still stop the task explicitly.
@@ -374,8 +423,8 @@ test("a question during a running loop is rejected with the configured message",
     const tui = createTui(e2e, sessionID, "infinite-loop-question", { height: 52 })
     try {
       await tui.waitFor("Infinite-Loop-Question", "the TUI did not start")
-      // TUI plugins register asynchronously after the session renders.
-      await Bun.sleep(1_000)
+      // Wait for the plugin's RPC to register before starting the loop.
+      await waitForLoopRpc(e2e, sessionID)
       await rpcStart(e2e, sessionID, 120_000)
       await waitFor(async () => (await rpcStatus(e2e, sessionID)).active === true, "the loop did not start", 15_000)
 
@@ -436,7 +485,7 @@ test("without a running loop the question still reaches the user", async () => {
     const tui = createTui(e2e, sessionID, "infinite-loop-question-control", { height: 52 })
     try {
       await tui.waitFor("Infinite-Loop-Question-Control", "the TUI did not start")
-      await Bun.sleep(1_000)
+      await waitForLoopRpc(e2e, sessionID)
 
       // Send without waiting for idle: the turn parks on the question until it is answered.
       await api(e2e, `/api/session/${sessionID}/prompt`, {

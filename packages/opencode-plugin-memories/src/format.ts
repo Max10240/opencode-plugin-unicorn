@@ -1,0 +1,100 @@
+import {
+  DEFAULT_ARG_CHARS,
+  DEFAULT_MAX_CHARS,
+  DEFAULT_LIMIT,
+  type Snapshot,
+  type ToolCallSummary,
+  type Turn,
+} from "./types.js"
+
+const fileTools = new Set(["write", "edit", "apply_patch", "notepad_write", "notepad_edit", "notebook_edit"])
+
+export function truncate(text: string, max = DEFAULT_ARG_CHARS): string {
+  if (text.length <= max) return text
+  const head = Math.max(1, Math.round(max * 2 / 3))
+  const tail = Math.max(0, max - head - 1)
+  return `${text.slice(0, head)}…${tail > 0 ? text.slice(-tail) : ""}`
+}
+
+function pathOf(input: Record<string, unknown>): string | undefined {
+  for (const key of ["file_path", "path", "file", "abs_file_path", "notebook_path", "target"]) {
+    const value = input[key]
+    if (typeof value === "string") return value
+  }
+  return undefined
+}
+
+export function compactArgs(name: string, input: Record<string, unknown>, max = DEFAULT_ARG_CHARS): string {
+  if (fileTools.has(name)) {
+    const file = pathOf(input)
+    if (file) return `path=${truncate(file, max)}`
+  }
+  if (name === "shell" || name === "bash") {
+    return `command=${truncate(String(input.command ?? ""), max)}`
+  }
+  if (name === "webfetch" || name === "websearch") {
+    return `query=${truncate(String(input.url ?? input.query ?? ""), max)}`
+  }
+  return truncate(JSON.stringify(input ?? {}), max)
+}
+
+export function toolSummary(part: Record<string, unknown>): ToolCallSummary | undefined {
+  const name = typeof part.name === "string" ? part.name : undefined
+  if (!name) return undefined
+  const state = typeof part.state === "object" && part.state !== null ? (part.state as Record<string, unknown>) : {}
+  const status = state.status === "error" ? "error" : state.status === "completed" ? "ok" : undefined
+  const input = typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : {}
+  return { name, args: compactArgs(name, input), ...(status ? { status } : {}) }
+}
+
+export function renderTurn(turn: Turn): string {
+  const lines: string[] = []
+  const date = new Date(turn.createdAt).toISOString()
+  lines.push(`--- [U${turn.seq}] ${date} ---`)
+  lines.push("USER:")
+  lines.push(turn.userText.trim() || "(empty)")
+  if (turn.images.length > 0) {
+    lines.push(`Image IDs: ${turn.images.map((image) => image.id).join(", ")}`)
+  }
+  lines.push("AGENT:")
+  const { commands, edits, reads } = turn.counts
+  const counts = [`${commands} commands`, `${edits} edits`, `${reads} reads`].filter((part) => !part.startsWith("0 "))
+  lines.push(`+ ${counts.length > 0 ? counts.join(", ") : "0 tools"}`)
+  for (const call of turn.calls) {
+    lines.push(`  · ${call.name}(${call.args})${call.status === "error" ? " [error]" : ""}`)
+  }
+  for (const text of turn.assistantText) {
+    if (text.trim()) lines.push(text.trim())
+  }
+  return lines.join("\n")
+}
+
+export type RenderOptions = {
+  readonly offset?: number
+  readonly limit?: number
+  readonly maxChars?: number
+}
+
+export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): string {
+  const offset = Math.max(0, Math.floor(options.offset ?? 0))
+  const limit = Math.max(1, Math.floor(options.limit ?? DEFAULT_LIMIT))
+  const maxChars = Math.max(1, options.maxChars ?? DEFAULT_MAX_CHARS)
+  const selected = snapshot.turns.slice(offset, offset + limit)
+  const header = [
+    `## Recalled conversation before compaction (${selected.length} of ${snapshot.total} user turns, offset ${offset})`,
+    "Image placeholders look like Image-U<seq>.<index>; call recover_image_from_message_by_id({ ids: [...] }) to get temporary file paths.",
+    "",
+  ].join("\n")
+  const blocks: string[] = []
+  let used = header.length
+  for (const turn of selected) {
+    const block = `${renderTurn(turn)}\n\n`
+    if (used + block.length > maxChars) break
+    blocks.push(block)
+    used += block.length
+  }
+  const shown = blocks.length
+  const omitted = selected.length - shown
+  const footer = omitted > 0 ? `\n[${omitted} older turns omitted to stay within the context budget.]\n` : ""
+  return `${header}${blocks.join("")}${footer}`
+}

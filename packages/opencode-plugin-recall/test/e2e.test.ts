@@ -1,0 +1,116 @@
+import { expect, setDefaultTimeout, test } from "bun:test"
+import fs from "node:fs"
+import path from "node:path"
+import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
+import { api, createSession, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+
+setDefaultTimeout(120_000)
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+type Scenario = { name: string; turns: number; compactions: number; imageAt?: number }
+
+function messagesFor(base: any, scenario: Scenario) {
+  const user = base.messages.find((message: any) => message.type === "user")
+  const assistant = base.messages.find((message: any) => message.type === "assistant")
+  const idle = base.messages.find((message: any) => message.type === "idle")
+  const root = crypto.randomUUID().replaceAll("-", "")
+  const id = (index: number) => `msg_${String(index).padStart(6, "0")}${root}`
+  const messages: any[] = []
+  const start = Date.now() - scenario.turns * 1000
+  for (let index = 0; index < scenario.turns; index++) {
+    const mark = `${scenario.name}-${String(index).padStart(3, "0")}`
+    const withImage = scenario.imageAt === index
+    messages.push({
+      ...user,
+      id: id(index * 3),
+      time: { created: start + index * 1000 },
+      text: `USER_${mark}`,
+      ...(withImage ? { files: [{ data: PNG, mime: "image/png", name: `${mark}.png`, source: { type: "inline" } }] } : {}),
+    })
+    messages.push({
+      ...assistant,
+      id: id(index * 3 + 1),
+      time: { created: start + index * 1000 + 1, completed: start + index * 1000 + 2 },
+      content: [
+        { type: "text", text: `AGENT_${mark}` },
+        { type: "tool", id: `call_${index}`, name: index % 2 === 0 ? "shell" : "write", state: { status: "completed", input: index % 2 === 0 ? { command: `bun run check ${"z".repeat(200)}` } : { file_path: `/repo/${mark}.ts`, content: "SECRET" }, content: [{ type: "text", text: "ok" }] }, time: { created: start + index * 1000 + 1, completed: start + index * 1000 + 2 } },
+      ],
+    })
+    messages.push({ ...idle, id: id(index * 3 + 2), time: { created: start + index * 1000 + 3 } })
+  }
+  return { info: base.info, messages }
+}
+
+async function compact(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessionID: string) {
+  await api(e2e, `/api/session/${sessionID}/compact`, {})
+  await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+}
+
+test("restore after one, two, three, and many compactions with small and large pre-compaction histories", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+  })
+  try {
+    const baseSession = await createSession(e2e, "Recall-E2E-Base")
+    await prompt(e2e, baseSession, "RECALL_E2E_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const scenarios: Scenario[] = [
+      { name: "S1", turns: 12, compactions: 1, imageAt: 5 },
+      { name: "S2", turns: 12, compactions: 2 },
+      { name: "S3", turns: 80, compactions: 3, imageAt: 70 },
+      { name: "S4", turns: 120, compactions: 5, imageAt: 118 },
+    ]
+    for (const scenario of scenarios) {
+      const seeded = messagesFor(base, scenario)
+      const imported = await api<any>(e2e, "/api/experimental/session/import", {
+        info: { ...seeded.info, id: `ses_recall_${scenario.name}`, title: `Recall-${scenario.name}` },
+        messages: seeded.messages,
+        location: { directory: e2e.workspace },
+      })
+      const sessionID = imported.data.id
+      for (let index = 0; index < scenario.compactions; index++) await compact(e2e, sessionID)
+      const marker = `RECALL_PROBE_${scenario.name}`
+      await prompt(e2e, sessionID, marker)
+
+      const requests = e2e.proxy.requests
+      const probe = requests.filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes(marker)).at(-1)
+      expect(probe).toBeDefined()
+      expect(probe!.tools).toContain("recover_image_from_message_by_id")
+      expect(probe!.tools).not.toContain("recall_last_messages")
+      const serialized = JSON.stringify(probe!.messages)
+      expect(serialized).toContain("Recalled conversation before compaction")
+      expect(serialized).toContain(`--- [U${scenario.turns * 3 - 8}]`)
+      const start = serialized.indexOf("## Recalled conversation before compaction")
+      const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+      expect(injected).not.toContain("SECRET")
+      const anchors = serialized.match(/--- \[U\d+\]/g) ?? []
+      expect(anchors.length).toBeLessThanOrEqual(50)
+      if (scenario.turns <= 50) expect(anchors.length).toBe(scenario.turns)
+      if (scenario.imageAt !== undefined) {
+        expect(serialized).toContain(`Image-U${scenario.imageAt * 3 + 1}.0`)
+      }
+    }
+
+    // The image tool writes bytes to disk only when the model asks for them.
+    const withImage = scenarios[0]
+    const sessionID = `ses_recall_${withImage.name}`
+    const id = `U${withImage.imageAt! * 3 + 1}.0`
+    const callID = `call_recall_${crypto.randomUUID()}`
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "RECALL_RECOVER_IMAGE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "recover_image_from_message_by_id", arguments: JSON.stringify({ ids: [id] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "RECALL_RECOVER_OK" } })
+    await prompt(e2e, sessionID, "RECALL_RECOVER_IMAGE")
+    const after = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const tool = after.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
+    expect(tool?.state.status).toBe("completed")
+    const paths = JSON.parse(tool.state.content.find((item: any) => item.type === "text").text)
+    expect(typeof paths[id]).toBe("string")
+    expect(fs.existsSync(paths[id])).toBe(true)
+    expect(Buffer.from(fs.readFileSync(paths[id])).toString("base64")).toBe(PNG)
+  } finally {
+    await e2e.close()
+  }
+})

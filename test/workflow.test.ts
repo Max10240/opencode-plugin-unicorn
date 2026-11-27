@@ -83,7 +83,7 @@ test("bounded concurrency preserves result order and drains started jobs on fail
   await expect(mapLimit([], 0, async () => {})).rejects.toThrow("positive")
 })
 
-test("full check builds exactly once, runs every test once, and deletes the build lease", async () => fixture(async (root) => {
+test("everyday check builds once, runs every non-e2e test, and deletes the build lease", async () => fixture(async (root) => {
   const calls: Array<{ args: string[]; cwd: string; lease?: string }> = []
   let packs = 0
   const proof = await executeWorkflow("check", { root, pack: async () => { packs++; return [] }, run: async (args: string[], options: any) => {
@@ -95,8 +95,11 @@ test("full check builds exactly once, runs every test once, and deletes the buil
   expect(calls.filter((call) => call.args.join(" ") === "bun run build").map((call) => path.basename(call.cwd))).toEqual(["a", "b"])
   const tests = calls.filter((call) => call.args[1] === "test")
   const files = tests.flatMap((call) => call.args.filter((arg) => arg.endsWith(".test.ts") || arg.endsWith(".test.tsx")))
-  expect(files).toHaveLength(9)
-  expect(new Set(files).size).toBe(9)
+  // The fixture declares 9 files: 3 unit, 2 render, 1 packaged and 3 e2e. Everyday check must run
+  // exactly the 6 non-e2e files; fresh/release runs all 9 (covered by the fresh-install test).
+  expect(files).toHaveLength(6)
+  expect(new Set(files).size).toBe(6)
+  expect(files.filter((file) => testGroup(file) === "e2e")).toEqual([])
   expect(packs).toBe(1)
   expect(tests.filter((call) => call.args.includes("--conditions=browser"))).toHaveLength(2)
   const lease = tests[0].lease!
@@ -141,7 +144,7 @@ test("a failed build prevents all checks and tests", async () => fixture(async (
 
 test("a failing E2E file waits for already-started files before rejecting", async () => fixture(async (root) => {
   let otherFinished = false
-  await expect(executeWorkflow("check", { root, pack: async () => [], run: async (args: string[]) => {
+  await expect(executeWorkflow("check", { root, fresh: true, pack: async () => [], run: async (args: string[]) => {
     const file = (suffix: string) => args.some((arg) => arg.endsWith(suffix))
     if (file("packages/a/test/auth-e2e.test.ts")) {
       await Bun.sleep(10)

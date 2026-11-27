@@ -31,7 +31,6 @@ for (const mode of ["standalone", "unicorn"] as const) {
       try {
         if (enabled) await checkRecommendedConfig(e2e)
         else {
-          await e2e.waitForModelContext(200_000)
           const initial = await e2e.config()
           expect(initial.providers.openai.settings.store).toBe(true)
           expect(initial.share).toBe("manual")
@@ -46,14 +45,15 @@ for (const mode of ["standalone", "unicorn"] as const) {
   }
 }
 
+// Serial: config hot reload races with the other cases' config writes in the same fixture.
 test("Unicorn hot reload enables and disables recommendations without disabling image_gen", async () => {
   const e2e = await createOpenCodeE2E({
     featureEnabled: false, isMaxSelf: "1",
     initialRules: "# User\n\nKeep user instructions\n", share: "manual",
     configure: (config) => { config.providers.openai.settings.store = true },
   })
+  await e2e.waitForModelContext(200_000)
   try {
-    await e2e.waitForModelContext(200_000)
     expect((await e2e.config()).providers.openai.settings.store).toBe(true)
     const enable = await e2e.config()
     enable.plugins[0].options.features.recommendedOpencodeConfig = true

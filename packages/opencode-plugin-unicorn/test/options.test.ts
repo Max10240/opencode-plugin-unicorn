@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, type ChildPlugin } from "../src/options.js"
+import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, type ChildPlugin } from "../src/options.js"
 
 test("prompt search is enabled by default and can be disabled independently", () => {
   expect(promptSearchFeatureEnabled({})).toBe(true)
@@ -17,6 +17,15 @@ test("session search is independently enabled and never disables prompt search o
   expect(notepadFeatureEnabled({})).toBe(true)
   expect(notepadFeatureEnabled({ features: { notepad: false } })).toBe(false)
   expect(notepadFeatureEnabled({ features: { notepad: true } })).toBe(true)
+})
+
+test("recall and memories are enabled by default and disable independently", () => {
+  expect(recallFeatureEnabled({})).toBe(true)
+  expect(recallFeatureEnabled({ features: { recall: false } })).toBe(false)
+  expect(recallFeatureEnabled({ features: { memories: false } })).toBe(true)
+  expect(memoriesFeatureEnabled({})).toBe(true)
+  expect(memoriesFeatureEnabled({ features: { memories: false } })).toBe(false)
+  expect(memoriesFeatureEnabled({ features: { recall: false } })).toBe(true)
 })
 
 test("sensitive encryption is enabled by default and can be disabled independently", () => {

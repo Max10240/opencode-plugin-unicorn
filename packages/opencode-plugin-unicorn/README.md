@@ -76,6 +76,8 @@ the same name:
 | OpenCode Go usage | `features.opencodeGoUsage` | Shows 5-hour, weekly, and monthly usage for every signed-in OpenCode Go account |
 | Infinite loop | `features.infiniteLoop` | Keeps an activated session working with idle nudges until its time window ends |
 | Retry | `features.retry` | Interrupts a running turn and sends a configurable Continue prompt, or sends it immediately when idle |
+| Recall | `features.recall` | Restores recent user turns and agent replies after compaction, with on-demand image recovery |
+| Important memories | `features.memories` | Curates selected user turns and all their agent replies into a dedicated session instruction |
 | Notepad | `features.notepad` | Session goals and session, folder, and global notes that never interrupt the conversation |
 | Sensitive encryption | `features.sensitiveEncrypt` | Encrypts secrets with a public key and decrypts only to a file |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
@@ -163,6 +165,8 @@ Each feature has its own README with usage examples and edge cases:
 - [Image preview](../opencode-plugin-show-img/README.md)
 - [OpenCode Go usage](../opencode-plugin-opencode-go-usage/README.md)
 - [Retry](../opencode-plugin-retry/README.md)
+- [Recall](../opencode-plugin-recall/README.md)
+- [Important memories](../opencode-plugin-memories/README.md)
 - [Notepad](../opencode-plugin-notepad/README.md)
 - [Sensitive encryption](../opencode-plugin-sensitive-encrypt/README.md)
 - [Sensitive protection](../opencode-plugin-sensitive-protection/README.md)

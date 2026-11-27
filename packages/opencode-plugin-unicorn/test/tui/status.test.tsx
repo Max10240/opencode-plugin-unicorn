@@ -45,7 +45,7 @@ test("shows features, keybinds, defaults, versions, and shadow status", async ()
   unicornStatusCommand(context)
   const open = layers.flatMap((layer) => layer.commands).find((command) => command.id === "max10240.unicorn.status.open")!
   open.run()
-  const app = await testRender(() => <box width="100%" height="100%">{(() => { const entry = dialog(); return entry ? entry.render() : null })()}</box>, { width: 120, height: 60 })
+  const app = await testRender(() => <box width="100%" height="100%">{(() => { const entry = dialog(); return entry ? entry.render() : null })()}</box>, { width: 120, height: 70 })
   try {
     const deadline = Date.now() + 2_000
     let frame = ""

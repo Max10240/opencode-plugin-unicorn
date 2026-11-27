@@ -48,9 +48,9 @@ test("encrypts and decrypts independent temp files in real OpenCode", async () =
     pluginPackage: path.resolve(import.meta.dir, "../dist"),
     pluginOptions: {},
   })
+  await e2e.waitForModelContext(200_000)
   const keyDirectory = path.join(e2e.configDirectory, "sensitive-encrypt")
   try {
-    await e2e.waitForModelContext(200_000)
     const encryptPublic = path.join(keyDirectory, "encrypt-public.pem")
     const decryptPrivate = path.join(keyDirectory, "decrypt-private.pem")
     const decryptPublic = path.join(keyDirectory, "decrypt-public.pem")
@@ -114,7 +114,6 @@ test("Unicorn protects the decrypt private key from read by default", async () =
   })
   const privateKey = path.join(e2e.configDirectory, "sensitive-encrypt", "decrypt-private.pem")
   try {
-    await e2e.waitForModelContext(200_000)
     await waitFor(async () => {
       await access(privateKey)
       return true
@@ -161,7 +160,6 @@ test("Unicorn loads local encryption with the configured encrypt public key", as
     },
   })
   try {
-    await e2e.waitForModelContext(200_000)
     const part = await callTool(e2e, "UNICORN_ENCRYPT", "encrypt_sensitive", {
       file: literal(secret),
       out: literal(out),

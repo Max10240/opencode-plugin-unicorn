@@ -35,6 +35,7 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
   const password = "send-message-e2e"
   const serverPort = await freePort()
   const serverURL = `http://127.0.0.1:${serverPort}`
+  const markerPath = path.join(workspaceB, "target-busy.marker")
   let server: ReturnType<typeof Bun.spawn> | undefined
 
   try {
@@ -108,11 +109,12 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
       throw new Error(`${error instanceof Error ? error.message : String(error)}\n${stderr}`)
     }
 
-    const run = async (cwd: string, args: string[]) => {
-      const process = Bun.spawn([binary, ...args], { cwd, env: environment, stdout: "pipe", stderr: "pipe" })
-      const [exitCode, stdout, stderr] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()])
-      if (exitCode !== 0) throw new Error(`${args.join(" ")} failed (${exitCode})\n${stdout}\n${stderr}`)
-      return stdout
+    const promptSession = async (sessionID: string, text: string) => {
+      await api(serverURL, password, `/api/session/${sessionID}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ id: `msg_${crypto.randomUUID()}`, text, delivery: "queue" }),
+      })
+      await api(serverURL, password, `/api/experimental/session/${sessionID}/wait`, { method: "POST" })
     }
 
     const pluginID = mode === "standalone" ? "max10240.send-message-across-sessions" : "max10240.unicorn"
@@ -126,7 +128,7 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
     const sender = await createSession(serverURL, password, workspaceA)
     const steerMessage = "steer-marker-across-cwd"
     const queueMessage = "queue-marker-across-cwd"
-    proxy.configure(target.id, steerMessage, queueMessage)
+    proxy.configure(target.id, steerMessage, queueMessage, markerPath)
 
     if (mode === "unicorn-disabled") {
       await api(serverURL, password, `/api/session/${sender.id}/prompt`, {
@@ -146,14 +148,7 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
     const steerSender = await createSession(serverURL, password, workspaceA)
     const queueSender = await createSession(serverURL, password, workspaceA)
 
-    await run(workspaceA, [
-      "run",
-      "--server", serverURL,
-      "--format", "json",
-      "--model", "test/test-model",
-      "--session", sender.id,
-      "E2E_LIST_SESSIONS",
-    ])
+    await promptSession(sender.id, "E2E_LIST_SESSIONS")
 
     const listedSessionsCall = await waitFor(async () => {
       const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(
@@ -181,14 +176,7 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
     )
 
     const sendFromSender = async (sessionID: string, prompt: string) => {
-      await run(workspaceA, [
-        "run",
-        "--server", serverURL,
-        "--format", "json",
-        "--model", "test/test-model",
-        "--session", sessionID,
-        prompt,
-      ])
+      await promptSession(sessionID, prompt)
     }
 
     await sendFromSender(steerSender.id, `E2E_SEND_STEER target=${target.id} message=${steerMessage}`)
@@ -207,7 +195,7 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
     expect(pending.map((item) => item.delivery).sort()).toEqual(["queue", "steer"])
 
     // Release the target's tool call only after both delivery modes are queued.
-    await writeFile(path.join(workspaceB, "target-busy.marker"), "ready")
+    await writeFile(markerPath, "ready")
 
     const expectedSteer = `Message from <${steerSender.id}>${MESSAGE_SUFFIX}: ${steerMessage}`
     const expectedQueue = `Message from <${queueSender.id}>${MESSAGE_SUFFIX}: ${queueMessage}`
@@ -258,7 +246,7 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
     expect(bodies[steered]).not.toContain(queueMessage)
     expect(bodies[queued]).toContain(steerMessage)
   } finally {
-    await writeFile(path.join(workspaceB, "target-busy.marker"), "cleanup").catch(() => {})
+    await writeFile(markerPath, "cleanup").catch(() => {})
     if (server?.exitCode === null) {
       server.kill()
       await server.exited
@@ -284,6 +272,8 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     recommendedConfig: path.resolve(import.meta.dir, "../../opencode-plugin-recomended-opencode-config"),
     infiniteLoop: path.resolve(import.meta.dir, "../../opencode-plugin-infinite-loop"),
     delayedQueue: path.resolve(import.meta.dir, "../../opencode-plugin-delayed-queue"),
+    recall: path.resolve(import.meta.dir, "../../opencode-plugin-recall"),
+    memories: path.resolve(import.meta.dir, "../../opencode-plugin-memories"),
   }
   const nodeModules = path.join(root, "node_modules")
   await mkdir(nodeModules, { recursive: true })
@@ -318,6 +308,8 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     opencodeGoUsage: string
     sensitiveEncrypt: string
     sensitiveProtection: string
+    recall: string
+    memories: string
   }
 }
 
@@ -381,7 +373,7 @@ async function startProxy() {
   return {
     baseURL: `${mock.url}/v1`,
     mock,
-    configure(targetID: string, steerMessage: string, queueMessage: string) {
+    configure(targetID: string, steerMessage: string, queueMessage: string, markerPath: string) {
       mock.on(
         { toolCallId: "call_list_sessions" },
         { content: "LIST_DONE" },
@@ -423,9 +415,9 @@ async function startProxy() {
             {
               id: "call_target_wait",
               name: "shell",
-              arguments: {
-                command: "for i in {1..300}; do [ -f target-busy.marker ] && break; sleep 0.1; done",
-              },
+              arguments: JSON.stringify({
+                command: `i=0; while [ $i -lt 600 ]; do [ -f "${markerPath}" ] && break; sleep 0.05; i=$((i+1)); done; echo TARGET_BUSY_RELEASED`,
+              }),
             },
           ],
         },

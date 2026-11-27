@@ -10,6 +10,8 @@ import { setupSensitiveProtection } from "@max10240/opencode-plugin-sensitive-pr
 import { setupRecommendedOpencodeConfig } from "@max10240/opencode-plugin-recomended-opencode-config"
 import { setupInfiniteLoop } from "@max10240/opencode-plugin-infinite-loop"
 import { setupDelayedQueue } from "@max10240/opencode-plugin-delayed-queue"
+import { setupRecall } from "@max10240/opencode-plugin-recall"
+import { setupMemories } from "@max10240/opencode-plugin-memories"
 import { disposeAll } from "./cleanup.js"
 import { UnicornStatusRpc } from "./status-rpc.js"
 import { unicornRuntimeStatus } from "./status.js"
@@ -26,6 +28,8 @@ import {
   opencodeGoUsageFeatureEnabled,
   infiniteLoopFeatureEnabled,
   delayedQueueFeatureEnabled,
+  recallFeatureEnabled,
+  memoriesFeatureEnabled,
 } from "./options.js"
 
 export default Plugin.define({
@@ -58,6 +62,8 @@ export default Plugin.define({
       cleanups.push(await setupInfiniteLoop(childContext(ctx, "infiniteLoop")))
     if (delayedQueueFeatureEnabled(ctx.options))
       cleanups.push(await setupDelayedQueue(childContext(ctx, "delayedQueue")))
+    if (recallFeatureEnabled(ctx.options)) cleanups.push(await setupRecall(childContext(ctx, "recall")))
+    if (memoriesFeatureEnabled(ctx.options)) cleanups.push(await setupMemories(childContext(ctx, "memories")))
 
     if (cleanups.length === 0) return
     return () => disposeAll(cleanups)
@@ -79,4 +85,6 @@ export {
   infiniteLoopFeatureEnabled,
   delayedQueueFeatureEnabled,
   retryFeatureEnabled,
+  recallFeatureEnabled,
+  memoriesFeatureEnabled,
 } from "./options.js"

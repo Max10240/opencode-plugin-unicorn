@@ -60,7 +60,8 @@ export async function buildWorkspace(root, run = runCommand, { cache = false, sn
 export function testGroup(file) {
   if (/[/\\]test[/\\]tui[/\\]/.test(file)) return "render"
   if (path.basename(file) === "e2e-environment.test.ts") return "unit"
-  if (path.basename(file) === "packaged-e2e.test.ts") return "packaged"
+  // Packaged tarball validation is a build artifact check, not plugin behavior in OpenCode.
+  if (/packaged-e2e\.test\.ts$/.test(file)) return "packaged"
   if (path.basename(file) === "rules-sync.test.ts" || /(?:^|[-/\\])e2e(?:[-.]|$)/.test(file)) return "e2e"
   return "unit"
 }
@@ -71,11 +72,15 @@ export function isTestFile(file) {
 
 export async function testSuites(root) {
   const directories = [path.join(root, "test"), ...(await workspacePackages(root)).filter((item) => item.manifest.scripts?.test).map((item) => path.join(item.directory, "test"))]
-  const groups = { unit: [], e2e: [], render: [], packaged: [] }
+  const groups = { unit: [], e2e: [], render: [], packaged: [], isolated: [] }
+  // Tests that replace global fetch must run in their own process: the AI SDK caches its fetch
+  // layer, so a sibling unit test's mock can leak into them and vice versa.
+  const isolated = (file) => path.basename(file) === "auth-sdk.test.ts"
   for (const directory of directories) {
     const files = (await treeFiles(directory, new Set(["node_modules", "dist", "coverage"]))).filter(isTestFile)
     for (const kind of Object.keys(groups)) {
-      const selected = files.filter((file) => testGroup(file) === kind)
+      const selected = files.filter((file) =>
+        kind === "isolated" ? isolated(file) : testGroup(file) === kind && !isolated(file))
       if (selected.length) groups[kind].push(selected)
     }
   }
@@ -119,20 +124,25 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
 
   const test = (kind) => timed(kind, async () => {
     if (kind === "e2e") {
-      // Warm TUI shares one server and one pair of tmux sessions across tests, so its tests must
-      // stay serial. It is scheduled first but only reserves one slot.
+      // Warm TUI drives a shared server with real tmux input; keep it serial to avoid flakes
+      // under parallel E2E load. It is scheduled first but only reserves one slot.
       const shared = (file) => file.endsWith("test/warm-tui-e2e.test.ts")
       const selected = e2eFiles
       if (selected.length === 0) return
       const testLimit = (file) => {
         if (shared(file)) return 1
-        if (/opencode-plugin-delayed-queue[/\\]test[/\\](?:tui-)?e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_DELAYED_TESTS ?? 4)
+        // Each delayed-queue TUI test spawns its own tmux server; 4 at once can starve the
+        // terminal/process table when other E2E suites run in parallel.
+        if (/opencode-plugin-delayed-queue[/\\]test[/\\](?:tui-)?e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_DELAYED_TESTS ?? 2)
         if (/opencode-plugin-retry[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RETRY_TESTS ?? 4)
         if (/opencode-plugin-infinite-loop[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TESTS ?? 4)
         if (/opencode-plugin-infinite-loop[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TUI_TESTS ?? 3)
         if (/opencode-plugin-image-gen[/\\]test[/\\]preview-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_PREVIEW_TESTS ?? 3)
-        if (/opencode-plugin-image-gen[/\\]test[/\\]auth-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_AUTH_TESTS ?? 3)
-        if (/test[/\\]version-lifecycle-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LIFECYCLE_TESTS ?? 3)
+        // These cases register integration IDs on a shared fixture; run them serially in one
+        // process (limit 1 omits --concurrent) instead of relying on test() vs test.concurrent().
+        if (/opencode-plugin-image-gen[/\\]test[/\\]auth-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_AUTH_TESTS ?? 1)
+        // Real npm lifecycle runs are heavy; keep them serial like the packaged stage does.
+        if (/test[/\\]version-lifecycle-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LIFECYCLE_TESTS ?? 1)
         if (/test[/\\]rules-sync\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RULES_TESTS ?? 4)
         if (/opencode-plugin-show-img[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_SHOW_TESTS ?? 2)
         if (/opencode-plugin-recomended-opencode-config[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RECOMMENDED_TESTS ?? 4)
@@ -155,7 +165,8 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
         if (/opencode-plugin-image-gen[/\\]test[/\\]auth-e2e\.test\.ts$/.test(file)) return 100
         return 0
       }
-      const budget = Math.max(1, Number(process.env.UNICORN_E2E_BUDGET ?? 20))
+      // Match the typical core count: a budget of 20 oversubscribes and makes every file ~1.5x slower.
+      const budget = Math.max(1, Number(process.env.UNICORN_E2E_BUDGET ?? 8))
       const jobs = selected
         .map((file) => {
           const limit = testLimit(file)
@@ -212,11 +223,31 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
   })
 
   if (mode === "unit") {
-    await test("unit"); await test("render")
+    await test("unit"); await test("isolated"); await test("render")
     console.log(`[check] total: ${((performance.now() - started) / 1000).toFixed(2)}s`)
     return
   }
 
+  const typecheck = async () => {
+    if (!cacheEnabled) {
+      return timed("typecheck", () => mapLimit(packages, concurrency, (item) => run(["bun", "run", "typecheck"], { cwd: item.directory, env: environment })))
+    }
+    const pending = []
+    for (const item of packages) {
+      const dependencies = Object.keys({ ...item.manifest.dependencies, ...item.manifest.optionalDependencies }).filter((name) => packageByName.has(name))
+      const key = cacheKey([
+        CHECK_CACHE_VERSION, "typecheck", snapshot.root, snapshot.lockHash, packageHash(snapshot, path.basename(item.directory), "all"),
+        dependencies.map((name) => [name, packageHash(snapshot, path.basename(packageByName.get(name).directory), "source"), distHashes.get(name)]), runtime.bun, tscVersion,
+      ])
+      if (await readMarker(cacheRoot, "typecheck", key)) continue
+      pending.push({ item, key })
+    }
+    if (pending.length === 0) return timed("typecheck", async () => {})
+    return timed("typecheck", () => mapLimit(pending, concurrency, async ({ item, key }) => {
+      await run(["bun", "run", "typecheck"], { cwd: item.directory, env: environment })
+      await writeMarker(cacheRoot, "typecheck", key, { directory: item.directory })
+    }))
+  }
   const built = await timed("build", () => buildWorkspace(root, run, { cache: cacheEnabled, snapshot, cacheRoot, environment, tscVersion, prepared: true }))
   distHashes = built.distHashes
   const temporary = await mkdtemp(path.join(os.tmpdir(), "unicorn-test-build-"))
@@ -230,26 +261,6 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
       await rename(file, target)
     }
     await writeLease()
-    const typecheck = async () => {
-      if (!cacheEnabled) {
-        return timed("typecheck", () => mapLimit(packages, concurrency, (item) => run(["bun", "run", "typecheck"], { cwd: item.directory, env: environment })))
-      }
-      const pending = []
-      for (const item of packages) {
-        const dependencies = Object.keys({ ...item.manifest.dependencies, ...item.manifest.optionalDependencies }).filter((name) => packageByName.has(name))
-        const key = cacheKey([
-          CHECK_CACHE_VERSION, "typecheck", snapshot.root, snapshot.lockHash, packageHash(snapshot, path.basename(item.directory), "all"),
-          dependencies.map((name) => [name, packageHash(snapshot, path.basename(packageByName.get(name).directory), "source"), distHashes.get(name)]), runtime.bun, tscVersion,
-        ])
-        if (await readMarker(cacheRoot, "typecheck", key)) continue
-        pending.push({ item, key })
-      }
-      if (pending.length === 0) return timed("typecheck", async () => {})
-      return timed("typecheck", () => mapLimit(pending, concurrency, async ({ item, key }) => {
-        await run(["bun", "run", "typecheck"], { cwd: item.directory, env: environment })
-        await writeMarker(cacheRoot, "typecheck", key, { directory: item.directory })
-      }))
-    }
     const packaged = async () => {
       await timed("packaged", async () => {
         const archives = await timed("pack", () => pack(path.join(temporary, "artifacts"), {
@@ -270,13 +281,19 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
     }
     if (mode === "check") {
       if (fresh) {
-        await typecheck()
+        // typecheck/render/isolated never touch the shared build lease, so they can overlap;
+        // unit, packaged and e2e all read/write that lease and must stay serial. E2E also
+        // thrashes tmux/processes, so overlapping it makes it slower, not faster.
+        const results = await Promise.allSettled([typecheck(), test("render"), test("isolated")])
+        const failure = results.find((result) => result.status === "rejected")
+        if (failure) throw failure.reason
         await test("unit")
-        await test("render")
-        await test("e2e")
         await packaged()
+        await test("e2e")
       } else {
-        const results = await Promise.allSettled([typecheck(), test("unit"), test("render"), test("e2e"), packaged()])
+        // Everyday gate: fast feedback only. The slow real-server/TUI suites run in
+        // `test:e2e`; the release gate (`--fresh`) still runs every stage.
+        const results = await Promise.allSettled([typecheck(), test("unit"), test("isolated"), test("render"), packaged()])
         const failure = results.find((result) => result.status === "rejected")
         if (failure) throw failure.reason
       }
@@ -284,10 +301,12 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
       await typecheck()
     } else if (mode === "test") {
       await test("unit")
+      await test("isolated")
       await test("render")
       await test("e2e")
     } else if (mode === "unit" || mode === "quick") {
       await test("unit")
+      await test("isolated")
       await test("render")
       if (mode === "quick") await typecheck()
     } else if (mode === "e2e") {

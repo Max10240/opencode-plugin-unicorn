@@ -1,0 +1,144 @@
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import type { DBMessage, ImageRef, RecallOptions } from "./types.js"
+
+type Row = Record<string, unknown>
+
+export type DB = {
+  query(sql: string, ...params: unknown[]): Row[]
+  close(): void
+}
+
+const channels = ["latest", "dev", "beta", "next", "prod"]
+
+export function resolveDBPath(options: RecallOptions = {}): string {
+  if (typeof options.dbPath === "string" && options.dbPath.length > 0) return path.resolve(options.dbPath)
+  if (process.env.OPENCODE_DB) return path.resolve(process.env.OPENCODE_DB)
+  const data = process.env.XDG_DATA_HOME
+    ? path.join(process.env.XDG_DATA_HOME, "opencode")
+    : path.join(os.homedir(), ".local", "share", "opencode")
+  const channel = process.env.OPENCODE_CHANNEL ?? "latest"
+  const disabled = process.env.OPENCODE_DISABLE_CHANNEL_DB === "1" || process.env.OPENCODE_DISABLE_CHANNEL_DB === "true"
+  const name = channels.includes(channel) || disabled ? "opencode.db" : `opencode-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.db`
+  return path.join(data, name)
+}
+
+/** Opens a second, read-only connection to the same SQLite file the running server uses. */
+export async function openDB(filePath: string): Promise<DB | undefined> {
+  if (!fs.existsSync(filePath)) return undefined
+  try {
+    const sqlite = (await import("bun:sqlite")) as unknown as {
+      Database: new (filename: string, options: Record<string, unknown>) => {
+        query(sql: string): { all(...params: unknown[]): Row[] }
+        close(): void
+      }
+    }
+    const db = new sqlite.Database(filePath, { readonly: true, strict: false })
+    return { query: (sql, ...params) => db.query(sql).all(...params), close: () => db.close() }
+  } catch {
+    // Node runtimes use node:sqlite; fall through.
+  }
+  try {
+    const sqlite = (await import("node:sqlite")) as unknown as {
+      DatabaseSync: new (filename: string, options: Record<string, unknown>) => {
+        prepare(sql: string): { all(...params: unknown[]): Row[] }
+        close(): void
+      }
+    }
+    const db = new sqlite.DatabaseSync(filePath, { readonly: true })
+    return { query: (sql, ...params) => db.prepare(sql).all(...params), close: () => db.close() }
+  } catch {
+    return undefined
+  }
+}
+
+function parseJSON(value: unknown): Record<string, unknown> {
+  if (typeof value !== "string") return {}
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Raw, uncompacted transcript: session_message is authoritative and has no compaction boundary. */
+export function readMessages(db: DB, sessionID: string): DBMessage[] {
+  const rows = db.query(
+    "SELECT id, seq, type, data, time_created FROM session_message WHERE session_id = ? ORDER BY seq ASC",
+    sessionID,
+  )
+  const partRows = db.query(
+    "SELECT message_id, ordinal, type, call_id, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal ASC",
+    sessionID,
+  )
+  const parts = new Map<string, Record<string, unknown>[]>()
+  for (const row of partRows) {
+    const messageID = String(row.message_id)
+    const list = parts.get(messageID) ?? []
+    list.push({ ...parseJSON(row.data), type: String(row.type), call_id: row.call_id })
+    parts.set(messageID, list)
+  }
+  return rows.map((row) => {
+    const data = parseJSON(row.data)
+    const split = parts.get(String(row.id)) ?? []
+    // Imported and legacy rows keep assistant content inline instead of in session_part.
+    const inline = Array.isArray(data.content) ? (data.content as Record<string, unknown>[]) : []
+    const seen = new Set(split.map((part) => `${String(part.type)}:${String(part.call_id ?? "")}:${String(part.id ?? "")}`))
+    const extra = inline.filter((part) => !seen.has(`${String(part.type)}:${String(part.call_id ?? part.id ?? "")}:${String(part.id ?? "")}`))
+    return {
+      id: String(row.id),
+      seq: Number(row.seq),
+      type: String(row.type),
+      createdAt: Number(row.time_created ?? 0),
+      data,
+      parts: [...split, ...extra],
+    }
+  })
+}
+
+function filesOf(message: DBMessage): Record<string, unknown>[] {
+  const files = message.data.files
+  return Array.isArray(files) ? (files as Record<string, unknown>[]) : []
+}
+
+export function isImage(file: Record<string, unknown>): boolean {
+  return typeof file.mime === "string" && file.mime.startsWith("image/")
+}
+
+/** Stable ID: U<db seq>.<image index in that user message>. */
+export function imageRefs(message: DBMessage): ImageRef[] {
+  const refs: ImageRef[] = []
+  let index = 0
+  for (const file of filesOf(message)) {
+    if (!isImage(file)) continue
+    const data = typeof file.data === "string" ? file.data : undefined
+    const uri = typeof file.uri === "string" ? file.uri : undefined
+    refs.push({
+      id: `U${message.seq}.${index}`,
+      seq: message.seq,
+      index,
+      mime: String(file.mime ?? "application/octet-stream"),
+      ...(typeof file.name === "string" ? { name: file.name } : {}),
+      ...(data ? { data } : {}),
+      ...(uri ? { uri } : {}),
+    })
+    index++
+  }
+  return refs
+}
+
+export function imageBytes(db: DB, ref: ImageRef): { bytes: Uint8Array; mime: string } | undefined {
+  if (ref.data) return { bytes: Buffer.from(ref.data, "base64"), mime: ref.mime }
+  if (typeof ref.uri === "string" && ref.uri.startsWith("media:")) {
+    const hash = ref.uri.slice("media:".length)
+    const row = db.query("SELECT data, mime FROM blob WHERE hash = ?", hash)[0]
+    const data = row?.data
+    if (data instanceof Uint8Array || Buffer.isBuffer(data)) {
+      return { bytes: new Uint8Array(data), mime: String(row?.mime ?? ref.mime) }
+    }
+    if (typeof data === "string") return { bytes: Buffer.from(data, "base64"), mime: String(row?.mime ?? ref.mime) }
+  }
+  return undefined
+}
