@@ -205,3 +205,37 @@ test("revert removes a memory from the injected recall block", async () => {
     await e2e.close()
   }
 })
+
+test("real compaction boundary keeps pre-compaction turns in the injected block", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Compact-Base")
+    await prompt(e2e, baseSession, "COMPACT_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_compact", title: "Recall-Compact" },
+      messages: [
+        { ...user, id: "msg_compact_1", time: { created: 1000 }, text: "PRE_COMPACT_MARK" },
+        { ...assistant, id: "msg_compact_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "PRE_COMPACT_REPLY" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await api(e2e, `/api/session/${sessionID}/compact`, {})
+    await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+    await prompt(e2e, sessionID, "COMPACT_PROBE")
+    const probe = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("COMPACT_PROBE"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    const serialized = JSON.stringify(probe!.messages)
+    const start = serialized.indexOf("## Recalled conversation before compaction")
+    const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+    expect(injected).toContain("PRE_COMPACT_MARK")
+    expect(injected).toContain("PRE_COMPACT_REPLY")
+  } finally {
+    await e2e.close()
+  }
+})

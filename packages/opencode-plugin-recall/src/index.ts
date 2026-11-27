@@ -209,7 +209,7 @@ export async function setupRecall(context: Context) {
       try {
         for await (const event of context.event.subscribe({
           signal: abort.signal,
-          types: ["session.compaction.ended", "session.revert.committed", "session.deleted"],
+          types: ["session.compaction.ended", "session.revert.committed", "session.forked", "session.deleted"],
         })) {
           if (abort.signal.aborted) break
           const data = (event as { data?: { sessionID?: string } }).data
@@ -223,6 +223,11 @@ export async function setupRecall(context: Context) {
                 await context.session.instructions.entry.put({ sessionID, key: INSTRUCTION_KEY, value: text })
                 recordStatus(sessionID, text)
               }
+            } else if (event.type === "session.forked") {
+              // A fork inherits instruction entries; the child must not inherit the parent's recall.
+              await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+              statuses.delete(sessionID)
+              clearImageCache(sessionID)
             } else if (event.type === "session.deleted") {
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               statuses.delete(sessionID)

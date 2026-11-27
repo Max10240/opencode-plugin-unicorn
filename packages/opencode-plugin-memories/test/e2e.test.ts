@@ -153,3 +153,76 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     await e2e.close()
   }
 })
+
+test("forked child session does not inherit the parent's curated memories", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+  })
+  try {
+    const baseSession = await createSession(e2e, "Memories-Fork-Base")
+    await prompt(e2e, baseSession, "FORK_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_mem_fork_parent", title: "Fork-Parent" },
+      messages: [
+        { ...user, id: "msg_fork_1", time: { created: 1000 }, text: "PARENT_ONLY_MARK" },
+        { ...assistant, id: "msg_fork_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "PARENT_REPLY" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const parent = imported.data.id
+    await call(e2e, e2e.workspace, "add", {
+      sessionID: parent, directory: e2e.workspace, seqs: [1], note: "PARENT_MEMORY_NOTE",
+    })
+    const forked = await api<any>(e2e, `/api/session/${parent}/fork`, { before: "msg_fork_1" })
+    const child = forked.data.id
+    await prompt(e2e, child, "FORK_PROBE")
+    const probe = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("FORK_PROBE"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    const text = JSON.stringify(probe!.messages)
+    expect(text).not.toContain("PARENT_MEMORY_NOTE")
+    expect(text).not.toContain("PARENT_ONLY_MARK")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("two OpenCode instances with different databases do not share memories", async () => {
+  const first = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+  })
+  const second = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+  })
+  try {
+    const firstSession = await createSession(first, "Instance-First")
+    await prompt(first, firstSession, "INSTANCE_FIRST")
+    const firstBase = (await api<any>(first, `/api/experimental/session/${firstSession}/export`)).data
+    const user = firstBase.messages.find((message: any) => message.type === "user")
+    const imported = await api<any>(first, "/api/experimental/session/import", {
+      info: { ...firstBase.info, id: "ses_instance_first", title: "Instance-First-Data" },
+      messages: [{ ...user, id: "msg_instance_1", time: { created: 1000 }, text: "INSTANCE_A_MARK" }],
+      location: { directory: first.workspace },
+    })
+    await call(first, first.workspace, "add", {
+      sessionID: imported.data.id, directory: first.workspace, seqs: [1], note: "INSTANCE_A_MEMORY",
+    })
+
+    const secondSession = await createSession(second, "Instance-Second")
+    await prompt(second, secondSession, "INSTANCE_SECOND_PROBE")
+    const probe = second.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("INSTANCE_SECOND_PROBE"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    const text = JSON.stringify(probe!.messages)
+    expect(text).not.toContain("INSTANCE_A_MEMORY")
+    expect(text).not.toContain("INSTANCE_A_MARK")
+  } finally {
+    await first.close()
+    await second.close()
+  }
+})

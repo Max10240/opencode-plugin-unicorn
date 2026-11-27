@@ -304,7 +304,7 @@ export async function setupMemories(context: Context) {
   const watcher = (async () => {
     while (!abort.signal.aborted) {
       try {
-        for await (const event of context.event.subscribe({ signal: abort.signal, types: ["session.deleted", "session.revert.committed"] })) {
+        for await (const event of context.event.subscribe({ signal: abort.signal, types: ["session.deleted", "session.revert.committed", "session.forked"] })) {
           const sessionID = (event.data as { sessionID?: string }).sessionID
           if (!sessionID) continue
           try {
@@ -313,6 +313,13 @@ export async function setupMemories(context: Context) {
             if (typeof directory !== "string" || directory !== context.location.directory) continue
             if (event.type === "session.revert.committed") {
               await instruction(sessionID, directory, await readState(context, directory, sessionID))
+              continue
+            }
+            if (event.type === "session.forked") {
+              // A fork inherits instruction entries; curated memories belong to the parent only.
+              await removeState(context, directory, sessionID)
+              rendered.delete(storageKey(directory, sessionID))
+              await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               continue
             }
             await removeState(context, directory, sessionID)
