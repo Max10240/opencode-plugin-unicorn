@@ -110,16 +110,18 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       await Bun.sleep(300)
       expect(tui.pane()).toContain("shell x3")
 
-      // Cycling views must not strand focus: typing still reaches the search input.
-      tui.send(["Tab"])
-      await tui.waitFor("Important memories Saved", "tab did not switch to Saved", 10_000)
-      tui.send(["Tab"])
-      await tui.waitFor("Important memories Messages", "tab did not return to Messages", 10_000)
+      // Route through a view that unmounts the search input, then return to Saved.
+      tui.send(["C-g"])
+      await tui.waitFor("Instruction preview", "ctrl+g did not open the preview", 10_000)
+      tui.send(["Escape"])
+      await tui.waitFor("Important memories Saved", "escape did not return to Saved", 10_000)
       tui.type("SCROLL_MARK_34")
-      await tui.waitUntil(() => (tui.pane().match(/SCROLL_MARK_34/g) ?? []).length === 2, "search input lost focus after tab cycling", 10_000)
+      await tui.waitUntil(() => (tui.pane().match(/SCROLL_MARK_34/g) ?? []).length === 1, "search input lost focus after leaving preview", 10_000)
       for (let index = 0; index < 14; index++) tui.send(["BSpace"])
       await tui.waitUntil(() => !tui.pane().includes("SCROLL_MARK_34"), "search filter did not clear")
 
+      tui.send(["Tab"])
+      await tui.waitFor("Important memories Messages", "tab did not return to Messages", 10_000)
       tui.send(["C-x"])
       await tui.waitFor("Selected 1 user turn(s)", "ctrl+x did not select the focused turn")
       tui.send(["C-x"])

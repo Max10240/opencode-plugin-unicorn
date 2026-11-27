@@ -141,8 +141,10 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
   })
   createEffect(() => {
     const currentView = view()
+    if (currentView !== "messages" && currentView !== "memories") return
+    // Both list views share the search input; keep it focused so typing always filters.
     setTimeout(() => {
-      const target = currentView === "messages" ? input() : currentView === "memories" ? noteInput() : undefined
+      const target = input()
       if (target && !target.isDestroyed) target.focus()
     }, 0)
   })

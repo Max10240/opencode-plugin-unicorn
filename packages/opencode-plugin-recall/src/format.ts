@@ -42,7 +42,8 @@ export function toolSummary(part: Record<string, unknown>): ToolCallSummary | un
   const name = typeof part.name === "string" ? part.name : undefined
   if (!name) return undefined
   const state = typeof part.state === "object" && part.state !== null ? (part.state as Record<string, unknown>) : {}
-  const status = state.status === "error" ? "error" : state.status === "completed" ? "ok" : undefined
+  const raw = typeof state.status === "string" ? state.status : undefined
+  const status = raw === "completed" ? "ok" : raw === "error" ? "error" : raw ? "pending" : undefined
   const input = typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : {}
   return { name, args: compactArgs(name, input), ...(status ? { status } : {}) }
 }
@@ -67,7 +68,7 @@ export function renderTurn(turn: Turn): string {
   const { commands, edits, reads } = turn.counts
   const counts = [`${commands} commands`, `${edits} edits`, `${reads} reads`].filter((part) => !part.startsWith("0 "))
   lines.push(`+ ${counts.length > 0 ? counts.join(", ") : "0 tools"}`)
-  const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status === "error" ? " [error]" : ""}`))
+  const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`))
   lines.push(...calls)
   for (const text of turn.assistantText) {
     if (text.trim()) lines.push(text.trim())

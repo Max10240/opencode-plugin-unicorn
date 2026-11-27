@@ -18,7 +18,7 @@ export type ImageRef = {
 export type ToolCallSummary = {
   readonly name: string
   readonly args: string
-  readonly status?: "ok" | "error"
+  readonly status?: "ok" | "error" | "pending"
 }
 
 export type Turn = {

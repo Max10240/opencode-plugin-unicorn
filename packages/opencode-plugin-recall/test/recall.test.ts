@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { imageBytes, openDB, readMessages, resolveDBPath } from "../src/db.js"
-import { aggregateLines, compactArgs, renderRecall, renderTurn, truncate } from "../src/format.js"
+import { aggregateLines, compactArgs, renderRecall, renderTurn, toolSummary, truncate } from "../src/format.js"
 import { parseImageID, recoverImage } from "../src/images.js"
 import { buildSnapshot } from "../src/reader.js"
 import { selectInjectedTurns } from "../src/strategy.js"
@@ -233,4 +233,14 @@ test("injection strategies cap turns without dropping recent history", () => {
 test("identical rendered tool lines collapse into xN", () => {
   const line = "  · shell(command=bun run check)"
   expect(aggregateLines([line, "other", line, line])).toEqual([`${line} x3`, "other"])
+})
+
+test("pending and completed calls with identical input are not collapsed", () => {
+  const part = (status: string) => ({ name: "shell", state: { status, input: { command: "bun run check" } } })
+  const done = toolSummary(part("completed"))!
+  const pending = toolSummary(part("running"))!
+  expect(done.status).toBe("ok")
+  expect(pending.status).toBe("pending")
+  const line = (summary: typeof done) => `  · ${summary.name}(${summary.args})${summary.status && summary.status !== "ok" ? ` [${summary.status}]` : ""}`
+  expect(aggregateLines([line(done), line(pending)])).toHaveLength(2)
 })

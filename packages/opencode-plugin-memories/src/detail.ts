@@ -19,7 +19,7 @@ export function buildDetail(messages: readonly DBMessage[], seqs: readonly numbe
         if (part.type === "text" && typeof part.text === "string") reply.push(part.text)
         else if (part.type === "tool") {
           const summary = toolSummary(part)
-          if (summary) tools.push(`  · ${summary.name}(${summary.args})${summary.status === "error" ? " [error]" : ""}`)
+          if (summary) tools.push(`  · ${summary.name}(${summary.args})${summary.status && summary.status !== "ok" ? ` [${summary.status}]` : ""}`)
         }
       }
     }
