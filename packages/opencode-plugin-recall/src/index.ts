@@ -4,12 +4,13 @@ import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { openDB, resolveDBPath, type DB } from "./db.js"
 import { renderRecall } from "./format.js"
-import { clearImageCache, recoverImage } from "./images.js"
+import { cleanupTempImages, clearImageCache, recoverImage } from "./images.js"
 import { buildSnapshot } from "./reader.js"
 import { selectInjectedTurns } from "./strategy.js"
 import {
   DEFAULT_INJECT_LIMIT,
   DEFAULT_MAX_TURNS,
+  DEFAULT_REFRESH_MS,
   DEFAULT_LIMIT,
   INSTRUCTION_KEY,
   MAX_LIMIT,
@@ -61,6 +62,8 @@ export async function setupRecall(context: Context) {
   const injectLimit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(options.injectLimit ?? DEFAULT_INJECT_LIMIT)))
   const strategy: InjectionStrategy = options.strategy ?? "recent"
   const maxTurns = Math.max(limit, injectLimit, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
+  const refreshMs = Math.max(1, Math.floor(options.refreshMs ?? DEFAULT_REFRESH_MS))
+  void cleanupTempImages(options)
   const statuses = new Map<string, RecallStatus>()
 
   const importantSeqs = async (sessionID: string): Promise<Set<number>> => {
@@ -83,6 +86,7 @@ export async function setupRecall(context: Context) {
       offset,
       limit: Math.min(MAX_LIMIT, count),
       maxChars: options.maxChars,
+      maxTextChars: options.maxTextChars,
       recallToolHint: options.exposeRecallTool === true,
     })
   }
@@ -95,7 +99,7 @@ export async function setupRecall(context: Context) {
     const turns = selectInjectedTurns(snapshot, important, strategy, injectLimit)
     return renderRecall(
       { ...snapshot, turns },
-      { limit: injectLimit, maxChars: options.maxChars, recallToolHint: options.exposeRecallTool === true },
+      { limit: injectLimit, maxChars: options.maxChars, maxTextChars: options.maxTextChars, recallToolHint: options.exposeRecallTool === true },
     )
   }
 
@@ -134,11 +138,14 @@ export async function setupRecall(context: Context) {
         const ids = (rawInput as { ids?: unknown })?.ids
         const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
         const result: Record<string, string | null> = {}
+        const details: Record<string, { mime: string; name?: string }> = {}
         const connection = await database()
         for (const id of list) {
-          result[id] = connection ? (await recoverImage(connection, tool.sessionID, id, options)) ?? null : null
+          const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
+          result[id] = recovered?.path ?? null
+          if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
         }
-        return { content: JSON.stringify(result) }
+        return { content: JSON.stringify(result), metadata: { images: details } }
       },
     })
     if (options.exposeRecallTool === true) {
@@ -202,7 +209,7 @@ export async function setupRecall(context: Context) {
       try {
         for await (const event of context.event.subscribe({
           signal: abort.signal,
-          types: ["session.compaction.ended", "session.deleted"],
+          types: ["session.compaction.ended", "session.revert.committed", "session.deleted"],
         })) {
           if (abort.signal.aborted) break
           const data = (event as { data?: { sessionID?: string } }).data
@@ -210,7 +217,7 @@ export async function setupRecall(context: Context) {
           if (!sessionID) continue
           try {
             if (!owns(context, await context.session.get({ sessionID }))) continue
-            if (event.type === "session.compaction.ended") {
+            if (event.type === "session.compaction.ended" || event.type === "session.revert.committed") {
               const text = await injectedText(sessionID)
               if (text) {
                 await context.session.instructions.entry.put({ sessionID, key: INSTRUCTION_KEY, value: text })
@@ -238,6 +245,18 @@ export async function setupRecall(context: Context) {
   const hook = await context.session.hook("context", async (input) => {
     const connection = await database()
     if (!connection) return
+    const previous = statuses.get(input.sessionID)
+    if (previous && Date.now() - previous.updatedAt > refreshMs) {
+      try {
+        const text = await injectedText(input.sessionID)
+        if (text) {
+          await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
+          recordStatus(input.sessionID, text)
+        }
+      } catch {
+        // Refresh is best-effort.
+      }
+    }
     try {
       const snapshot = buildSnapshot(connection, input.sessionID, DEFAULT_MAX_TURNS)
       const byText = new Map<string, (typeof snapshot.turns)[number]>()

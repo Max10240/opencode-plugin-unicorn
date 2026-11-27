@@ -197,6 +197,7 @@ test.serial("goal note is first, protected, and injected into session context", 
     await tui.waitFor("session ·", "the goal note was not created")
     tui.send(["C-t"])
     await tui.waitFor("🎯 GOAL_CONTEXT_ALPHA", "ctrl+t did not mark the goal")
+    await tui.waitUntil(() => /goal\s+shift\+tab agents/.test(tui.pane()), "goal footer did not appear", 10_000)
     await tui.waitFor("goal · session", "the goal metadata did not render")
 
     // A goal note cannot be deleted until Ctrl+T clears the goal.
@@ -256,6 +257,7 @@ test.serial("goal note is first, protected, and injected into session context", 
     await tui.waitFor("🎯 OTHER_CONTEXT_BETA", "the goal did not survive the second reopening")
     tui.send(["C-t"])
     await tui.waitUntil(() => !tui.pane().includes("🎯 OTHER_CONTEXT_BETA"), "ctrl+t did not clear the goal")
+    await tui.waitUntil(() => !/goal\s+shift\+tab agents/.test(tui.pane()), "goal footer did not clear", 10_000)
     tui.send(["C-d"])
     await tui.waitFor("Press ctrl+d again", "the note was not deletable after clearing the goal")
     tui.send(["C-d"])

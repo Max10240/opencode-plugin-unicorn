@@ -28,7 +28,10 @@ export default Plugin.define({
     if (showImgFeatureEnabled(context.options)) cleanups.push(setupImagePreview(childContext(context, "showImg")))
     if (opencodeGoUsageFeatureEnabled(context.options))
       cleanups.push(setupOpencodeGoUsageTui(childContext(context, "opencodeGoUsage")))
-    if (notepadFeatureEnabled(context.options)) setupNotepadTui(childContext(context, "notepad"))
+    if (notepadFeatureEnabled(context.options)) {
+      const cleanup = setupNotepadTui(childContext(context, "notepad"))
+      if (cleanup) cleanups.push(cleanup)
+    }
     if (sensitiveEncryptFeatureEnabled(context.options)) {
       setupSensitiveEncryptTui(childContext(context, "sensitiveEncrypt"))
     }
@@ -48,7 +51,10 @@ export default Plugin.define({
       const cleanup = setupRetryTui(childContext(context, "retry"))
       if (cleanup) cleanups.push(cleanup)
     }
-    if (memoriesFeatureEnabled(context.options)) setupMemoriesTui(childContext(context, "memories"))
+    if (memoriesFeatureEnabled(context.options)) {
+      const cleanup = setupMemoriesTui(childContext(context, "memories"))
+      if (cleanup) cleanups.push(cleanup)
+    }
     return () => disposeAllSync(cleanups)
   },
 })

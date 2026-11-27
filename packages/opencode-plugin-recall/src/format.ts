@@ -1,5 +1,7 @@
 import {
   DEFAULT_ARG_CHARS,
+  DEFAULT_MAX_TEXT_CHARS,
+  MAX_IMAGE_IDS,
   DEFAULT_MAX_CHARS,
   DEFAULT_LIMIT,
   type Snapshot,
@@ -10,10 +12,11 @@ import {
 const fileTools = new Set(["write", "edit", "apply_patch", "notepad_write", "notepad_edit", "notebook_edit"])
 
 export function truncate(text: string, max = DEFAULT_ARG_CHARS): string {
-  if (text.length <= max) return text
+  const chars = Array.from(text)
+  if (chars.length <= max) return text
   const head = Math.max(1, Math.round(max * 2 / 3))
   const tail = Math.max(0, max - head - 1)
-  return `${text.slice(0, head)}…${tail > 0 ? text.slice(-tail) : ""}`
+  return `${chars.slice(0, head).join("")}…${tail > 0 ? chars.slice(-tail).join("") : ""}`
 }
 
 function pathOf(input: Record<string, unknown>): string | undefined {
@@ -55,14 +58,17 @@ export function aggregateLines(lines: readonly string[]): string[] {
   return [...counts].map(([line, count]) => count > 1 ? `${line} x${count}` : line)
 }
 
-export function renderTurn(turn: Turn): string {
+export function renderTurn(turn: Turn, maxTextChars = DEFAULT_MAX_TEXT_CHARS): string {
   const lines: string[] = []
   const date = new Date(turn.createdAt).toISOString()
   lines.push(`--- [U${turn.seq}] ${date} ---`)
   lines.push("USER:")
-  lines.push(turn.userText.trim() || "(empty)")
+  lines.push(truncate(turn.userText.trim() || "(empty)", maxTextChars))
   if (turn.images.length > 0) {
-    lines.push(`Image IDs: ${turn.images.map((image) => image.id).join(", ")}`)
+    const ids = turn.images.map((image) => image.id)
+    const shown = ids.slice(0, MAX_IMAGE_IDS)
+    const extra = ids.length - shown.length
+    lines.push(`Image IDs: ${shown.join(", ")}${extra > 0 ? ` (+${extra} more)` : ""}`)
   }
   lines.push("AGENT:")
   const { commands, edits, reads } = turn.counts
@@ -71,7 +77,7 @@ export function renderTurn(turn: Turn): string {
   const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`))
   lines.push(...calls)
   for (const text of turn.assistantText) {
-    if (text.trim()) lines.push(text.trim())
+    if (text.trim()) lines.push(truncate(text.trim(), maxTextChars))
   }
   return lines.join("\n")
 }
@@ -81,6 +87,7 @@ export type RenderOptions = {
   readonly limit?: number
   readonly maxChars?: number
   readonly recallToolHint?: boolean
+  readonly maxTextChars?: number
 }
 
 export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): string {
@@ -98,7 +105,7 @@ export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): s
   const blocks: string[] = []
   let used = header.length
   for (const turn of selected) {
-    const block = `${renderTurn(turn)}\n\n`
+    const block = `${renderTurn(turn, options.maxTextChars)}\n\n`
     if (used + block.length > maxChars) break
     blocks.push(block)
     used += block.length

@@ -54,6 +54,7 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
     // The success toast is transient; assert the durable Saved view and stored entry instead.
     await tui.waitFor("Important memories Saved", "ctrl+a did not save the selection")
     expect(await count()).toBe(1)
+    await tui.waitUntil(() => tui.pane().includes("memories 1"), "footer did not show the memory count", 10_000)
 
     // In Saved view a bare printable 'd' must not delete the entry.
     tui.type("d")
@@ -68,6 +69,7 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
     expect(await count()).toBe(1)
     tui.send(["C-d"])
     await waitFor(async () => (await count()) === 0, "second ctrl+d did not delete the entry", 10_000)
+    await tui.waitUntil(() => !tui.pane().includes("memories 1"), "footer did not clear the memory count", 10_000)
   } finally {
     await tui.close()
     await e2e.close()
@@ -108,6 +110,7 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       tui.send(["Enter"])
       await tui.waitFor("Important memories", "memories panel did not open", 10_000)
       await Bun.sleep(300)
+      expect(tui.pane()).not.toMatch(/memories \d+/)
       expect(tui.pane()).toContain("shell x3")
 
       // Route through a view that unmounts the search input, then return to Saved.

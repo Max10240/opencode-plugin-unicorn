@@ -87,15 +87,18 @@ export async function testSuites(root) {
   return groups
 }
 
-export async function executeWorkflow(mode, { root = repository, run = runCommand, fresh = false, pack = packWorkspace, cache = !fresh, cacheRoot = checkCacheDirectory() } = {}) {
-  if (!["build", "typecheck", "test", "unit", "e2e", "packaged", "quick", "check"].includes(mode)) throw new Error(`Unknown workflow: ${mode}`)
+export async function executeWorkflow(mode, { root = repository, run = runCommand, fresh = false, pack = packWorkspace, cache = !fresh, cacheRoot = checkCacheDirectory(), e2eFilter } = {}) {
+  if (!["build", "typecheck", "test", "unit", "e2e", "packaged", "quick", "check", "e2e-changed"].includes(mode)) throw new Error(`Unknown workflow: ${mode}`)
   const started = performance.now()
   const environment = { ...process.env }
   delete environment[BUILD_MANIFEST]
   delete environment.UNICORN_TEST_FRESH_INSTALL
   if (mode === "build") return timed("build", () => buildWorkspace(root, run))
   const suites = await testSuites(root)
-  const e2eFiles = suites.e2e.flat()
+  // `test:e2e:changed` passes the selected files through this env var so scheduling stays
+  // identical to the full gate (same budget, concurrency and priority policy).
+  const filtered = e2eFilter ?? process.env.UNICORN_E2E_FILES?.split("\n").filter(Boolean)
+  const e2eFiles = filtered ? suites.e2e.flat().filter((file) => filtered.includes(file)) : suites.e2e.flat()
   const cacheEnabled = cache && !fresh
   await run(["bun", "run", "check:versions"], { cwd: root })
   await run(["bun", "run", "sync:rules"], { cwd: root })
@@ -225,6 +228,17 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
   if (mode === "unit") {
     await test("unit"); await test("isolated"); await test("render")
     console.log(`[check] total: ${((performance.now() - started) / 1000).toFixed(2)}s`)
+    return
+  }
+  if (mode === "e2e-changed") {
+    // Selection was computed by scripts/e2e-changed.mjs and passed via UNICORN_E2E_FILES.
+    // Run only E2E in-process so the same build lease and scheduler are used as `test:e2e`.
+    if (e2eFiles.length === 0) {
+      console.log("[e2e-changed] no suites selected")
+      return
+    }
+    await test("e2e")
+    console.log(`[e2e-changed] ${e2eFiles.length} suite(s) passed`)
     return
   }
 

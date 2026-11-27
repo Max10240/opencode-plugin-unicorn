@@ -15,6 +15,10 @@ Restores recent conversation context after compaction. Reads the complete, uncom
 - `recall_last_messages({ offset, limit })` — not exposed to the model by default; enable with `exposeRecallTool: true`.
 - `/recall status` — shows the last injection time, turn count, character/estimated token count and image references.
 
+## When to enable `recall_last_messages`
+
+Leave it disabled for normal sessions: the injection after compaction already restores recent context. Enable it for very long tasks where the model must deliberately page farther back than the injected window, or when the user explicitly asks the agent to re-read earlier turns.
+
 ## Options
 
 ```jsonc

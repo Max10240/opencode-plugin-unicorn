@@ -93,9 +93,10 @@ test("image IDs map to the right image and recover bytes from the database", asy
     const tempDir = path.join(root, "images")
     const first = await recoverImage(db!, "ses_test", "U21.0", { tempDir })
     const second = await recoverImage(db!, "ses_test", "U21.1", { tempDir })
-    expect(first).toBe(path.join(tempDir, "ses_test", "U21.0.png"))
-    expect(second).toBe(path.join(tempDir, "ses_test", "U21.1.jpg"))
-    expect(Buffer.from(fs.readFileSync(first!)).toString("base64")).toBe(PNG)
+    expect(first?.path).toBe(path.join(tempDir, "ses_test", "U21.0.png"))
+    expect(second?.path).toBe(path.join(tempDir, "ses_test", "U21.1.jpg"))
+    expect(first?.mime).toBe("image/png")
+    expect(Buffer.from(fs.readFileSync(first!.path)).toString("base64")).toBe(PNG)
     const ref = snapshot.turns.find((item) => item.images.length > 0)!.images[0]
     expect(Buffer.from(imageBytes(db!, ref)!.bytes).toString("base64")).toBe(PNG)
     db!.close()
@@ -144,7 +145,7 @@ test("image recovery never returns bytes for another session or an out-of-range 
   try {
     const db = await openDB(file)
     const options = { tempDir: path.join(root, "images") }
-    expect(await recoverImage(db!, "ses_test", "U21.0", options)).toBeTypeOf("string")
+    expect((await recoverImage(db!, "ses_test", "U21.0", options))?.path).toBeTypeOf("string")
     // Another session must not be able to resolve this session's image id.
     expect(await recoverImage(db!, "ses_other", "U21.0", options)).toBeUndefined()
     // Index beyond the images present in the turn.
@@ -243,4 +244,51 @@ test("pending and completed calls with identical input are not collapsed", () =>
   expect(pending.status).toBe("pending")
   const line = (summary: typeof done) => `  · ${summary.name}(${summary.args})${summary.status && summary.status !== "ok" ? ` [${summary.status}]` : ""}`
   expect(aggregateLines([line(done), line(pending)])).toHaveLength(2)
+})
+
+test("renderTurn caps long user and agent text", () => {
+  const turn = {
+    seq: 1, createdAt: 0,
+    userText: "U".repeat(10_000),
+    images: [],
+    assistantText: ["A".repeat(10_000)],
+    calls: [],
+    counts: { commands: 0, edits: 0, reads: 0 },
+  }
+  const rendered = renderTurn(turn, 100)
+  expect(rendered.length).toBeLessThan(1_000)
+  expect(rendered).toContain("…")
+})
+
+test("truncate works by code point so emoji are not split", () => {
+  const value = "😀".repeat(200)
+  const result = truncate(value, 10)
+  expect(Array.from(result).length).toBe(10)
+  expect(result).not.toContain("\uD83D")
+})
+
+test("image ID list is capped", () => {
+  const ids = Array.from({ length: 30 }, (_, i) => ({ id: `U1.${i}`, seq: 1, index: i, mime: "image/png" }))
+  const rendered = renderTurn({ seq: 1, createdAt: 0, userText: "x", images: ids, assistantText: [], calls: [], counts: { commands: 0, edits: 0, reads: 0 } })
+  expect(rendered).toContain("+10 more")
+})
+
+test("mixed inline and split assistant parts are both read", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "recall-mixed-"))
+  const file = path.join(root, "opencode.db")
+  const sqlite = new Database(file)
+  sqlite.exec("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));")
+  sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run("u1", "ses_test", "user", 1, 1, JSON.stringify({ text: "q" }))
+  sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run("a1", "ses_test", "assistant", 2, 2, JSON.stringify({ content: [{ type: "text", text: "INLINE_TEXT" }] }))
+  sqlite.prepare("INSERT INTO session_part VALUES (?,?,?,?,?,?)").run("a1", "ses_test", 0, "tool", "call_1", JSON.stringify({ type: "tool", id: "call_1", name: "shell", state: { status: "completed", input: { command: "echo hi" }, content: [{ type: "text", text: "ok" }] } }))
+  sqlite.close()
+  try {
+    const db = await openDB(file)
+    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    expect(snapshot.turns[0].assistantText).toContain("INLINE_TEXT")
+    expect(snapshot.turns[0].calls[0].name).toBe("shell")
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

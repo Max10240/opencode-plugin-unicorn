@@ -32,6 +32,13 @@ export default Plugin.define({
 export function setupNotepadTui(context: Context) {
   if (context.options.enabled === false) return
   const keybind = resolveKeybind(context.options.keybind)
+  const slotCleanup = typeof context.ui?.slot === "function"
+    ? context.ui.slot({
+        append: "prompt.footer.status",
+        render: () => <GoalFooter context={context} />,
+      })
+    : undefined
+
   context.keymap.layer(() => ({
     mode: "global",
     priority: 10,
@@ -46,6 +53,7 @@ export function setupNotepadTui(context: Context) {
       run: () => void openNotepad(context),
     }],
   }))
+  return () => slotCleanup?.()
 }
 
 export function resolveKeybind(value: unknown): string | false {
@@ -92,6 +100,43 @@ async function fetchList(context: Context, target: { directory: string; sessionI
     { directory: target.directory, ...(target.sessionID === undefined ? {} : { session: target.sessionID }) },
     { location: context.location },
   ) as NoteResult
+}
+
+function GoalFooter(props: { context: Context }) {
+  const [active, setActive] = createSignal(false)
+  const sessionID = createMemo(() => {
+    const route = props.context.ui.router.current()
+    return route.type === "session" ? route.sessionID : undefined
+  })
+  const refresh = async () => {
+    const id = sessionID()
+    if (!id) {
+      setActive(false)
+      return
+    }
+    try {
+      const session = await props.context.client.session.get({ sessionID: id })
+      const directory = session?.location?.directory
+      if (!directory) return
+      const result = await props.context.client.rpc(NotepadRpc).list(
+        { directory, session: id },
+        { location: props.context.location },
+      ) as { goal?: Goal }
+      setActive(Boolean(result.goal))
+    } catch {
+      setActive(false)
+    }
+  }
+  createEffect(() => { sessionID(); void refresh() })
+  onMount(() => {
+    const timer = setInterval(() => void refresh(), 1_000)
+    onCleanup(() => clearInterval(timer))
+  })
+  return (
+    <Show when={active()}>
+      <text fg={props.context.theme.surface("dialog").text.muted}>🎯 goal</text>
+    </Show>
+  )
 }
 
 async function openList(

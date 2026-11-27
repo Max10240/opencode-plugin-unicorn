@@ -6,7 +6,7 @@ import { openDB, readMessages, resolveDBPath, type DB } from "./db.js"
 import { fitBlocks } from "./budget.js"
 import { buildDetail } from "./detail.js"
 import { renderTurn } from "./format.js"
-import { recoverImage } from "./images.js"
+import { cleanupTempImages, recoverImage } from "./images.js"
 import { buildSnapshot } from "./reader.js"
 import { MemoriesRpc } from "./rpc.js"
 import {
@@ -25,7 +25,7 @@ const INSTRUCTION_KEY = "memories.important"
 const IMAGE_TOOL = "recover_image_from_message_by_id"
 const DEFAULT_MAX_CHARS = 50_000
 
-type Options = { enabled?: boolean; dbPath?: string; maxTurns?: number; maxChars?: number }
+type Options = { enabled?: boolean; dbPath?: string; maxTurns?: number; maxChars?: number; maxTextChars?: number; tempTTLms?: number }
 type RPCInput = {
   sessionID: string
   directory: string
@@ -57,6 +57,23 @@ function fail(request: { error: (code: "invalid", message: string, metadata: Rec
   return request.error("invalid", message, {})
 }
 
+const locks = new Map<string, Promise<void>>()
+
+async function withLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const chain = previous.then(() => gate)
+  locks.set(key, chain)
+  await previous
+  try {
+    return await run()
+  } finally {
+    release()
+    if (locks.get(key) === chain) locks.delete(key)
+  }
+}
+
 export async function setupMemories(context: Context) {
   const options = context.options as Options
   if (options.enabled === false) return async () => {}
@@ -66,7 +83,8 @@ export async function setupMemories(context: Context) {
     typeof context.storage?.get !== "function" ||
     typeof context.tool?.transform !== "function" ||
     typeof context.event?.subscribe !== "function" ||
-    typeof context.session?.instructions?.entry?.put !== "function"
+    typeof context.session?.instructions?.entry?.put !== "function" ||
+    typeof context.session?.hook !== "function"
   ) return async () => {}
 
   let db: DB | undefined = await openDB(resolveDBPath(options))
@@ -80,6 +98,7 @@ export async function setupMemories(context: Context) {
   const maxTurns = Math.max(200, Math.floor(options.maxTurns ?? 5_000))
   const maxChars = Math.max(512, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS))
   const rendered = new Map<string, Rendered>()
+  void cleanupTempImages(options)
 
   const instruction = async (sessionID: string, directory: string, state: MemoryState) => {
     const key = storageKey(directory, sessionID)
@@ -97,7 +116,7 @@ export async function setupMemories(context: Context) {
         const selected = snapshot.turns.filter((turn) => entry.seqs.includes(turn.seq)).sort((a, b) => a.seq - b.seq)
         if (selected.length === 0) continue
         const tags = entry.tags?.length ? ` [${entry.tags.join(", ")}]` : ""
-        blocks.push(`### Memory ${entry.id}${tags}\n${entry.note ? `${entry.note}\n` : ""}${selected.map((turn) => renderTurn(turn)).join("\n\n")}`)
+        blocks.push(`### Memory ${entry.id}${tags}\n${entry.note ? `${entry.note}\n` : ""}${selected.map((turn) => renderTurn(turn, options.maxTextChars)).join("\n\n")}`)
       }
       return blocks
     }
@@ -147,6 +166,7 @@ export async function setupMemories(context: Context) {
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
       const seqs = [...new Set(input.seqs ?? [])].filter((seq) => Number.isFinite(seq)).sort((a, b) => a - b)
       if (seqs.length === 0) return fail(request, "Select at least one user message")
+      return withLock(storageKey(input.directory, input.sessionID), async () => {
       const state = await readState(context, input.directory, input.sessionID)
       const now = Date.now()
       const ttl = Number.isFinite(input.ttlMs) && (input.ttlMs ?? 0) > 0 ? input.ttlMs : undefined
@@ -163,10 +183,12 @@ export async function setupMemories(context: Context) {
       await writeState(context, input.directory, input.sessionID, state)
       await instruction(input.sessionID, input.directory, state)
       return { entry }
+      })
     },
     update: async (raw, request) => {
       const input = raw as RPCInput
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
+      return withLock(storageKey(input.directory, input.sessionID), async () => {
       const state = await readState(context, input.directory, input.sessionID)
       const entry = state.entries.find((item) => item.id === input.id!)
       if (!entry) return fail(request, "Memory not found")
@@ -179,23 +201,28 @@ export async function setupMemories(context: Context) {
       await writeState(context, input.directory, input.sessionID, state)
       await instruction(input.sessionID, input.directory, state)
       return { entry }
+      })
     },
     remove: async (raw, request) => {
       const input = raw as RPCInput
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
+      return withLock(storageKey(input.directory, input.sessionID), async () => {
       const state = await readState(context, input.directory, input.sessionID)
       state.entries = state.entries.filter((entry) => entry.id !== input.id!)
       await writeState(context, input.directory, input.sessionID, state)
       await instruction(input.sessionID, input.directory, state)
       return { ok: true }
+      })
     },
     clear: async (raw, request) => {
       const input = raw as RPCInput
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
+      return withLock(storageKey(input.directory, input.sessionID), async () => {
       await writeState(context, input.directory, input.sessionID, { entries: [] })
       rendered.delete(storageKey(input.directory, input.sessionID))
       await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
       return { ok: true }
+      })
     },
     detail: async (raw, request) => {
       const input = raw as RPCInput
@@ -213,10 +240,7 @@ export async function setupMemories(context: Context) {
       const input = raw as RPCInput
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
       const key = storageKey(input.directory, input.sessionID)
-      const current = rendered.get(key)
-      if (!current) {
-        await instruction(input.sessionID, input.directory, await readState(context, input.directory, input.sessionID))
-      }
+      await instruction(input.sessionID, input.directory, await readState(context, input.directory, input.sessionID))
       const state = rendered.get(key)
       const text = `${state?.text ?? "No memories are currently injected."}${dbFailure ? "\n[Database unavailable: check OPENCODE_DB or database schema]" : ""}`
       return {
@@ -250,23 +274,47 @@ export async function setupMemories(context: Context) {
             const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
             const connection = await database()
             const result: Record<string, string | null> = {}
-            for (const id of list) result[id] = connection ? (await recoverImage(connection, tool.sessionID, id, options)) ?? null : null
-            return { content: JSON.stringify(result) }
+            const details: Record<string, { mime: string; name?: string }> = {}
+            for (const id of list) {
+              const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
+              result[id] = recovered?.path ?? null
+              if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
+            }
+            return { content: JSON.stringify(result), metadata: { images: details } }
           },
         })
       })
+
+  const contextHook = await context.session.hook("context", async (input) => {
+    try {
+      const directory = context.location.directory
+      const key = storageKey(directory, input.sessionID)
+      const raw = await context.storage.get(key)
+      const rawCount = typeof raw === "object" && raw !== null && Array.isArray((raw as MemoryState).entries)
+        ? (raw as MemoryState).entries.length
+        : 0
+      const state = await readState(context, directory, input.sessionID)
+      if (rawCount !== state.entries.length) await instruction(input.sessionID, directory, state)
+    } catch {
+      // TTL refresh is best-effort.
+    }
+  })
 
   const abort = new AbortController()
   const watcher = (async () => {
     while (!abort.signal.aborted) {
       try {
-        for await (const event of context.event.subscribe({ signal: abort.signal, types: ["session.deleted"] })) {
+        for await (const event of context.event.subscribe({ signal: abort.signal, types: ["session.deleted", "session.revert.committed"] })) {
           const sessionID = (event.data as { sessionID?: string }).sessionID
           if (!sessionID) continue
           try {
             const info = await context.session.get({ sessionID })
             const directory = info?.location?.directory
             if (typeof directory !== "string" || directory !== context.location.directory) continue
+            if (event.type === "session.revert.committed") {
+              await instruction(sessionID, directory, await readState(context, directory, sessionID))
+              continue
+            }
             await removeState(context, directory, sessionID)
             rendered.delete(storageKey(directory, sessionID))
             await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
@@ -284,6 +332,7 @@ export async function setupMemories(context: Context) {
 
   return async () => {
     abort.abort()
+    contextHook.dispose()
     rpc.dispose()
     toolRegistration?.dispose()
     void watcher

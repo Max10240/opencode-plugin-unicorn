@@ -17,7 +17,8 @@ test("TUI assembly honors both the Unicorn feature gate and show-img's own neste
         keymap: { layer: () => {} },
       } as unknown as Context
       const cleanup = await unicorn.setup(context)
-      expect(slots).toBe(Number(feature && nested))
+      // Notepad and memories claim footer slots by default; show-img adds one when enabled.
+      expect(slots).toBe(Number(feature && nested) + 2)
       if (cleanup) await cleanup()
       expect(slots).toBe(0)
     }
@@ -202,7 +203,7 @@ test("delayed queue is wired through Unicorn's independent TUI feature gate", as
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
     expect(layers).toBe(enabled ? 4 : 3)
-    expect(slots).toBe(enabled ? 1 : 0)
+    expect(slots).toBe(enabled ? 2 : 1)
     if (cleanup) await cleanup()
   }
 })

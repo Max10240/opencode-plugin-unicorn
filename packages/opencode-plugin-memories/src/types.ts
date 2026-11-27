@@ -4,6 +4,9 @@ export const MAX_LIMIT = 200
 export const DEFAULT_MAX_TURNS = 200
 export const DEFAULT_MAX_CHARS = 50_000
 export const DEFAULT_ARG_CHARS = 120
+export const DEFAULT_MAX_TEXT_CHARS = 4_000
+export const MAX_IMAGE_IDS = 20
+export const DEFAULT_TEMP_TTL_MS = 86_400_000
 
 export type ImageRef = {
   readonly id: string
@@ -53,6 +56,7 @@ export type RecallOptions = {
   readonly maxTurns?: number
   readonly maxChars?: number
   readonly maxArgChars?: number
+  readonly tempTTLms?: number
   readonly exposeRecallTool?: boolean
   readonly tempDir?: string
 }

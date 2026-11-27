@@ -135,3 +135,73 @@ test("exposeRecallTool advertises the paging tool to the model", async () => {
     await e2e.close()
   }
 })
+
+test("single oversized user message cannot blow past the injected budget", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Long-Base")
+    await prompt(e2e, baseSession, "LONG_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_long", title: "Recall-Long" },
+      messages: [
+        { ...user, id: "msg_long_1", time: { created: 1000 }, text: "LONG_USER_" + "X".repeat(60_000) },
+        { ...assistant, id: "msg_long_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "LONG_AGENT_" + "Y".repeat(60_000) }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await api(e2e, `/api/session/${sessionID}/compact`, {})
+    await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+    await prompt(e2e, sessionID, "LONG_PROBE")
+    const probe = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("LONG_PROBE"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    const serialized = JSON.stringify(probe!.messages)
+    const start = serialized.indexOf("## Recalled conversation before compaction")
+    const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+    expect(injected.length).toBeLessThanOrEqual(50_000 + 500)
+    expect(injected).toContain("…")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("revert removes a memory from the injected recall block", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Revert-Base")
+    await prompt(e2e, baseSession, "REVERT_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_revert", title: "Recall-Revert" },
+      messages: [
+        { ...user, id: "msg_revert_1", time: { created: 1000 }, text: "REVERT_ME" },
+        { ...assistant, id: "msg_revert_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "REVERT_REPLY" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await api(e2e, `/api/session/${sessionID}/compact`, {})
+    await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+    await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: "msg_revert_1" })
+    await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
+    await prompt(e2e, sessionID, "REVERT_PROBE")
+    const probe = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("REVERT_PROBE"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    const serialized = JSON.stringify(probe!.messages)
+    const start = serialized.indexOf("## Recalled conversation before compaction")
+    const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+    expect(injected).not.toContain("REVERT_ME")
+    expect(injected).not.toContain("REVERT_REPLY")
+  } finally {
+    await e2e.close()
+  }
+})

@@ -1,13 +1,15 @@
-import { mkdir } from "node:fs/promises"
+import { mkdir, readdir, stat, unlink } from "node:fs/promises"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { imageBytes, imageRefs, readMessages } from "./db.js"
 import type { DB } from "./db.js"
-import type { DBMessage, RecallOptions } from "./types.js"
+import { DEFAULT_TEMP_TTL_MS, type DBMessage, type RecallOptions } from "./types.js"
 
 const cache = new Map<string, { at: number; messages: DBMessage[] }>()
 const CACHE_MS = 2_000
+
+export type RecoveredImage = { path: string; mime: string; name?: string }
 
 function cachedMessages(db: DB, sessionID: string): DBMessage[] {
   const hit = cache.get(sessionID)
@@ -50,7 +52,7 @@ export async function recoverImage(
   sessionID: string,
   id: string,
   options: RecallOptions = {},
-): Promise<string | undefined> {
+): Promise<RecoveredImage | undefined> {
   const parsed = parseImageID(id)
   if (!parsed) return undefined
   const message = cachedMessages(db, sessionID).find((item) => item.type === "user" && item.seq === parsed.seq)
@@ -62,7 +64,38 @@ export async function recoverImage(
   const target = imageTempPath(sessionID, id, found.mime, options)
   await mkdir(path.dirname(target), { recursive: true })
   await fs.promises.writeFile(target, found.bytes, { mode: 0o600 })
-  return target
+  return { path: target, mime: found.mime, ...(ref.name ? { name: ref.name } : {}) }
+}
+
+/** Removes temporary images older than the TTL. Called on setup and on demand. */
+export async function cleanupTempImages(options: RecallOptions = {}, now = Date.now()): Promise<number> {
+  const root = options.tempDir ?? path.join(os.tmpdir(), "opencode-recall-images")
+  const ttl = options.tempTTLms ?? DEFAULT_TEMP_TTL_MS
+  let removed = 0
+  try {
+    const sessions = await readdir(root, { withFileTypes: true })
+    for (const session of sessions) {
+      if (!session.isDirectory()) continue
+      const directory = path.join(root, session.name)
+      const files = await readdir(directory, { withFileTypes: true })
+      for (const file of files) {
+        if (!file.isFile()) continue
+        const target = path.join(directory, file.name)
+        try {
+          const info = await stat(target)
+          if (now - info.mtimeMs > ttl) {
+            await unlink(target)
+            removed++
+          }
+        } catch {
+          // File disappeared between listing and stat.
+        }
+      }
+    }
+  } catch {
+    // No temp directory yet.
+  }
+  return removed
 }
 
 export function clearImageCache(sessionID?: string) {

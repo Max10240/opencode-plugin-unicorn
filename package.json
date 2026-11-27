@@ -23,6 +23,7 @@
     "test": "node scripts/workflow.mjs test",
     "test:unit": "node scripts/workflow.mjs unit",
     "test:e2e": "node scripts/workflow.mjs e2e",
+    "test:e2e:changed": "node scripts/e2e-changed.mjs",
     "typecheck": "node scripts/workflow.mjs typecheck",
     "test:packaged": "node scripts/workflow.mjs packaged",
     "check:quick": "node scripts/workflow.mjs quick",

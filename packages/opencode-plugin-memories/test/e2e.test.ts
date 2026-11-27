@@ -142,6 +142,13 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const siblingAfter = await call<{ output: { entries: Array<{ note?: string }> } }>(e2e, e2e.workspace, "list", { sessionID: sibling, directory: e2e.workspace })
     expect(siblingAfter.output.entries.some((entry) => entry.note === "sibling keeps this")).toBe(true)
     expect((await call<{ output: { entries: unknown[] } }>(e2e, other, "list", { sessionID: second, directory: other })).output.entries).toHaveLength(1)
+
+    // TTL expiry drops the memory from both RPC state and the injected preview.
+    await call(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [1], note: "short lived", ttlMs: 1 })
+    await Bun.sleep(30)
+    expect((await call<{ output: { entries: unknown[] } }>(e2e, e2e.workspace, "list", { sessionID: first, directory: e2e.workspace })).output.entries).toEqual([])
+    const expiredPreview = await call<{ output: { preview: { count: number } } }>(e2e, e2e.workspace, "preview", { sessionID: first, directory: e2e.workspace })
+    expect(expiredPreview.output.preview.count).toBe(0)
   } finally {
     await e2e.close()
   }

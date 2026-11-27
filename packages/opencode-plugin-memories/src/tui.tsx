@@ -20,6 +20,13 @@ export function setupMemoriesTui(context: Context) {
   const keybind = typeof context.options.keybind === "string" && context.options.keybind.trim()
     ? context.options.keybind.trim()
     : DEFAULT_KEYBIND
+  const slotCleanup = typeof context.ui?.slot === "function"
+    ? context.ui.slot({
+        append: "prompt.footer.status",
+        render: () => <MemoryFooter context={context} />,
+      })
+    : undefined
+
   context.keymap.layer(() => ({
     mode: "global",
     priority: 10,
@@ -34,6 +41,7 @@ export function setupMemoriesTui(context: Context) {
       run: () => void open(context),
     }],
   }))
+  return () => slotCleanup?.()
 }
 
 async function currentTarget(context: Context): Promise<Target | undefined> {
@@ -55,6 +63,43 @@ async function open(context: Context) {
     return
   }
   context.ui.dialog.show(() => <MemoriesPanel context={context} target={target} />)
+}
+
+function MemoryFooter(props: { context: Context }) {
+  const [count, setCount] = createSignal(0)
+  const sessionID = createMemo(() => {
+    const route = props.context.ui.router.current()
+    return route.type === "session" ? route.sessionID : undefined
+  })
+  const refresh = async () => {
+    const id = sessionID()
+    if (!id) {
+      setCount(0)
+      return
+    }
+    try {
+      const session = await props.context.client.session.get({ sessionID: id })
+      const directory = session?.location?.directory
+      if (!directory) return
+      const result = await props.context.client.rpc(MemoriesRpc).list(
+        { sessionID: id, directory },
+        { location: props.context.location },
+      ) as { entries: readonly unknown[] }
+      setCount(result.entries.length)
+    } catch {
+      setCount(0)
+    }
+  }
+  createEffect(() => { sessionID(); void refresh() })
+  onMount(() => {
+    const timer = setInterval(() => void refresh(), 1_000)
+    onCleanup(() => clearInterval(timer))
+  })
+  return (
+    <Show when={count() > 0}>
+      <text fg={props.context.theme.surface("dialog").text.muted}>{`memories ${count()}`}</text>
+    </Show>
+  )
 }
 
 function MemoriesPanel(props: { context: Context; target: Target }) {

@@ -11,10 +11,35 @@ Before consulting OpenCode source, update the checkout at `/Users/max/daily/open
   packed-tarball artifacts. The slow real-server/TUI suites are excluded here and run in `bun run test:e2e`.
 - `bun run test:e2e`: the real-server/TUI suites (multi-session, hooks, restart, TUI keys). Run this before
   handoff or when changing plugin activation, hooks, RPC, persistence, or TUI behavior.
+- `bun run test:e2e:changed`: same suites, but only those owned by packages with changed files. Run it after
+  every code change; it is the smallest gate that still exercises real OpenCode for the change you made.
 - `bun run check:release`: complete uncached release gate. Runs every stage, including E2E, without cache reuse and
   serializes phases. Releases call this command.
 - `bun run test*`: scoped test commands, not complete checks.
 - Test results are never cached or skipped. No check or release stage runs `npm install`.
+
+## E2E Is Mandatory For Every Change
+
+- Every code change must add or update E2E that exercises the changed behavior against a real OpenCode server, not only
+  a mocked context. A change without an E2E assertion for it is incomplete. Pure refactors with no behavior change are
+  the only exception, and must say so explicitly in the handoff.
+- Assert **behavior**, not incidental text: exact counts (`toHaveLength(1)`), absence (`not.toContain`), final persisted
+  state (RPC/export/DB), and tool-call arguments. A test that only checks a toast or `includes` is too weak to catch a
+  duplicate send, a cross-session leak, or a stale queue entry.
+- Use `test/fixtures/conversation.ts` (`seedConversation` + `presets`) for any behavior that depends on conversation
+  length, compaction, tool aggregation, images, or scrolling. Do not hand-write two prompts and call that a history:
+  use `presets.small` (12 turns), `presets.large` (60 turns across 3 compactions, exercises the 50-turn cap), or
+  `presets.tools` (30 turns x 3 repeated tool calls). Seed a fresh session per case; never share mutable state between
+  E2E cases.
+- Cover interaction sequences, not one-shot renders: repeated Tab cycling then typing, 25 ArrowDown presses then verify
+  the selected row is still visible, Ctrl+X select/deselect, two-press destructive confirm. These are the cases the
+  simple prompt-and-assert tests miss.
+- Verify isolation when state is shared: a queued message, memory, or instruction must never appear in a sibling
+  session or another folder. Add an absence assertion for the neighbor.
+- Keep the fixture honest: long histories must include realistic `idle`/`synthetic` messages, split assistant replies
+  after background notifications, tool inputs with secrets that must not leak, and inline images with stable IDs.
+- Run `bun run test:e2e:changed` before handoff. If it selects no suite for your change, add one — selection comes from
+  the package that owns the changed files; use `--all` only when verifying a shared-infrastructure change.
 
 ## Local Shadow Snapshot
 
