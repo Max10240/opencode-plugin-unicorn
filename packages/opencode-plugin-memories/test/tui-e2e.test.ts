@@ -116,7 +116,7 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       tui.send(["Tab"])
       await tui.waitFor("Important memories Messages", "tab did not return to Messages", 10_000)
       tui.type("SCROLL_MARK_34")
-      await tui.waitFor("SCROLL_MARK_34", "search input lost focus after tab cycling", 10_000)
+      await tui.waitUntil(() => (tui.pane().match(/SCROLL_MARK_34/g) ?? []).length === 2, "search input lost focus after tab cycling", 10_000)
       for (let index = 0; index < 14; index++) tui.send(["BSpace"])
       await tui.waitUntil(() => !tui.pane().includes("SCROLL_MARK_34"), "search filter did not clear")
 
@@ -132,6 +132,7 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
 
       tui.send(["C-g"])
       await tui.waitFor("Instruction preview", "ctrl+g did not open the preview", 10_000)
+      expect(tui.pane()).toMatch(/\d+ memories · \d+ chars/)
       tui.send(["Escape"])
       await tui.waitFor("Important memories Saved", "escape did not return from preview", 10_000)
     } finally {
