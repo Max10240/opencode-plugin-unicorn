@@ -336,7 +336,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
         <box flexDirection="column" paddingLeft={1} backgroundColor={theme.background.raised.high}>
           <text fg={theme.text.base}>ctrl+x select · ctrl+b select all · ctrl+u clear · ctrl+a save</text>
           <text fg={theme.text.muted}>ctrl+f images only · enter detail · ctrl+e note · ctrl+t tags · ctrl+y TTL · ctrl+d twice delete</text>
-          <text fg={theme.text.muted}>ctrl+i instruction preview · ctrl+r refresh · tab messages/saved · ↑/↓ move · f1 help · esc close</text>
+          <text fg={theme.text.muted}>ctrl+g instruction preview · ctrl+r refresh · tab messages/saved · ↑/↓ move · f1 help · esc close</text>
         </box>
       </Show>
       <Show when={view() === "messages" || view() === "memories"}>
