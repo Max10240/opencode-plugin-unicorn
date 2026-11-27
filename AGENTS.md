@@ -42,6 +42,7 @@ process-wide globals.
 - A panel with any text input must not bind printable single-character shortcuts, regardless of focus.
 - Use Ctrl/Alt combinations for actions; keep arrows, Tab, Enter, F1, and Escape for navigation.
 - The selected row stays highlighted while an input is focused, and input focus uses a distinct focused background.
+- 列表滚动时，滚动条必须跟随当前选中行自动滚动；用户用方向键上下移动时，选中行始终保持在可视区域内。
 - Destructive actions use a second press to confirm, and tmux E2E tests must prove that typing action letters does not
   trigger them while the Ctrl combination does.
 

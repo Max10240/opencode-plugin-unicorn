@@ -73,3 +73,71 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
     await e2e.close()
   }
 })
+
+test("arrow navigation keeps the highlighted row inside the scroll view", async () => {
+  const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: PACKAGE_ROOT })
+  try {
+    const base = await createSession(e2e, "Scroll-Seed")
+    await prompt(e2e, base, "SCROLL_BASE")
+    const exported = await api<any>(e2e, `/api/experimental/session/${base}/export`)
+    const user = exported.data.messages.find((message: any) => message.type === "user")
+    const assistant = exported.data.messages.find((message: any) => message.type === "assistant")
+    const root = crypto.randomUUID().replaceAll("-", "")
+    const messages: any[] = []
+    for (let index = 0; index < 60; index++) {
+      const id = (offset: number) => `msg_${String(index * 2 + offset).padStart(6, "0")}${root}`
+      messages.push({ ...user, id: id(0), time: { created: 1000 + index * 10 }, text: `SCROLL_MARK_${index}` })
+      const tool = (n: number) => ({
+        type: "tool", id: `${id(1)}_${n}`, name: "shell",
+        state: { status: "completed", input: { command: "bun run check" }, content: [{ type: "text", text: "ok" }] },
+        time: { created: 1001 + index * 10, completed: 1002 + index * 10 },
+      })
+      messages.push({ ...assistant, id: id(1), time: { created: 1001 + index * 10, completed: 1002 + index * 10 }, content: [{ type: "text", text: "ok" }, tool(0), tool(1), tool(2)] })
+    }
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...exported.data.info, id: `ses_scroll_${root}`, title: "Scroll-Session" },
+      messages,
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id as string
+    const tui = createTui(e2e, sessionID, "scroll-tui", { width: 180, height: 32 })
+    try {
+      await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
+      tui.type("/memories")
+      await Bun.sleep(200)
+      tui.send(["Enter"])
+      await tui.waitFor("Important memories", "memories panel did not open", 10_000)
+      await Bun.sleep(300)
+      expect(tui.pane()).toContain("shell x3")
+
+      // Cycling views must not strand focus: typing still reaches the search input.
+      tui.send(["Tab"])
+      await tui.waitFor("Important memories Saved", "tab did not switch to Saved", 10_000)
+      tui.send(["Tab"])
+      await tui.waitFor("Important memories Messages", "tab did not return to Messages", 10_000)
+      tui.type("SCROLL_MARK_34")
+      await tui.waitFor("SCROLL_MARK_34", "search input lost focus after tab cycling", 10_000)
+      for (let index = 0; index < 14; index++) tui.send(["BSpace"])
+      await tui.waitUntil(() => !tui.pane().includes("SCROLL_MARK_34"), "search filter did not clear")
+
+      tui.send(["C-x"])
+      await tui.waitFor("Selected 1 user turn(s)", "ctrl+x did not select the focused turn")
+      tui.send(["C-x"])
+      await tui.waitFor("Selected 0 user turn(s)", "ctrl+x did not deselect the focused turn")
+
+      // Newest first; 25 Down presses land on SCROLL_MARK_34, far past the visible rows.
+      for (let index = 0; index < 25; index++) tui.send(["Down"])
+      await tui.waitUntil(() => tui.pane().includes("SCROLL_MARK_34"), "selected row did not scroll into view", 10_000)
+      expect(tui.pane()).toContain("SCROLL_MARK_34")
+
+      tui.send(["C-g"])
+      await tui.waitFor("Instruction preview", "ctrl+g did not open the preview", 10_000)
+      tui.send(["Escape"])
+      await tui.waitFor("Important memories Saved", "escape did not return from preview", 10_000)
+    } finally {
+      await tui.close()
+    }
+  } finally {
+    await e2e.close()
+  }
+})

@@ -14,7 +14,7 @@ Open the panel with `Ctrl+Shift+M` (or `/memories`). Browse every user message i
 | `Ctrl+E` / `Ctrl+T` | Apply note / tags to the focused memory |
 | `Ctrl+D` | Delete memory (press twice to confirm) |
 | `Ctrl+F` | Show only messages with images |
-| `Ctrl+I` | Show the exact instruction preview (text, chars, tokens, last update) |
+| `Ctrl+G` | Show the exact instruction preview (text, chars, tokens, last update) |
 | `Ctrl+R` | Refresh |
 | `Enter` / `Tab` | Full detail / switch view |
 | `F1` / `Esc` | Help / close or return from detail |

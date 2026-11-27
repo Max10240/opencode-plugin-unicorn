@@ -95,3 +95,20 @@ test("budget drops oldest memory blocks first", () => {
   expect(result.blocks).toEqual(["### Memory b\nnew"])
   expect(result.omitted).toBe(1)
 })
+
+test("detail aggregates identical tool calls with the same arguments", () => {
+  const tool = {
+    type: "tool",
+    id: "call_same",
+    name: "shell",
+    state: { status: "completed", input: { command: "bun run check" }, content: [{ type: "text", text: "ok" }] },
+  }
+  const messages = [
+    message("user", 1, "question"),
+    message("assistant", 2, "", [tool, tool, { ...tool }]),
+    message("user", 4, "next"),
+  ]
+  const detail = buildDetail(messages, [1])
+  expect(detail).toContain("x3")
+  expect(detail.match(/shell\(command=bun run check\) x3/g)).toHaveLength(1)
+})

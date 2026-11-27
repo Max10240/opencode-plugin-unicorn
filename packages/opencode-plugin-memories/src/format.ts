@@ -47,6 +47,13 @@ export function toolSummary(part: Record<string, unknown>): ToolCallSummary | un
   return { name, args: compactArgs(name, input), ...(status ? { status } : {}) }
 }
 
+/** Collapses repeated identical lines into `line xN` to keep summaries compact. */
+export function aggregateLines(lines: readonly string[]): string[] {
+  const counts = new Map<string, number>()
+  for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1)
+  return [...counts].map(([line, count]) => count > 1 ? `${line} x${count}` : line)
+}
+
 export function renderTurn(turn: Turn): string {
   const lines: string[] = []
   const date = new Date(turn.createdAt).toISOString()
@@ -60,9 +67,8 @@ export function renderTurn(turn: Turn): string {
   const { commands, edits, reads } = turn.counts
   const counts = [`${commands} commands`, `${edits} edits`, `${reads} reads`].filter((part) => !part.startsWith("0 "))
   lines.push(`+ ${counts.length > 0 ? counts.join(", ") : "0 tools"}`)
-  for (const call of turn.calls) {
-    lines.push(`  · ${call.name}(${call.args})${call.status === "error" ? " [error]" : ""}`)
-  }
+  const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status === "error" ? " [error]" : ""}`))
+  lines.push(...calls)
   for (const text of turn.assistantText) {
     if (text.trim()) lines.push(text.trim())
   }

@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { imageBytes, openDB, readMessages, resolveDBPath } from "../src/db.js"
-import { compactArgs, renderRecall, renderTurn, truncate } from "../src/format.js"
+import { aggregateLines, compactArgs, renderRecall, renderTurn, truncate } from "../src/format.js"
 import { parseImageID, recoverImage } from "../src/images.js"
 import { buildSnapshot } from "../src/reader.js"
 import { selectInjectedTurns } from "../src/strategy.js"
@@ -228,4 +228,9 @@ test("injection strategies cap turns without dropping recent history", () => {
   expect(selectInjectedTurns(snapshot, important, "recent", 2).map((item) => item.seq)).toEqual([5, 4])
   expect(selectInjectedTurns(snapshot, important, "recent", 3).map((item) => item.seq)).toEqual([5, 4, 3])
   expect(selectInjectedTurns(snapshot, important, "important", 2).map((item) => item.seq)).toEqual([5, 3])
+})
+
+test("identical rendered tool lines collapse into xN", () => {
+  const line = "  · shell(command=bun run check)"
+  expect(aggregateLines([line, "other", line, line])).toEqual([`${line} x3`, "other"])
 })

@@ -88,7 +88,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
   const notify = (error: unknown) => void props.context.ui.toast.show({ message: message(error), variant: "error" })
 
   const fetchMessages = async () => {
-    const result = await rpc().messages({ ...base(), query: query(), imageOnly: imageOnly() }, { location: props.context.location }) as { turns: Turn[] }
+    const result = await rpc().messages(base(), { location: props.context.location }) as { turns: Turn[] }
     setTurns(result.turns)
   }
   const fetchEntries = async () => {
@@ -109,7 +109,9 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
 
   const visible = createMemo(() => {
     const value = query().trim().toLowerCase()
-    if (view() === "messages") return turns().filter((turn) => !value || turn.text.toLowerCase().includes(value))
+    if (view() === "messages") return turns()
+      .filter((turn) => !imageOnly() || turn.imageIDs.length > 0)
+      .filter((turn) => !value || turn.text.toLowerCase().includes(value))
     return entries().filter((entry) =>
       !value || entry.seqs.some((seq) => String(seq).includes(value)) ||
       (entry.note ?? "").toLowerCase().includes(value) || (entry.tags ?? []).some((tag) => tag.toLowerCase().includes(value)),
@@ -125,9 +127,24 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
     setCursor((value) => Math.min(value, Math.max(0, visible().length - 1)))
   })
   createEffect(() => {
-    active()
-    const box = scroll()
-    if (box && !box.isDestroyed) setTimeout(() => box.scrollTo(0), 0)
+    const item = active()
+    const currentView = view()
+    if (!item || !scroll() || scroll()!.isDestroyed) return
+    const id = currentView === "messages"
+      ? `message-${(item as Turn).seq}`
+      : `memory-${(item as MemoryEntry).id}`
+    // Keep the highlighted row visible when the user moves with arrow keys.
+    setTimeout(() => {
+      const box = scroll()
+      if (box && !box.isDestroyed) box.scrollChildIntoView(id)
+    }, 0)
+  })
+  createEffect(() => {
+    const currentView = view()
+    setTimeout(() => {
+      const target = currentView === "messages" ? input() : currentView === "memories" ? noteInput() : undefined
+      if (target && !target.isDestroyed) target.focus()
+    }, 0)
   })
   onMount(() => {
     props.context.ui.dialog.set({ size: "large", centered: true })
@@ -255,6 +272,13 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
     }
   }
 
+  const toolSummary = (names: readonly string[]) => {
+    const counts = new Map<string, number>()
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1)
+    const parts = [...counts].map(([name, count]) => count > 1 ? `${name} x${count}` : name)
+    return parts.length > 0 ? parts.join(", ") : "none"
+  }
+
   const move = (delta: number) => {
     const items = visible()
     if (items.length === 0) return
@@ -281,13 +305,13 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
         setView("memories")
         setTimeout(() => { const target = tagsInput(); if (target && !target.isDestroyed) target.focus() }, 0)
       } },
-      { bind: "ctrl+f", title: "Toggle image-only filter", enabled: () => view() === "messages", run: () => { setImageOnly((value) => !value); void refresh() } },
-      { bind: "ctrl+i", title: "Show injected instruction preview", run: () => { setView("preview"); void fetchPreview() } },
+      { bind: "ctrl+f", title: "Toggle image-only filter", enabled: () => view() === "messages", run: () => setImageOnly((value) => !value) },
+      { bind: "ctrl+g", title: "Show injected instruction preview", run: () => { setView("preview"); void fetchPreview() } },
       { bind: "ctrl+y", title: "Set memory TTL in minutes", enabled: () => view() === "memories", run: () => void setMemoryTtl() },
       { bind: "ctrl+r", title: "Refresh", run: () => void refresh() },
       { bind: "return", title: "Show full memory detail", enabled: () => view() === "memories", run: () => void showDetail() },
-      { bind: "tab", title: "Next view", run: () => { setView(view() === "messages" ? "memories" : view() === "memories" ? "detail" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined) } },
-      { bind: "shift+tab", title: "Previous view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined) } },
+      { bind: "tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined) } },
+      { bind: "shift+tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined) } },
       { bind: "up", title: "Previous row", run: () => move(-1) },
       { bind: "down", title: "Next row", run: () => move(1) },
       { bind: "f1", title: "Toggle help", run: () => setHelp((value) => !value) },
@@ -312,7 +336,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
         <box flexDirection="column" paddingLeft={1} backgroundColor={theme.background.raised.high}>
           <text fg={theme.text.base}>ctrl+x select · ctrl+b select all · ctrl+u clear · ctrl+a save</text>
           <text fg={theme.text.muted}>ctrl+f images only · enter detail · ctrl+e note · ctrl+t tags · ctrl+y TTL · ctrl+d twice delete</text>
-          <text fg={theme.text.muted}>ctrl+i instruction preview · ctrl+r refresh · tab views · ↑/↓ move · f1 help · esc close</text>
+          <text fg={theme.text.muted}>ctrl+i instruction preview · ctrl+r refresh · tab messages/saved · ↑/↓ move · f1 help · esc close</text>
         </box>
       </Show>
       <Show when={view() === "messages" || view() === "memories"}>
@@ -321,7 +345,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
             ref={(value: InputRenderable) => setInput(value)}
             width="100%"
             value={query()}
-            onInput={(value: string) => { setQuery(value); void refresh() }}
+            onInput={setQuery}
             placeholder={view() === "messages" ? "Search user messages (ctrl+f: images only)" : "Search saved memories"}
             placeholderColor={theme.text.muted}
             backgroundColor={formBackground}
@@ -350,12 +374,12 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
         <Show when={view() === "messages"}>
           <For each={visible() as Turn[]}>
             {(turn, index) => (
-              <box paddingLeft={1} backgroundColor={index() === cursor() ? theme.background.raised.high : undefined}>
+              <box id={`message-${turn.seq}`} paddingLeft={1} backgroundColor={index() === cursor() ? theme.background.raised.high : undefined}>
                 <text fg={index() === cursor() ? theme.text.base : theme.text.muted} wrapMode="word">
                   {`${checked().has(turn.seq) ? "[x] " : "[ ] "}U${turn.seq} · ${turn.text.replace(/\s+/g, " ").slice(0, 160)}`}
                 </text>
                 <text fg={theme.text.muted}>
-                  {`${new Date(turn.createdAt).toISOString()} · tools: ${turn.tools.join(", ") || "none"}${turn.imageIDs.length ? ` · images: ${turn.imageIDs.join(", ")}` : ""}`}
+                  {`${new Date(turn.createdAt).toISOString()} · tools: ${toolSummary(turn.tools)}${turn.imageIDs.length ? ` · images: ${turn.imageIDs.join(", ")}` : ""}`}
                 </text>
               </box>
             )}
@@ -364,7 +388,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
         <Show when={view() === "memories"}>
           <For each={visible() as MemoryEntry[]}>
             {(entry, index) => (
-              <box paddingLeft={1} backgroundColor={index() === cursor() ? theme.background.raised.high : undefined}>
+              <box id={`memory-${entry.id}`} paddingLeft={1} backgroundColor={index() === cursor() ? theme.background.raised.high : undefined}>
                 <text fg={index() === cursor() ? theme.text.base : theme.text.muted} wrapMode="word">
                   {`${pendingDelete() === entry.id ? "[ctrl+d again] " : ""}${entry.note ? `${entry.note} · ` : ""}${entry.tags?.length ? `[${entry.tags.join(", ")}] · ` : ""}U${entry.seqs.join(", U")}`}
                 </text>
@@ -389,7 +413,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
         {view() === "messages"
           ? "ctrl+x select · ctrl+b all · ctrl+u clear · ctrl+a save · ctrl+f images · tab saved · esc close"
           : view() === "memories"
-            ? "enter detail · ctrl+e note · ctrl+t tags · ctrl+y TTL · ctrl+d twice delete · ctrl+i preview · ctrl+r refresh · esc close"
+            ? "enter detail · ctrl+e note · ctrl+t tags · ctrl+y TTL · ctrl+d twice delete · ctrl+g preview · ctrl+r refresh · esc close"
             : "esc return to saved list · f1 help"}
       </text>
     </box>

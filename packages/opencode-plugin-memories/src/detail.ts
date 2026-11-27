@@ -1,5 +1,5 @@
 import type { DBMessage } from "./types.js"
-import { toolSummary } from "./format.js"
+import { aggregateLines, toolSummary } from "./format.js"
 
 /**
  * All assistant messages until the next user message are one turn, including replies produced
@@ -23,7 +23,8 @@ export function buildDetail(messages: readonly DBMessage[], seqs: readonly numbe
         }
       }
     }
-    chunks.push(`AGENT:\n${reply.join("\n\n") || "(no text reply)"}${tools.length > 0 ? `\nTOOLS:\n${tools.join("\n")}` : ""}`)
+    const collapsed = aggregateLines(tools)
+    chunks.push(`AGENT:\n${reply.join("\n\n") || "(no text reply)"}${collapsed.length > 0 ? `\nTOOLS:\n${collapsed.join("\n")}` : ""}`)
   }
   return `${note ? `${note}\n\n` : ""}${chunks.join("\n\n---\n\n")}`
 }
