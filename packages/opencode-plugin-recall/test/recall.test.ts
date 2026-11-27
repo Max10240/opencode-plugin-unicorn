@@ -48,9 +48,11 @@ function fixture(turns: number, compactEvery = 0) {
 
 test("truncates long values with head and tail", () => {
   const value = "A".repeat(100) + "B".repeat(100)
-  expect(truncate(value, 120)).toHaveLength(120)
-  expect(truncate(value, 120).startsWith("A")).toBe(true)
-  expect(truncate(value, 120).endsWith("B")).toBe(true)
+  const result = truncate(value, 120)
+  expect(result).toHaveLength(120)
+  expect(result.slice(0, 80)).toBe(value.slice(0, 80))
+  expect(result.slice(-39)).toBe(value.slice(-39))
+  expect(result.match(/…/g)).toHaveLength(1)
 })
 
 test("file tools keep only the path", () => {
@@ -164,10 +166,14 @@ test("renderRecall honors offset and the character budget, noting omitted turns"
     const second = renderRecall(snapshot, { limit: 5, offset: 5, maxChars: 2_000 })
     expect(first).toContain("offset 0")
     expect(second).toContain("offset 5")
-    expect(first).not.toBe(second)
+    expect(first.match(/--- \[U\d+\]/g)).toEqual(["--- [U191]", "--- [U181]", "--- [U171]", "--- [U161]", "--- [U151]"])
+    expect(second.match(/--- \[U\d+\]/g)).toEqual(["--- [U141]", "--- [U131]", "--- [U121]", "--- [U111]", "--- [U101]"])
     const capped = renderRecall(snapshot, { limit: 20, maxChars: 400 })
-    expect(capped.length).toBeLessThan(2_000)
+    expect(capped.length).toBeLessThanOrEqual(400 + 120)
     expect(capped).toContain("older turns omitted")
+    const shown = (capped.match(/--- \[U\d+\]/g) ?? []).length
+    const omitted = Number(capped.match(/\[(\d+) older turns omitted/)?.[1] ?? -1)
+    expect(omitted).toBe(20 - shown)
     db!.close()
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

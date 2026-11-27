@@ -26,6 +26,9 @@ test("recall and memories are enabled by default and disable independently", () 
   expect(memoriesFeatureEnabled({})).toBe(true)
   expect(memoriesFeatureEnabled({ features: { memories: false } })).toBe(false)
   expect(memoriesFeatureEnabled({ features: { recall: false } })).toBe(true)
+  // Nested option objects configure the plugins; only the features map toggles them.
+  expect(recallFeatureEnabled({ recall: { enabled: false } })).toBe(true)
+  expect(memoriesFeatureEnabled({ memories: { enabled: false } })).toBe(true)
 })
 
 test("sensitive encryption is enabled by default and can be disabled independently", () => {

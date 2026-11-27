@@ -82,6 +82,15 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     expect(preview.output.preview.text).toContain("MEM_A_0")
     expect(preview.output.preview.chars).toBeGreaterThan(0)
 
+    // A single oversized memory is dropped rather than blowing past the 50k instruction budget.
+    const hugeNote = "X".repeat(60_000)
+    await call(e2e, e2e.workspace, "update", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id, note: hugeNote })
+    const cappedPreview = await call<{ output: { preview: { text: string; chars: number } } }>(e2e, e2e.workspace, "preview", { sessionID: first, directory: e2e.workspace })
+    expect(cappedPreview.output.preview.chars).toBeLessThanOrEqual(50_000)
+    expect(cappedPreview.output.preview.text).not.toContain("XXXXXXXXXX")
+    // Restore a normal note so the rest of the lifecycle assertions see the instruction again.
+    await call(e2e, e2e.workspace, "update", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id, note: "remember these" })
+
     const detail = await call<{ output: { text: string } }>(e2e, e2e.workspace, "detail", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id })
     expect(detail.output.text).toContain("MEM_A_AGENT_FIRST_0")
     expect(detail.output.text).toContain("MEM_A_AGENT_SECOND_0")
@@ -93,6 +102,8 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const requests = e2e.proxy.requests
     const probeA = requests.filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("MEMORIES_PROBE_A")).at(-1)
     const probeB = requests.filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("MEMORIES_PROBE_B")).at(-1)
+    expect(probeA).toBeDefined()
+    expect(probeB).toBeDefined()
     const textA = JSON.stringify(probeA!.messages)
     const textB = JSON.stringify(probeB!.messages)
     expect(textA).toContain("Important memories")
@@ -108,6 +119,7 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
       body: JSON.stringify({ input: { sessionID: first, directory: other } }),
     })
     expect(wrong.ok).toBe(false)
+    expect(await wrong.text()).toContain("Session not in directory")
 
     await call(e2e, e2e.workspace, "update", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id, note: "updated" })
     const afterUpdate = await call<{ output: { entries: Array<{ note?: string }> } }>(e2e, e2e.workspace, "list", { sessionID: first, directory: e2e.workspace })

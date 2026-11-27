@@ -72,12 +72,6 @@ test("state round-trips through a fake storage and delete removes only one sessi
   expect(values.has(second)).toBe(true)
 })
 
-test("storage keys isolate sessions and directories", () => {
-  const first = storageKey("/a", "ses_1")
-  expect(storageKey("/b", "ses_1")).not.toBe(first)
-  expect(storageKey("/a", "ses_2")).not.toBe(first)
-})
-
 test("expired entries are filtered when reading state", async () => {
   const values = new Map<string, unknown>()
   const context = {
@@ -98,6 +92,6 @@ test("expired entries are filtered when reading state", async () => {
 test("budget drops oldest memory blocks first", () => {
   const blocks = ["### Memory a\nold", "### Memory b\nnew"]
   const result = fitBlocks(blocks, 40, "## Important memories\n\n")
-  expect(result.omitted).toBeGreaterThan(0)
-  expect(result.blocks.join("")).not.toContain("Memory a")
+  expect(result.blocks).toEqual(["### Memory b\nnew"])
+  expect(result.omitted).toBe(1)
 })

@@ -80,6 +80,8 @@ test("restore after one, two, three, and many compactions with small and large p
       expect(probe!.tools).not.toContain("recall_last_messages")
       const serialized = JSON.stringify(probe!.messages)
       expect(serialized).toContain("Recalled conversation before compaction")
+      // Each seeded turn writes 3 messages (user, assistant, idle); this is the third-newest
+      // user turn, which must be inside the injected window.
       expect(serialized).toContain(`--- [U${scenario.turns * 3 - 8}]`)
       const start = serialized.indexOf("## Recalled conversation before compaction")
       const injected = serialized.slice(start, serialized.indexOf("</context>", start))
@@ -110,6 +112,25 @@ test("restore after one, two, three, and many compactions with small and large p
     expect(typeof paths[id]).toBe("string")
     expect(fs.existsSync(paths[id])).toBe(true)
     expect(Buffer.from(fs.readFileSync(paths[id])).toString("base64")).toBe(PNG)
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("exposeRecallTool advertises the paging tool to the model", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+    pluginOptions: { recall: { exposeRecallTool: true } },
+  })
+  try {
+    const sessionID = await createSession(e2e, "Recall-Tool-Exposed")
+    await prompt(e2e, sessionID, "RECALL_TOOL_EXPOSED")
+    const probe = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("RECALL_TOOL_EXPOSED"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    expect(probe!.tools).toContain("recall_last_messages")
+    expect(probe!.tools).toContain("recover_image_from_message_by_id")
   } finally {
     await e2e.close()
   }
