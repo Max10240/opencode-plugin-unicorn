@@ -71,7 +71,7 @@ async function rpc<T>(directory: string, method: string, input: unknown): Promis
   return response.output as T
 }
 
-type Status = { items: Array<{ text: string }>; paused: boolean }
+type Status = { items: Array<{ text: string }>; paused: boolean; pauseReason?: string }
 type UserTextResult = { data: { messages: Array<Record<string, any>> } }
 
 async function userTexts(sessionID: string): Promise<string[]> {
@@ -180,6 +180,50 @@ test("sessions in different folders consume only their own delayed messages", as
     await tuiB.close()
     await tuiBystander.close()
   }
+})
+
+test("after a server restart only the session with waiting messages is paused", async () => {
+  const sessionA = await createSession(folderA, "Multi-Restart-A")
+  const sessionB = await createSession(folderB, "Multi-Restart-B")
+  const releaseA = await hold(sessionA, folderA, "MULTI_RESTART_HOLD_A")
+  e2e.proxy.mock.prependFixture({
+    match: { userMessage: "MULTI_RESTART_A_ONLY" },
+    response: { content: "MULTI_RESTART_A_OK" },
+  })
+  e2e.proxy.mock.prependFixture({
+    match: { userMessage: "MULTI_RESTART_B_ONLY" },
+    response: { content: "MULTI_RESTART_B_OK" },
+  })
+
+  await rpc<Status>(folderA, "enqueue", { sessionID: sessionA, text: "MULTI_RESTART_A_ONLY" })
+  await rpc<Status>(folderA, "pause", { sessionID: sessionA })
+
+  await e2e.restart()
+
+  await waitFor(async () => {
+    try {
+      const statusA = await rpc<Status>(folderA, "status", { sessionID: sessionA })
+      const statusB = await rpc<Status>(folderB, "status", { sessionID: sessionB })
+      return (
+        statusA.paused &&
+        statusA.pauseReason === "restart" &&
+        statusA.items.length === 1 &&
+        !statusB.paused &&
+        statusB.items.length === 0
+      )
+    } catch {
+      return false
+    }
+  }, "restart pause was not scoped to the session with waiting messages", 30_000)
+
+  await rpc<Status>(folderB, "enqueue", { sessionID: sessionB, text: "MULTI_RESTART_B_ONLY" })
+  await waitFor(
+    async () => (await userTexts(sessionB)).filter((text) => text === "MULTI_RESTART_B_ONLY").length === 1,
+    "fresh session did not deliver its message after restart",
+    30_000,
+  )
+  expect((await rpc<Status>(folderB, "status", { sessionID: sessionB })).paused).toBe(false)
+  await releaseA()
 })
 
 test("a cross-folder message reaches only its target and keeps the review suffix", async () => {

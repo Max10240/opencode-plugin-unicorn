@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { createTui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(180_000)
@@ -165,10 +165,11 @@ test("opens the management panel and deletes one pending message", async () => {
     expect(tui.pane()).not.toContain("Delayed prompt sent")
     tui.send(["BSpace"])
     tui.send(["C-d"])
-    await tui.waitFor("1 of 1", "panel did not update after one delete")
+    await tui.waitFor("Press ctrl+d again", "delete did not ask for confirmation")
+    tui.send(["C-d"])
+    await tui.waitFor("1 of 1", "panel did not update after deleting")
     await tui.waitFor("▶ E2E_DQ_PANEL_KEEP", "selection did not move to the next prompt")
     expect(tui.pane()).not.toContain("Press ctrl+d again")
-    expect(tui.pane()).not.toContain("Delayed prompt deleted")
     tui.send(["Escape"])
     await tui.waitFor("1 delayed", "deleted message was not removed from the dock")
 
@@ -177,6 +178,72 @@ test("opens the management panel and deletes one pending message", async () => {
     expect(tui.pane()).not.toContain("PANEL_DELETE_SHOULD_NOT_RUN")
   } finally {
     await tui.close()
+  }
+})
+
+test("expands a slash command before queueing it from the composer", async () => {
+  const local = await createOpenCodeE2E({
+    plugin: "unicorn",
+    pluginPackage: PACKAGE_ROOT,
+    pluginOptions: { recheckMs: 1_000 },
+    configure: (config) => {
+      config.commands = { "dq-answer": { template: "$ARGUMENTS\n\n---\n\nDQ_PRE_EXPAND_SUFFIX" } }
+    },
+  })
+  try {
+    await local.waitForModelContext(200_000)
+    await writeFile(path.join(local.configDirectory, "cli.json"), cliConfig("f10"))
+    const sessionID = await createSession(local, "Delayed-Queue-PreExpand")
+    const tui = createTui(local, sessionID, "dq-pre-expand", { width: 180, height: 48 })
+    try {
+      await readyTui(tui, "Delayed-Queue-PreExpand")
+      const expanded = "DQ_PRE_EXPAND_QUESTION\n\n---\n\nDQ_PRE_EXPAND_SUFFIX"
+      const marker = path.join(local.workspace, `dq-pre-${crypto.randomUUID()}.marker`)
+      const toolID = "call_dq_pre_hold"
+      local.proxy.mock.prependFixture({
+        match: { userMessage: "DQ_PRE_HOLD", sequenceIndex: 0 },
+        response: {
+          toolCalls: [
+            {
+              id: toolID,
+              name: "shell",
+              arguments: JSON.stringify({
+                command: `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo PRE_HOLD_RELEASED`,
+              }),
+            },
+          ],
+        },
+      })
+      local.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content: "PRE_HOLD_OK" } })
+      local.proxy.mock.prependFixture({ match: { userMessage: expanded }, response: { content: "PRE_EXPAND_OK" } })
+
+      tui.type("DQ_PRE_HOLD")
+      tui.send(["Enter"])
+      await tui.waitFor("esc interrupt", "hold turn did not start", 20_000)
+
+      tui.type("/dq-answer DQ_PRE_EXPAND_QUESTION")
+      await Bun.sleep(150)
+      tui.send(["F9"])
+      await tui.waitFor("1 delayed", "pending bar did not appear", 10_000)
+
+      // The queue must hold the expanded text, not the raw "/command args" string.
+      const status = await delayedStatus(local, sessionID)
+      expect(status?.items).toEqual([expect.objectContaining({ text: expanded })])
+
+      await writeFile(marker, "ready")
+      await waitFor(async () => {
+        const state = await delayedStatus(local, sessionID)
+        return Array.isArray(state?.items) && state.items.length === 0
+      }, "expanded message was not delivered", 20_000)
+      const delivered = (await text(local, sessionID)).filter(
+        (value) => value.includes("DQ_PRE_EXPAND_QUESTION") && value.includes("DQ_PRE_EXPAND_SUFFIX"),
+      )
+      expect(delivered).toHaveLength(1)
+    } finally {
+      await tui.close()
+    }
+  } finally {
+    await local.close()
   }
 })
 
@@ -224,6 +291,8 @@ test("deleting the last pending message closes the panel", async () => {
 
     tui.send(["C-x", "d"])
     await tui.waitFor("Delayed prompts", "management panel did not open")
+    tui.send(["C-d"])
+    await tui.waitFor("Press ctrl+d again", "delete did not ask for confirmation")
     tui.send(["C-d"])
     await tui.waitUntil(() => !tui.pane().includes("Delayed prompts"), "panel did not close after deleting the last prompt", 5_000)
     await tui.waitUntil(() => !tui.pane().includes("1 delayed"), "pending bar did not clear after deleting the last prompt", 5_000)

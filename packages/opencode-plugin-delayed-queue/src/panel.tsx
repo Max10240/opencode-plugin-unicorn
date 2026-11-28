@@ -2,7 +2,7 @@
 import { TextAttributes, type InputRenderable, type ScrollBoxRenderable } from "@opentui/core"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
-import type { DelayedQueueItem, DelayedQueueStatus, PauseReason } from "./controller.js"
+import type { DelayedQueueBackground, DelayedQueueItem, DelayedQueueStatus, PauseReason } from "./controller.js"
 import { DelayedQueueRpc } from "./rpc.js"
 
 type PluginLocation = ReturnType<Context["data"]["location"]["default"]>
@@ -17,6 +17,9 @@ export function DelayedQueuePanel(props: {
   const [items, setItems] = createSignal<readonly DelayedQueueItem[]>(props.initial.items)
   const [paused, setPaused] = createSignal(props.initial.paused)
   const [pauseReason, setPauseReason] = createSignal(props.initial.pauseReason)
+  const [waitingFor, setWaitingFor] = createSignal<readonly DelayedQueueBackground[]>(props.initial.waitingFor)
+  const [lastError, setLastError] = createSignal(props.initial.lastError)
+  const [pendingDelete, setPendingDelete] = createSignal<string | undefined>()
   const [selected, setSelected] = createSignal<string | undefined>(props.initial.items[0]?.id)
   const [query, setQuery] = createSignal("")
   const [input, setInput] = createSignal<InputRenderable>()
@@ -24,6 +27,7 @@ export function DelayedQueuePanel(props: {
   const [busy, setBusy] = createSignal(false)
   let disposed = false
   let focusTimer: ReturnType<typeof setTimeout> | undefined
+  let deleteTimer: ReturnType<typeof setTimeout> | undefined
 
   const filtered = createMemo(() => {
     const needle = query().trim().toLowerCase()
@@ -41,6 +45,24 @@ export function DelayedQueuePanel(props: {
     setItems(state.items)
     setPaused(state.paused)
     setPauseReason(state.pauseReason)
+    setWaitingFor(state.waitingFor)
+    setLastError(state.lastError)
+    if (state.items.every((item) => item.id !== pendingDelete())) clearPendingDelete()
+  }
+
+  function clearPendingDelete() {
+    if (deleteTimer !== undefined) clearTimeout(deleteTimer)
+    deleteTimer = undefined
+    setPendingDelete(undefined)
+  }
+
+  function armPendingDelete(id: string) {
+    clearPendingDelete()
+    setPendingDelete(id)
+    deleteTimer = setTimeout(() => {
+      deleteTimer = undefined
+      setPendingDelete(undefined)
+    }, 3_000)
   }
 
   createEffect(() => {
@@ -70,8 +92,10 @@ export function DelayedQueuePanel(props: {
 
   createEffect(() => {
     const id = selected()
-    // The paused banner changes the list height; keep the selection in view.
+    // Banners change the list height; keep the selection in view.
     paused()
+    pendingDelete()
+    waitingFor()
     const box = scroll()
     if (!id || !box) return
     const timer = setTimeout(() => {
@@ -96,6 +120,11 @@ export function DelayedQueuePanel(props: {
     if (busy() || disposed) return
     const item = selectedItem()
     if (!item) return
+    if (pendingDelete() !== item.id) {
+      armPendingDelete(item.id)
+      return
+    }
+    clearPendingDelete()
     const visible = filtered()
     const index = visible.findIndex((entry) => entry.id === item.id)
     const next = visible[index + 1] ?? visible[index - 1]
@@ -109,6 +138,7 @@ export function DelayedQueuePanel(props: {
       applyState(state)
       const remaining = filtered()
       setSelected(next && remaining.some((entry) => entry.id === next.id) ? next.id : remaining[0]?.id)
+      props.context.ui.toast.show({ message: "Delayed prompt deleted", variant: "info" })
     } catch (error) {
       if (!disposed) {
         props.context.ui.toast.show({ message: describe(error, "Could not delete the delayed prompt"), variant: "error" })
@@ -144,6 +174,37 @@ export function DelayedQueuePanel(props: {
     }
   }
 
+  async function clearAll() {
+    if (busy() || disposed || items().length === 0) return
+    clearPendingDelete()
+    const count = items().length
+    setBusy(true)
+    try {
+      const confirmed = await props.context.ui.dialog.confirm({
+        title: "Clear all delayed prompts?",
+        message: `${count} ${count === 1 ? "message" : "messages"} will be removed from this session's queue.`,
+        label: { confirm: "Clear all", cancel: "Cancel" },
+      })
+      if (confirmed !== true || disposed) return
+      const state = (await props.context.client.rpc(DelayedQueueRpc).clear(
+        { sessionID: props.sessionID },
+        { location: props.location },
+      )) as DelayedQueueStatus
+      if (disposed) return
+      applyState(state)
+      props.context.ui.toast.show({
+        message: `Cleared ${count} delayed ${count === 1 ? "message" : "messages"}`,
+        variant: "info",
+      })
+    } catch (error) {
+      if (!disposed) {
+        props.context.ui.toast.show({ message: describe(error, "Could not clear the delayed queue"), variant: "error" })
+      }
+    } finally {
+      if (!disposed) setBusy(false)
+    }
+  }
+
   async function togglePause() {
     if (busy() || disposed) return
     setBusy(true)
@@ -173,6 +234,7 @@ export function DelayedQueuePanel(props: {
     { bind: "ctrl+d", title: "Delete selected delayed prompt", run: () => void deleteSelected() },
     { bind: "ctrl+s", title: "Steer selected delayed prompt", run: () => void steerSelected() },
     { bind: "ctrl+p", title: paused() ? "Resume delayed queue" : "Pause delayed queue", run: () => void togglePause() },
+    { bind: "ctrl+shift+d", title: "Clear all delayed prompts", run: () => void clearAll() },
     { bind: "escape", title: "Close delayed prompts", run: () => props.context.ui.dialog.clear() },
   ]
   const navigation = () => [
@@ -210,6 +272,8 @@ export function DelayedQueuePanel(props: {
     disposed = true
     if (focusTimer !== undefined) clearTimeout(focusTimer)
     focusTimer = undefined
+    if (deleteTimer !== undefined) clearTimeout(deleteTimer)
+    deleteTimer = undefined
   })
 
   return (
@@ -227,7 +291,26 @@ export function DelayedQueuePanel(props: {
           <text fg={theme.text.muted}>
             {`${items().length} message${items().length === 1 ? "" : "s"} stay${items().length === 1 ? "s" : ""} queued · automatic delivery is off · ctrl+s still sends one now`}
           </text>
+          <Show when={lastError()}>
+            {(error) => (
+              <text fg={theme.text.feedback?.error?.base ?? theme.text.base}>
+                {`Last delivery error: ${error().replaceAll("\n", " ").trim()}`}
+              </text>
+            )}
+          </Show>
         </box>
+      </Show>
+      <Show when={pendingDelete()}>
+        {(pending) => {
+          const target = () => items().find((item) => item.id === pending())
+          return (
+            <box paddingLeft={1} paddingRight={1} backgroundColor={theme.background.raised.high}>
+              <text fg={theme.text.feedback?.warning?.base ?? theme.text.muted}>
+                {`Press ctrl+d again to delete “${target()?.text.replaceAll("\n", " ").slice(0, 40) ?? ""}”`}
+              </text>
+            </box>
+          )
+        }}
       </Show>
       <input
         ref={setInput}
@@ -242,6 +325,18 @@ export function DelayedQueuePanel(props: {
         focusedTextColor={theme.text?.formfield?.focused ?? theme.text.formfield.base}
         cursorColor={theme.text.formfield.base}
       />
+      <Show when={waitingFor().length > 0}>
+        {(_hasWaiting) => (
+          <box flexDirection="column" paddingLeft={1} paddingRight={1}>
+            <text fg={theme.text.muted}>
+              {`Waiting for ${waitingFor().length} background ${waitingFor().length === 1 ? "job" : "jobs"}:`}
+            </text>
+            <For each={waitingFor()}>
+              {(work) => <text fg={theme.text.muted}>{`  • ${workLabel(work)}`}</text>}
+            </For>
+          </box>
+        )}
+      </Show>
       <scrollbox ref={setScroll} focusable maxHeight={18} scrollbarOptions={{ visible: false }}>
         <Show
           when={filtered().length > 0}
@@ -269,16 +364,28 @@ export function DelayedQueuePanel(props: {
           </For>
         </Show>
       </scrollbox>
-      <box flexDirection="row" gap={2}>
-        <text fg={theme.text.muted}>↑/↓ select</text>
-        <text fg={theme.text.muted}>tab focus</text>
-        <text fg={theme.text.muted} onMouseUp={() => void steerSelected()}>ctrl+s steer</text>
-        <text fg={theme.text.muted} onMouseUp={() => void deleteSelected()}>ctrl+d delete</text>
-        <text fg={theme.text.muted} onMouseUp={() => void togglePause()}>{`ctrl+p ${paused() ? "resume" : "pause"} queue`}</text>
-        <text fg={theme.text.muted} onMouseUp={() => props.context.ui.dialog.clear()}>esc close</text>
+      <box flexDirection="column">
+        <box flexDirection="row" gap={2}>
+          <text fg={theme.text.muted}>↑/↓ select</text>
+          <text fg={theme.text.muted}>tab focus</text>
+          <text fg={theme.text.muted} onMouseUp={() => void steerSelected()}>ctrl+s steer</text>
+          <text fg={theme.text.muted} onMouseUp={() => void deleteSelected()}>
+            {pendingDelete() ? "ctrl+d confirm delete" : "ctrl+d delete"}
+          </text>
+          <text fg={theme.text.muted} onMouseUp={() => void togglePause()}>{`ctrl+p ${paused() ? "resume" : "pause"} queue`}</text>
+          <text fg={theme.text.muted} onMouseUp={() => props.context.ui.dialog.clear()}>esc close</text>
+        </box>
+        <box flexDirection="row" gap={2}>
+          <text fg={theme.text.muted} onMouseUp={() => void clearAll()}>ctrl+shift+d clear all</text>
+        </box>
       </box>
     </box>
   )
+}
+
+function workLabel(work: DelayedQueueBackground): string {
+  const detail = work.label ?? work.command ?? work.description ?? work.path ?? work.kind
+  return `${work.kind}: ${detail}`
 }
 
 function pauseReasonLabel(reason: PauseReason | undefined) {

@@ -292,6 +292,67 @@ test("restores a queue paused after a server restart and resumes it", async () =
   }
 })
 
+test("a fresh session is not paused after a server restart and delivers a new message", async () => {
+  const e2e = await createE2E()
+  try {
+    const sessionID = await createSession(e2e, "Delayed-Queue-Restart-Empty")
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_DQ_EMPTY_BEGIN", sequenceIndex: 0 },
+      response: { content: "EMPTY_BEGIN_OK" },
+    })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_DQ_EMPTY_DELIVERED", sequenceIndex: 0 },
+      response: { content: "EMPTY_DELIVERED_OK" },
+    })
+    await prompt(e2e, sessionID, "E2E_DQ_EMPTY_BEGIN")
+    await waitFor(async () => (await rpc<Status>(e2e, "status", { sessionID })).observed, "idle hook never ran")
+
+    await e2e.restart()
+
+    // No queued message existed before the restart, so this session must stay unpaused.
+    await waitFor(async () => {
+      try {
+        const status = await rpc<Status>(e2e, "status", { sessionID })
+        return !status.paused && status.items.length === 0
+      } catch {
+        return false
+      }
+    }, "fresh session was paused after restart", 20_000)
+
+    await rpc<Status>(e2e, "enqueue", { sessionID, text: "E2E_DQ_EMPTY_DELIVERED" })
+    await waitFor(
+      async () => (await userTexts(e2e, sessionID)).includes("E2E_DQ_EMPTY_DELIVERED"),
+      "message queued after restart did not deliver",
+      20_000,
+    )
+    expect((await rpc<Status>(e2e, "status", { sessionID })).paused).toBe(false)
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("expands a slash command before delivering a queued message", async () => {
+  const e2e = await createE2E((config) => {
+    config.commands = {
+      "dq-answer": { template: "$ARGUMENTS\n\n---\n\nDQ_EXPAND_SUFFIX" },
+    }
+  })
+  try {
+    const sessionID = await createSession(e2e, "Delayed-Queue-Command")
+    const expanded = "DQ_EXPAND_QUESTION\n\n---\n\nDQ_EXPAND_SUFFIX"
+    e2e.proxy.mock.prependFixture({ match: { userMessage: expanded }, response: { content: "DQ_EXPAND_OK" } })
+    const release = await hold(e2e, sessionID, "DQ_EXPAND_HOLD", "DQ_EXPAND_HOLD_OK")
+    await waitFor(() => busy(e2e, sessionID), "hold turn did not start")
+    await rpc<Status>(e2e, "enqueue", { sessionID, text: "/dq-answer DQ_EXPAND_QUESTION" })
+    await waitFor(async () => (await rpc<Status>(e2e, "status", { sessionID })).items.length === 1, "command was not queued")
+    await release()
+    await waitFor(async () => (await userTexts(e2e, sessionID)).includes(expanded), "command was not expanded", 20_000)
+    expect((await rpc<Status>(e2e, "status", { sessionID })).items).toEqual([])
+  } finally {
+    await e2e.close()
+  }
+})
+
 test("waits for a real subagent before delivering", async () => {
   const e2e = await createE2E((config) => {
     config.agents["delayed-child"] = { model: "openai/gpt-5.6-luna", mode: "subagent" }

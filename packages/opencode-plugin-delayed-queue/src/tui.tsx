@@ -2,6 +2,7 @@ import { TextAttributes } from "@opentui/core"
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { detectQueuedCommand, type DelayedQueueAttachments } from "./controller.js"
 import { parseDelayedQueueOptions, type DelayedQueueOptions } from "./options.js"
 import { DelayedQueuePanel } from "./panel.js"
 import { DelayedQueueRpc, type DelayedQueueStatusPayload } from "./rpc.js"
@@ -119,13 +120,107 @@ function locationFor(context: Context, sessionID: string): PluginLocation {
   return fallback ?? ({ directory: "/" } as PluginLocation)
 }
 
+type Expansion =
+  | { readonly kind: "expanded"; readonly text: string; readonly attachments: DelayedQueueAttachments }
+  | { readonly kind: "fallback" }
+  | { readonly kind: "abandoned" }
+
+/**
+ * Expand a slash command with the official submit path before queueing it, so the queue holds
+ * the same text the official Queue would. The borrowed official inbox item is cancelled right
+ * away; if that fails we abandon the enqueue rather than risk a duplicate prompt.
+ */
+async function expandViaOfficialQueue(
+  context: Context,
+  sessionID: string,
+  raw: string,
+  location: PluginLocation,
+): Promise<Expansion> {
+  const command = detectQueuedCommand(raw)
+  const own = [SLASH_COMMAND, ...SLASH_ALIASES] as readonly string[]
+  if (!command || own.includes(command.name)) return { kind: "fallback" }
+
+  // An idle session may let the official inbox deliver the borrowed prompt before we cancel it.
+  try {
+    const info = context.data?.session?.get?.(sessionID) as { time?: { busy?: number; idle?: number } } | undefined
+    const time = info?.time
+    const busy = time?.busy !== undefined && (time.idle === undefined || time.busy > time.idle)
+    if (!busy) return { kind: "fallback" }
+  } catch {
+    return { kind: "fallback" }
+  }
+
+  const options = { location: { directory: location.directory } } as never
+  let before: ReadonlySet<string>
+  try {
+    const list = await context.client.session.inbox.list({ sessionID }, options)
+    before = new Set(list.map((item) => item.id))
+  } catch {
+    return { kind: "fallback" }
+  }
+
+  try {
+    await context.client.session.command(
+      { sessionID, name: command.name, text: command.args, delivery: "queue" },
+      options,
+    )
+  } catch {
+    return { kind: "fallback" }
+  }
+
+  let added
+  try {
+    // session.command is awaited, so its prompt is already in the inbox when it returns.
+    const list = await context.client.session.inbox.list({ sessionID }, options)
+    added = list.findLast((item) => !before.has(item.id) && item.type === "user")
+  } catch {
+    // The command already ran; falling back would execute it a second time. The official copy
+    // remains queued and will still be delivered.
+    return { kind: "abandoned" }
+  }
+  if (!added || added.type !== "user") {
+    // The command succeeded without a cancellable prompt in this session: it either already
+    // delivered, or it spawned a subagent elsewhere. Re-queuing would repeat those side effects.
+    return { kind: "abandoned" }
+  }
+
+  try {
+    await context.client.session.inbox.cancel({ sessionID, inboxID: added.id }, options)
+  } catch {
+    // The official copy is still queued; never add a second one to this plugin's queue.
+    return { kind: "abandoned" }
+  }
+
+  const payload = added.payload
+  return {
+    kind: "expanded",
+    text: payload.text,
+    attachments: {
+      ...(payload.files === undefined ? {} : { files: payload.files as never }),
+      ...(payload.agents === undefined ? {} : { agents: payload.agents as never }),
+      ...(payload.skills === undefined ? {} : { skills: payload.skills as never }),
+    },
+  }
+}
+
 export async function enqueue(context: Context, sessionID: string, text: string) {
+  const location = locationFor(context, sessionID)
+  const expansion = await expandViaOfficialQueue(context, sessionID, text, location)
+  if (expansion.kind === "abandoned") {
+    context.ui.toast.show({
+      message: "Command was submitted directly and is not in this delayed queue",
+      variant: "info",
+    })
+    return
+  }
   try {
     const state = (await context.client.rpc(DelayedQueueRpc).enqueue({
       sessionID,
-      text,
+      text: expansion.kind === "expanded" ? expansion.text : text,
       jobs: (await visibleJobs(context, sessionID)) as never,
-    }, { location: locationFor(context, sessionID) })) as DelayedQueueStatusPayload
+      ...(expansion.kind === "expanded" ? expansion.attachments : {}),
+      expanded: expansion.kind === "expanded",
+    }, { location })) as DelayedQueueStatusPayload
     // A normal enqueue is visible in the pending bar, so do not add a success toast.
     if (state.paused) {
       context.ui.toast.show({ message: "Delayed message queued · resume the queue to run it", variant: "warning" })
@@ -160,30 +255,40 @@ export function DelayedQueueDock(props: { context: Context; sessionID: string; o
   const next = createMemo(() => state()?.items[0]?.text.replaceAll("\n", " "))
   const count = createMemo(() => state()?.items.length ?? 0)
   const paused = createMemo(() => state()?.paused === true)
+  const lastError = createMemo(() => state()?.lastError?.replaceAll("\n", " ").trim())
   const warning = () => theme.text.feedback?.warning?.base ?? theme.text.muted
 
   createEffect(() => {
     const sessionID = props.sessionID
     let active = true
+    // Poll responses and change events arrive asynchronously. A response to an older poll can
+    // land after a newer event; applying it would briefly restore stale items or clear fresh
+    // ones, which unmounts and remounts the dock. A local monotonic order makes the newest
+    // update win regardless of transport order.
+    let sequence = 0
+    let applied = 0
     const rpc = props.context.client.rpc(DelayedQueueRpc)
-    const apply = (value: DelayedQueueStatusPayload) => {
-      if (active && value.sessionID === sessionID) setState(value)
+    const apply = (value: DelayedQueueStatusPayload, order: number) => {
+      if (!active || value.sessionID !== sessionID || order < applied) return
+      applied = order
+      setState(value)
     }
     const refresh = () => {
+      const order = ++sequence
       const location = locationFor(props.context, sessionID)
       void visibleJobs(props.context, sessionID).then(async (jobs) => {
         const value =
           jobs === undefined
             ? await rpc.status({ sessionID }, { location })
             : await rpc.syncJobs({ sessionID, jobs: jobs as never }, { location })
-        apply(value as DelayedQueueStatusPayload)
+        apply(value as DelayedQueueStatusPayload, order)
       }, () => {})
     }
     refresh()
     const timer = setInterval(refresh, 1_000)
     const stop = rpc.events.on("changed", (event) => {
       const data = event.data as { sessionID: string; state: DelayedQueueStatusPayload }
-      if (data.sessionID === sessionID) apply(data.state)
+      if (data.sessionID === sessionID) apply(data.state, ++sequence)
     })
     onCleanup(() => {
       active = false
@@ -225,6 +330,13 @@ export function DelayedQueueDock(props: { context: Context; sessionID: string; o
               <span style={{ fg: warning(), attributes: TextAttributes.BOLD }}>
                 {`⏸ ${count()} delayed · ${dockPauseLabel(state()?.pauseReason)}`}
               </span>
+              <Show when={lastError()}>
+                {(error) => (
+                  <span style={{ fg: warning() }}>
+                    {` · ${error().length > 60 ? `${error().slice(0, 60)}…` : error()}`}
+                  </span>
+                )}
+              </Show>
               <Show when={next()}>{(text) => <span style={{ fg: theme.text.muted }}> · {text()}</span>}</Show>
             </Show>
           </text>

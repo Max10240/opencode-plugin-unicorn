@@ -1,9 +1,47 @@
 import type { WaitKind } from "./options.js"
 
-export type DelayedQueueItem = {
+export type DelayedQueueCommand = {
+  readonly name: string
+  readonly args: string
+}
+
+export type DelayedQueueMention = {
+  readonly start: number
+  readonly end: number
+  readonly text: string
+}
+
+export type DelayedQueueFile = {
+  readonly uri: string
+  readonly source?: { readonly type: "inline" | "uri" }
+  readonly name?: string
+  readonly description?: string
+  readonly mention?: DelayedQueueMention
+}
+
+export type DelayedQueueAgent = {
+  readonly name: string
+  readonly mention?: DelayedQueueMention
+}
+
+export type DelayedQueueSkill = {
+  readonly id: string
+  readonly mention?: DelayedQueueMention
+}
+
+/** Composer attachments forwarded to `session.command`, matching the official submit path. */
+export type DelayedQueueAttachments = {
+  readonly files?: readonly DelayedQueueFile[]
+  readonly agents?: readonly DelayedQueueAgent[]
+  readonly skills?: readonly DelayedQueueSkill[]
+}
+
+export type DelayedQueueItem = DelayedQueueAttachments & {
   readonly id: string
   readonly text: string
   readonly createdAt: number
+  /** A slash command captured raw at enqueue time; expanded by the server at delivery. */
+  readonly command?: DelayedQueueCommand
 }
 
 export type PauseReason = "interrupted" | "failed" | "restart" | "manual" | "delivery"
@@ -78,6 +116,8 @@ export type DelayedQueueControllerOptions = {
   readonly save: (sessionID: string, state: PersistedDelayedQueue) => Promise<void>
   readonly onChange: (status: DelayedQueueStatus) => void
   readonly onError: (error: unknown, sessionID: string) => void
+  /** Command names owned by this plugin; never expand them back into this queue. */
+  readonly ownCommands?: readonly string[]
 }
 
 type State = {
@@ -93,6 +133,9 @@ type State = {
   failures: number
   lastError?: string
   resumePending: boolean
+  deliveryAdmitted: boolean
+  deliveringID?: string
+  deliveringCommand: boolean
   lastSnapshot?: string
 }
 
@@ -113,6 +156,8 @@ export class DelayedQueueController {
   private readonly scheduleTimer: (run: () => void, delay: number) => unknown
   private readonly cancelTimer: (timer: unknown) => void
   private readonly waitKinds: Set<WaitKind>
+  private readonly ownCommands: Set<string>
+  private readonly admitted = new Map<string, number>()
   private disposed = false
 
   constructor(private readonly options: DelayedQueueControllerOptions) {
@@ -121,23 +166,41 @@ export class DelayedQueueController {
     this.cancelTimer =
       options.timers?.clearTimeout ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>))
     this.waitKinds = new Set(options.waitKinds)
+    this.ownCommands = new Set(options.ownCommands ?? [])
   }
 
   hydrate(sessionID: string, stored: PersistedDelayedQueue): void {
     if (this.disposed) return
-    const paused = stored.boot !== this.options.boot ? true : stored.paused
-    const pauseReason = stored.boot !== this.options.boot ? "restart" : paused ? stored.pauseReason : undefined
+    const restarted = stored.boot !== this.options.boot
+    const hasWaiting = stored.items.length > 0
+    // A restart only protects sessions that actually had messages waiting: those prompts must
+    // not auto-deliver into a fresh process. An empty queue has nothing to protect and must stay
+    // usable, so a message queued after the restart is delivered normally. This decision is per
+    // session; other sessions are unaffected by this one's stored state.
+    // Older versions paused every session on restart, leaving empty queues stuck with a stale
+    // "restart" pause. Drop that automatic pause during migration, but keep an explicit one.
+    const staleRestartPause = restarted && !hasWaiting && stored.pauseReason === "restart"
+    const paused = restarted ? !staleRestartPause && (hasWaiting || stored.paused) : stored.paused
+    const pauseReason = paused ? (restarted && hasWaiting ? "restart" : stored.pauseReason) : undefined
     this.states.set(sessionID, {
       sessionID,
       boot: this.options.boot,
       paused,
       ...(pauseReason === undefined ? {} : { pauseReason }),
-      items: stored.items.map((item) => ({ id: item.id, text: item.text, createdAt: item.createdAt })),
+      items: stored.items.map((item) => ({
+        id: item.id,
+        text: item.text,
+        createdAt: item.createdAt,
+        ...(item.command === undefined ? {} : { command: { ...item.command } }),
+        ...copyAttachments(item),
+      })),
       updatedAt: stored.updatedAt,
       observed: false,
       delivering: false,
       failures: 0,
       resumePending: false,
+      deliveryAdmitted: false,
+      deliveringCommand: false,
     })
   }
 
@@ -151,12 +214,21 @@ export class DelayedQueueController {
     sessionID: string,
     text: string,
     jobs?: readonly DelayedQueueJob[],
+    attachments?: DelayedQueueAttachments,
+    expanded?: boolean,
   ): Promise<DelayedQueueStatus> {
     return this.withLock(sessionID, async () => {
       const state = this.state(sessionID)
       const value = text.trim()
       if (!value) return this.snapshot(state)
-      state.items.push({ id: messageID(this.now()), text: value, createdAt: this.now() })
+      const command = expanded ? undefined : parseCommand(value, this.ownCommands)
+      state.items.push({
+        id: messageID(this.now()),
+        text: value,
+        createdAt: this.now(),
+        ...(command === undefined ? {} : { command }),
+        ...copyAttachments(attachments ?? {}),
+      })
       state.updatedAt = this.now()
       if (jobs !== undefined) {
         state.observed = true
@@ -189,7 +261,10 @@ export class DelayedQueueController {
       const drop = new Set(ids)
       state.items = state.items.filter((item) => !drop.has(item.id))
       state.updatedAt = this.now()
-      if (state.items.length === 0) this.cancelRecheck(sessionID)
+      if (state.items.length === 0) {
+        this.cancelRecheck(sessionID)
+        this.releaseEmptyQueuePause(state)
+      }
       await this.changed(state)
       return this.snapshot(state)
     })
@@ -202,6 +277,7 @@ export class DelayedQueueController {
       state.items = []
       state.updatedAt = this.now()
       this.cancelRecheck(sessionID)
+      this.releaseEmptyQueuePause(state)
       await this.changed(state)
       return this.snapshot(state)
     })
@@ -245,6 +321,27 @@ export class DelayedQueueController {
       await this.deliverLocked(state, item, true)
       return this.snapshot(state)
     })
+  }
+
+  /**
+   * The prompt hook fires server-side when a prompt is admitted, before a client error can be
+   * reported. Tracking the message id lets delivery tell "accepted but reported failed" from a
+   * genuine rejection, so an accepted prompt is never re-queued and sent twice.
+   */
+  onPromptAdmitted(sessionID: string, messageID: string): void {
+    if (this.disposed) return
+    this.admitted.set(messageID, this.now())
+    const state = this.states.get(sessionID)
+    // A command delivery gets a server-generated message id, so any admission during it is
+    // ours. A plain delivery must match the stable id it passed to the server.
+    if (state?.delivering && (state.deliveringCommand || messageID === state.deliveringID)) {
+      state.deliveryAdmitted = true
+    }
+    // Bound the set; ids are only needed across a single delivery attempt.
+    if (this.admitted.size > 1_000) {
+      const cutoff = this.now() - 60_000
+      for (const [id, at] of this.admitted) if (at < cutoff) this.admitted.delete(id)
+    }
   }
 
   /** Runs at the runner's idle boundary. Never awaits background work. */
@@ -346,6 +443,17 @@ export class DelayedQueueController {
     state.updatedAt = this.now()
   }
 
+  /** An automatic pause has nothing left to protect once the queue is empty; an explicit pause stays. */
+  private releaseEmptyQueuePause(state: State): void {
+    if (!state.paused || state.items.length > 0 || state.pauseReason === "manual") return
+    state.paused = false
+    state.pauseReason = undefined
+    state.resumePending = false
+    state.failures = 0
+    state.lastError = undefined
+    state.updatedAt = this.now()
+  }
+
   onJob(info: DelayedQueueJob): void {
     if (this.disposed) return
     if (info.status === "running") this.jobs.set(info.id, { ...info })
@@ -420,6 +528,8 @@ export class DelayedQueueController {
       delivering: false,
       failures: 0,
       resumePending: false,
+      deliveryAdmitted: false,
+      deliveringCommand: false,
     }
     this.states.set(sessionID, created)
     return created
@@ -529,6 +639,9 @@ export class DelayedQueueController {
       return
     }
     state.delivering = true
+    state.deliveryAdmitted = false
+    state.deliveringID = item.id
+    state.deliveringCommand = item.command !== undefined
     // Claim the item before calling the server. Delivery reuses the stable item id, which the
     // server inbox deduplicates, so a rejected call can never leave an accepted prompt queued
     // for a second send.
@@ -538,13 +651,29 @@ export class DelayedQueueController {
       state.failures = 0
       state.lastError = undefined
       state.updatedAt = this.now()
+      // Steering the last message of an automatically paused queue has nothing left to protect.
+      if (state.items.length === 0) this.releaseEmptyQueuePause(state)
       await this.changed(state)
     } catch (error) {
+      // The prompt hook runs synchronously in the server while handling the request, before a
+      // response (or a transport error) reaches the client, so this check is already reliable.
+      const accepted = state.deliveryAdmitted || this.admitted.has(item.id)
       state.failures += 1
       state.lastError = error instanceof Error ? error.message : String(error)
       state.updatedAt = this.now()
       this.options.onError(error, state.sessionID)
-      if (state.failures < MAX_DELIVERY_FAILURES) {
+      if (accepted) {
+        // Already admitted: leave it claimed so it is never delivered a second time, and do not
+        // carry a stale failure count into the next item.
+        state.failures = 0
+        state.lastError = undefined
+      } else if (item.command !== undefined) {
+        // Not admitted, so re-queuing is safe. Do not auto-retry a command (it has no stable id
+        // for dedupe); keep it visible so the user can steer or delete it deliberately.
+        state.items.unshift(item)
+        state.paused = true
+        state.pauseReason = "delivery"
+      } else if (state.failures < MAX_DELIVERY_FAILURES) {
         // Retry with the same id so an already-accepted prompt is not sent twice.
         state.items.unshift(item)
         this.scheduleRecheck(state.sessionID)
@@ -556,6 +685,9 @@ export class DelayedQueueController {
       await this.changed(state)
     } finally {
       state.delivering = false
+      state.deliveryAdmitted = false
+      state.deliveringID = undefined
+      state.deliveringCommand = false
       this.emitIfChanged(state)
     }
   }
@@ -738,6 +870,28 @@ export class DelayedQueueController {
     void next.then(cleanup, cleanup)
     return next
   }
+}
+
+function copyAttachments(source: DelayedQueueAttachments): DelayedQueueAttachments {
+  return {
+    ...(source.files === undefined ? {} : { files: source.files.map((file) => ({ ...file })) }),
+    ...(source.agents === undefined ? {} : { agents: source.agents.map((agent) => ({ ...agent })) }),
+    ...(source.skills === undefined ? {} : { skills: source.skills.map((skill) => ({ ...skill })) }),
+  }
+}
+
+/** Detects a slash command in queued text. Shared with the TUI so both paths expand identically. */
+export function detectQueuedCommand(text: string): DelayedQueueCommand | undefined {
+  // Config commands may be nested (e.g. /team/review), so only whitespace separates the name.
+  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
+  if (!match) return undefined
+  return { name: match[1]!, args: match[2]?.trim() ?? "" }
+}
+
+function parseCommand(text: string, own: ReadonlySet<string>): DelayedQueueCommand | undefined {
+  const command = detectQueuedCommand(text)
+  if (!command || own.has(command.name)) return undefined
+  return command
 }
 
 function messageID(now: number): string {

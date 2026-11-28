@@ -8,12 +8,70 @@ const sessionInput = {
   additionalProperties: false,
 } as const
 
+const command = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    args: { type: "string" },
+  },
+  required: ["name", "args"],
+  additionalProperties: false,
+} as const
+
+const mention = {
+  type: "object",
+  properties: {
+    start: { type: "number" },
+    end: { type: "number" },
+    text: { type: "string" },
+  },
+  required: ["start", "end", "text"],
+  additionalProperties: false,
+} as const
+
+const file = {
+  type: "object",
+  properties: {
+    uri: { type: "string" },
+    source: { type: "object", properties: { type: { type: "string" } }, required: ["type"], additionalProperties: false },
+    name: { type: "string" },
+    description: { type: "string" },
+    mention,
+  },
+  required: ["uri"],
+  additionalProperties: false,
+} as const
+
+const agent = {
+  type: "object",
+  properties: { name: { type: "string" }, mention },
+  required: ["name"],
+  additionalProperties: false,
+} as const
+
+const skill = {
+  type: "object",
+  properties: { id: { type: "string" }, mention },
+  required: ["id"],
+  additionalProperties: false,
+} as const
+
+const attachments = {
+  type: "object",
+  properties: { files: { type: "array", items: file }, agents: { type: "array", items: agent }, skills: { type: "array", items: skill } },
+  additionalProperties: false,
+} as const
+
 const item = {
   type: "object",
   properties: {
     id: { type: "string" },
     text: { type: "string" },
     createdAt: { type: "number" },
+    command,
+    files: { type: "array", items: file },
+    agents: { type: "array", items: agent },
+    skills: { type: "array", items: skill },
   },
   required: ["id", "text", "createdAt"],
   additionalProperties: false,
@@ -103,6 +161,11 @@ export const DelayedQueueRpc = Rpc.define({
           sessionID: { type: "string" },
           text: { type: "string" },
           jobs: { type: "array", items: job },
+          files: { type: "array", items: file },
+          agents: { type: "array", items: agent },
+          skills: { type: "array", items: skill },
+          /** Text already expanded by the official command path; do not expand again. */
+          expanded: { type: "boolean" },
         },
         required: ["sessionID", "text"],
         additionalProperties: false,
@@ -179,6 +242,10 @@ export function toStatusPayload(status: DelayedQueueStatus): DelayedQueueStatusP
       id: entry.id,
       text: entry.text,
       createdAt: entry.createdAt,
+      ...(entry.command === undefined ? {} : { command: { ...entry.command } }),
+      ...(entry.files === undefined ? {} : { files: entry.files.map((file) => ({ ...file })) }),
+      ...(entry.agents === undefined ? {} : { agents: entry.agents.map((agent) => ({ ...agent })) }),
+      ...(entry.skills === undefined ? {} : { skills: entry.skills.map((skill) => ({ ...skill })) }),
     })),
     waitingFor: status.waitingFor.map((work: DelayedQueueBackground) => ({
       kind: work.kind,

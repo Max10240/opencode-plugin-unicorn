@@ -1,6 +1,14 @@
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { DelayedQueueController, type DelayedQueueBackground, type DelayedQueueJob, type PersistedDelayedQueue } from "./controller.js"
+import {
+  DelayedQueueController,
+  type DelayedQueueAgent,
+  type DelayedQueueBackground,
+  type DelayedQueueFile,
+  type DelayedQueueJob,
+  type DelayedQueueSkill,
+  type PersistedDelayedQueue,
+} from "./controller.js"
 import { delayedQueueEnabled, parseDelayedQueueOptions, type DelayedQueueOptions } from "./options.js"
 import { DelayedQueueRpc, toJobPayload, toStatusPayload } from "./rpc.js"
 
@@ -30,6 +38,11 @@ type RpcEnqueueInput = {
   readonly sessionID: string
   readonly text: string
   readonly jobs?: readonly DelayedQueueJob[]
+  readonly files?: readonly DelayedQueueFile[]
+  readonly agents?: readonly DelayedQueueAgent[]
+  readonly skills?: readonly DelayedQueueSkill[]
+  /** Text already expanded by the official command path; do not parse a command again. */
+  readonly expanded?: boolean
 }
 type RpcRemoveInput = { readonly sessionID: string; readonly ids: readonly string[] }
 type RpcSyncJobsInput = { readonly sessionID: string; readonly jobs: readonly DelayedQueueJob[] }
@@ -61,15 +74,33 @@ export async function setupDelayedQueue(context: PluginContext) {
     waitDescendants: options.waitDescendants,
     pauseOnInterrupt: options.pauseOnInterrupt,
     pauseOnFailure: options.pauseOnFailure,
+    ownCommands: SLASH_NAMES,
     now: () => Date.now(),
     isBusy: async (sessionID) => isSessionBusy(await context.session.get({ sessionID })),
     parentOf: async (sessionID) => (await context.session.get({ sessionID })).parentID,
     owns: async (sessionID) => ownsSession(context, await context.session.get({ sessionID })),
     deliver: async (sessionID, item) => {
+      if (item.command) {
+        // The server expands the command template (including $ARGUMENTS and shell
+        // interpolation), exactly as it does when the command is typed in the composer.
+        await context.session.command({
+          sessionID,
+          name: item.command.name,
+          text: item.command.args,
+          ...(item.files === undefined ? {} : { files: item.files as never }),
+          ...(item.agents === undefined ? {} : { agents: item.agents as never }),
+          ...(item.skills === undefined ? {} : { skills: item.skills as never }),
+          delivery: "steer",
+        })
+        return
+      }
       await context.session.prompt({
         sessionID,
         id: item.id as Parameters<Context["session"]["prompt"]>[0]["id"],
         text: item.text,
+        ...(item.files === undefined ? {} : { files: item.files as never }),
+        ...(item.agents === undefined ? {} : { agents: item.agents as never }),
+        ...(item.skills === undefined ? {} : { skills: item.skills as never }),
         metadata: { delayedQueue: true, queueID: item.id },
       })
     },
@@ -89,6 +120,7 @@ export async function setupDelayedQueue(context: PluginContext) {
   })
   const promptHook = await context.session.hook("prompt", (event) => {
     const own = isRecord(event.metadata) && event.metadata.delayedQueue === true
+    controller.onPromptAdmitted(event.sessionID, event.messageID)
     void controller.onPrompt(event.sessionID, own)
   })
 
@@ -99,7 +131,19 @@ export async function setupDelayedQueue(context: PluginContext) {
     },
     enqueue: async (input) => {
       const value = input as RpcEnqueueInput
-      return toStatusPayload(await controller.enqueue(value.sessionID, value.text, value.jobs?.map(toJobPayload)))
+      return toStatusPayload(
+        await controller.enqueue(
+          value.sessionID,
+          value.text,
+          value.jobs?.map(toJobPayload),
+          {
+            ...(value.files === undefined ? {} : { files: value.files }),
+            ...(value.agents === undefined ? {} : { agents: value.agents }),
+            ...(value.skills === undefined ? {} : { skills: value.skills }),
+          },
+          value.expanded === true,
+        ),
+      )
     },
     syncJobs: async (input) => {
       const value = input as RpcSyncJobsInput
@@ -145,7 +189,12 @@ export async function setupDelayedQueue(context: PluginContext) {
                 "Queue a delayed message for this session; it runs after the current turn and its background work finish",
               execute: async (input) => {
                 const text = input.prompt.text.trim()
-                if (text) await controller.enqueue(input.sessionID, text)
+                if (text)
+                  await controller.enqueue(input.sessionID, text, undefined, {
+                    ...(input.prompt.files === undefined ? {} : { files: input.prompt.files as never }),
+                    ...(input.prompt.agents === undefined ? {} : { agents: input.prompt.agents as never }),
+                    ...(input.prompt.skills === undefined ? {} : { skills: input.prompt.skills as never }),
+                  })
               },
             })
           }
@@ -207,7 +256,15 @@ function storageValue(state: PersistedDelayedQueue) {
     boot: state.boot,
     paused: state.paused,
     ...(state.pauseReason === undefined ? {} : { pauseReason: state.pauseReason }),
-    items: state.items.map((item) => ({ id: item.id, text: item.text, createdAt: item.createdAt })),
+    items: state.items.map((item) => ({
+      id: item.id,
+      text: item.text,
+      createdAt: item.createdAt,
+      ...(item.command === undefined ? {} : { command: { name: item.command.name, args: item.command.args } }),
+      ...(item.files === undefined ? {} : { files: item.files.map((file) => ({ ...file })) }),
+      ...(item.agents === undefined ? {} : { agents: item.agents.map((agent) => ({ ...agent })) }),
+      ...(item.skills === undefined ? {} : { skills: item.skills.map((skill) => ({ ...skill })) }),
+    })),
     updatedAt: state.updatedAt,
   }
 }
@@ -246,6 +303,21 @@ async function loadStored(context: PluginContext, controller: DelayedQueueContro
   return loaded
 }
 
+function decodeMention(value: unknown): { readonly mention: { readonly start: number; readonly end: number; readonly text: string } } | Record<string, never> {
+  if (!isRecord(value)) return {}
+  if (typeof value.start !== "number" || typeof value.end !== "number" || typeof value.text !== "string") return {}
+  return { mention: { start: value.start, end: value.end, text: value.text } }
+}
+
+function decodeList<T>(value: unknown, decode: (entry: unknown) => T | undefined): T[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const decoded = value.flatMap((entry) => {
+    const item = decode(entry)
+    return item === undefined ? [] : [item]
+  })
+  return decoded.length > 0 ? decoded : undefined
+}
+
 function decodeState(value: unknown): PersistedDelayedQueue | undefined {
   if (!isRecord(value) || value.version !== 1) return undefined
   if (typeof value.boot !== "string" || !Array.isArray(value.items)) return undefined
@@ -254,7 +326,45 @@ function decodeState(value: unknown): PersistedDelayedQueue | undefined {
     if (!isRecord(entry)) return []
     if (typeof entry.id !== "string" || typeof entry.text !== "string" || typeof entry.createdAt !== "number") return []
     if (!entry.id.startsWith("msg_") || !entry.text.trim()) return []
-    return [{ id: entry.id, text: entry.text, createdAt: entry.createdAt }]
+    const raw = entry.command
+    const command =
+      isRecord(raw) && typeof raw.name === "string" && raw.name.trim() && typeof raw.args === "string"
+        ? { name: raw.name, args: raw.args }
+        : undefined
+    const files = decodeList(entry.files, (value) => {
+      if (!isRecord(value) || typeof value.uri !== "string" || !value.uri) return undefined
+      const rawSource = value.source
+      const sourceType: "inline" | "uri" | undefined =
+        isRecord(rawSource) && (rawSource.type === "inline" || rawSource.type === "uri")
+          ? (rawSource.type as "inline" | "uri")
+          : undefined
+      return {
+        uri: value.uri,
+        ...(sourceType === undefined ? {} : { source: { type: sourceType } }),
+        ...(typeof value.name === "string" ? { name: value.name } : {}),
+        ...(typeof value.description === "string" ? { description: value.description } : {}),
+        ...decodeMention(value.mention),
+      }
+    })
+    const agents = decodeList(entry.agents, (value) => {
+      if (!isRecord(value) || typeof value.name !== "string" || !value.name) return undefined
+      return { name: value.name, ...decodeMention(value.mention) }
+    })
+    const skills = decodeList(entry.skills, (value) => {
+      if (!isRecord(value) || typeof value.id !== "string" || !value.id) return undefined
+      return { id: value.id, ...decodeMention(value.mention) }
+    })
+    return [
+      {
+        id: entry.id,
+        text: entry.text,
+        createdAt: entry.createdAt,
+        ...(command === undefined ? {} : { command }),
+        ...(files === undefined ? {} : { files }),
+        ...(agents === undefined ? {} : { agents }),
+        ...(skills === undefined ? {} : { skills }),
+      },
+    ]
   })
   return {
     version: 1,

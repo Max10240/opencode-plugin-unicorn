@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   DelayedQueueController,
   type DelayedQueueBackground,
+  type DelayedQueueItem,
   type DelayedQueueJob,
   type DelayedQueueStatus,
   type PersistedDelayedQueue,
@@ -11,13 +12,19 @@ import { WAIT_KINDS } from "../src/options.js"
 const START = 10_000
 const RECHECK = 1_000
 
-function fixture(options: { failDeliveries?: number; waitKinds?: readonly (typeof WAIT_KINDS)[number][] } = {}) {
+function fixture(
+  options: {
+    failDeliveries?: number
+    waitKinds?: readonly (typeof WAIT_KINDS)[number][]
+    ownCommands?: readonly string[]
+  } = {},
+) {
   let now = START
   let nextTimer = 0
   const timers = new Map<number, { at: number; run: () => void }>()
   const busy = new Set<string>()
   const parents = new Map<string, string>()
-  const delivered: Array<{ sessionID: string; text: string; id: string }> = []
+  const delivered: Array<{ sessionID: string; text: string; id: string; item: DelayedQueueItem }> = []
   const saved: PersistedDelayedQueue[] = []
   const statuses: DelayedQueueStatus[] = []
   const errors: unknown[] = []
@@ -30,6 +37,7 @@ function fixture(options: { failDeliveries?: number; waitKinds?: readonly (typeo
     waitDescendants: true,
     pauseOnInterrupt: true,
     pauseOnFailure: true,
+    ownCommands: options.ownCommands,
     now: () => now,
     timers: {
       setTimeout: (run, delay) => {
@@ -48,7 +56,7 @@ function fixture(options: { failDeliveries?: number; waitKinds?: readonly (typeo
         failures -= 1
         throw new Error("delivery failed")
       }
-      delivered.push({ sessionID, text: item.text, id: item.id })
+      delivered.push({ sessionID, text: item.text, id: item.id, item })
     },
     save: async (_sessionID, state) => {
       saved.push(state)
@@ -247,6 +255,37 @@ test("removes and clears messages", async () => {
   expect(fx.controller.status("s1").items).toEqual([])
 })
 
+test("clearing an auto-paused queue releases the pause", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "later", [])
+  await fx.controller.onExecutionInterrupted("s1", "user")
+  expect(fx.controller.status("s1").paused).toBe(true)
+  await fx.controller.clear("s1")
+  const status = fx.controller.status("s1")
+  expect(status.paused).toBe(false)
+  expect(status.pauseReason).toBeUndefined()
+  expect(status.items).toEqual([])
+})
+
+test("clearing a manually paused queue keeps the pause", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "later", [])
+  await fx.controller.pause("s1", "manual")
+  await fx.controller.clear("s1")
+  expect(fx.controller.status("s1")).toMatchObject({ paused: true, pauseReason: "manual", items: [] })
+})
+
+test("removing the last item releases an automatic pause", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "later", [])
+  await fx.controller.onExecutionFailed("s1")
+  await fx.controller.remove("s1", [status.items[0]!.id])
+  expect(fx.controller.status("s1")).toMatchObject({ paused: false, items: [] })
+})
+
 test("hydrates a previous process as paused and resumes delivery", async () => {
   const fx = fixture()
   fx.controller.hydrate("s1", {
@@ -259,6 +298,71 @@ test("hydrates a previous process as paused and resumes delivery", async () => {
   expect(fx.controller.status("s1")).toMatchObject({ paused: true, pauseReason: "restart" })
   await fx.controller.resume("s1")
   expect(fx.delivered.map((item) => item.text)).toEqual(["old"])
+})
+
+test("does not pause an empty hydrated session from a previous process", async () => {
+  const fx = fixture()
+  fx.controller.hydrate("s1", {
+    version: 1,
+    boot: "boot-old",
+    paused: false,
+    items: [],
+    updatedAt: START,
+  })
+  expect(fx.controller.status("s1")).toMatchObject({ paused: false, items: [] })
+  await fx.controller.enqueue("s1", "fresh", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["fresh"])
+})
+
+test("restart pause is scoped to the session that had messages waiting", async () => {
+  const fx = fixture()
+  fx.controller.hydrate("s1", {
+    version: 1,
+    boot: "boot-old",
+    paused: false,
+    items: [{ id: "msg_old", text: "old", createdAt: START }],
+    updatedAt: START,
+  })
+  fx.controller.hydrate("s2", {
+    version: 1,
+    boot: "boot-old",
+    paused: false,
+    items: [],
+    updatedAt: START,
+  })
+  expect(fx.controller.status("s1")).toMatchObject({ paused: true, pauseReason: "restart" })
+  expect(fx.controller.status("s2")).toMatchObject({ paused: false, items: [] })
+  await fx.controller.enqueue("s2", "fresh", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["fresh"])
+  expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["old"])
+})
+
+test("clears a stale restart pause on an empty hydrated session", async () => {
+  const fx = fixture()
+  fx.controller.hydrate("s1", {
+    version: 1,
+    boot: "boot-old",
+    paused: true,
+    pauseReason: "restart",
+    items: [],
+    updatedAt: START,
+  })
+  expect(fx.controller.status("s1").paused).toBe(false)
+  await fx.controller.enqueue("s1", "fresh", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["fresh"])
+})
+
+test("preserves an explicit pause on an empty hydrated session", async () => {
+  const fx = fixture()
+  fx.controller.hydrate("s1", {
+    version: 1,
+    boot: "boot-old",
+    paused: true,
+    pauseReason: "manual",
+    items: [],
+    updatedAt: START,
+  })
+  expect(fx.controller.status("s1")).toMatchObject({ paused: true, pauseReason: "manual", items: [] })
 })
 
 test("pauses after three delivery failures", async () => {
@@ -331,4 +435,111 @@ test("a recheck releases own background work when the notice is missed", async (
   fx.controller.onJob({ ...job, status: "completed" })
   await fx.advance(RECHECK)
   expect(fx.delivered.map((item) => item.text)).toEqual(["later"])
+})
+
+test("queues a slash command with its arguments so delivery can expand the template", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "/answer-directly sky is blue because of scattering", [])
+  expect(status.items[0]?.command).toEqual({ name: "answer-directly", args: "sky is blue because of scattering" })
+})
+
+test("does not treat this plugin's own slash commands as queued commands", async () => {
+  const fx = fixture({ ownCommands: ["delayed-queue", "delay", "dq"] })
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "/delay later", [])
+  expect(status.items[0]?.command).toBeUndefined()
+})
+
+test("keeps composer attachments on the queued item", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "look at this", [], {
+    files: [{ uri: "file:///workspace/a.ts", name: "a.ts" }],
+    agents: [{ name: "reviewer" }],
+    skills: [{ id: "skill-1" }],
+  })
+  expect(status.items[0]).toMatchObject({
+    files: [{ uri: "file:///workspace/a.ts", name: "a.ts" }],
+    agents: [{ name: "reviewer" }],
+    skills: [{ id: "skill-1" }],
+  })
+})
+
+test("forwards attachments to the delivery callback", async () => {
+  const fx = fixture()
+  await fx.controller.enqueue("s1", "look at this", [], {
+    files: [{ uri: "file:///workspace/a.ts" }],
+    agents: [{ name: "reviewer" }],
+  })
+  expect(fx.delivered[0]?.item.files).toEqual([{ uri: "file:///workspace/a.ts" }])
+  expect(fx.delivered[0]?.item.agents).toEqual([{ name: "reviewer" }])
+})
+
+test("does not re-parse text already expanded by the official path", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "expanded prompt", [], undefined, true)
+  expect(status.items[0]?.command).toBeUndefined()
+})
+
+test("parses nested command names", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "/team/review some code", [])
+  expect(status.items[0]?.command).toEqual({ name: "team/review", args: "some code" })
+})
+
+test("steering the last message releases an automatic pause", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "later", [])
+  await fx.controller.onExecutionFailed("s1")
+  expect(fx.controller.status("s1").paused).toBe(true)
+  await fx.controller.deliverNow("s1", status.items[0]!.id)
+  const after = fx.controller.status("s1")
+  expect(after.paused).toBe(false)
+  expect(after.items).toEqual([])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["later"])
+})
+
+test("an unrelated prompt admitted during delivery does not hide a real failure", async () => {
+  const fx = fixture({ failDeliveries: 1 })
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "later", [])
+  fx.controller.onPromptAdmitted("s1", "msg_other_prompt")
+  fx.busy.delete("s1")
+  await fx.advance(RECHECK)
+  await fx.advance(RECHECK)
+  // The failure is real, so the item is retried and eventually delivered.
+  expect(fx.delivered.map((item) => item.text)).toEqual(["later"])
+})
+
+test("an admitted prompt is not re-queued when delivery reports a failure", async () => {
+  const fx = fixture({ failDeliveries: 1 })
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "later", [])
+  const id = status.items[0]!.id
+  fx.controller.onPromptAdmitted("s1", id)
+  fx.busy.delete("s1")
+  await fx.advance(RECHECK)
+  expect(fx.delivered).toEqual([])
+  expect(fx.controller.status("s1").items).toEqual([])
+  expect(fx.controller.status("s1").lastError).toBeUndefined()
+  expect(fx.errors).toHaveLength(1)
+})
+
+test("a failed command delivery stays queued and paused without auto-retry", async () => {
+  const fx = fixture({ failDeliveries: 3 })
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "/answer-directly sky", [])
+  fx.busy.delete("s1")
+  await fx.advance(RECHECK)
+  const status = fx.controller.status("s1")
+  expect(status).toMatchObject({ paused: true, pauseReason: "delivery" })
+  expect(status.items.map((item) => item.text)).toEqual(["/answer-directly sky"])
+  // No auto-retry: the item is still there for a deliberate steer or delete.
+  await fx.advance(RECHECK)
+  expect(fx.delivered).toEqual([])
+  expect(fx.controller.status("s1").items).toHaveLength(1)
 })

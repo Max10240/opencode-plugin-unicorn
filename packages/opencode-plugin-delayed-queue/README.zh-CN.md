@@ -11,7 +11,8 @@
 - `/delayed-queue <消息>` 或 `/delay <消息>`：把消息加入当前会话的延迟队列。
 - 输入框上方会出现待投递栏，位置和样式与官方 queued prompt 栏一致。
 - 点击该栏，或不带消息运行 `/delayed-queue`，打开管理面板。
-- 面板中 `enter` 或 `ctrl+s` 立即 steer，`ctrl+d` 删除当前选中消息，`ctrl+p` 暂停/恢复整个队列；字母输入始终进入搜索框。
+- 面板中 `enter` 或 `ctrl+s` 立即 steer，`ctrl+d` 连按两次删除当前选中消息，`ctrl+shift+d` 清空整个队列（需确认），`ctrl+p` 暂停/恢复整个队列；字母输入始终进入搜索框。
+- 入队的斜杠命令（例如 `/answer-directly <文本>`）走和输入框提交相同的官方 Command 路径展开，因此队列里存的就是展开后的文本（以及 `@文件`/`@agent`/`@skill` 附件），和官方 Queue 一致。如果无法借用官方展开（例如会话空闲，或客户端没有 inbox API），则退回为入队原始文本、投递时由服务端展开。
 
 ## 暂停
 
@@ -22,9 +23,12 @@
 `⏸ N delayed · paused`（或简短原因）并使用 warning 色左边框，底部提示变为 `ctrl+p resume queue`，每次暂停或
 恢复都会弹出 toast 确认。原因包括 `manually`，以及队列自动暂停时的 `after an interrupt`、`after a failure`、
 `after a restart`、`after delivery failures`；旧版暂停状态没有记录原因时显示 `no reason recorded`。
+投递失败时，面板和待投递栏都会显示最后一次错误；面板还会列出队列正在等待的后台任务。清空队列或删除最后一条消息会释放自动暂停，
+用户手动暂停则会保留。
 
 延迟消息最终以普通 user prompt 投递，因此会像官方 queued prompt 一样出现在 transcript 中。队列按会话持久化，
-热重载和服务重启后会保留；重启恢复的队列默认暂停。
+热重载和服务重启后会保留。重启后只有重启前仍有待投递消息的会话会恢复为暂停；队列为空的会话保持运行，
+重启后新入队的消息会正常投递。
 
 ## 触发规则
 

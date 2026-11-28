@@ -13,7 +13,8 @@ descendant is quiet.
 - `/delayed-queue <message>` or `/delay <message>` adds a message to the current session's delayed queue.
 - The pending bar appears above the composer, in the same place and style as the official queued-prompt bar.
 - Click the bar, or run `/delayed-queue` with no message, to open the management panel.
-- In the panel, press `enter` or `ctrl+s` to steer now, `ctrl+d` to delete the selected message, and `ctrl+p` to pause or resume the whole queue. Typing letters stays in the search field.
+- In the panel, press `enter` or `ctrl+s` to steer now, `ctrl+d` twice to delete the selected message, `ctrl+shift+d` to clear the whole queue (confirmed), and `ctrl+p` to pause or resume. Typing letters stays in the search field.
+- A queued slash command such as `/answer-directly <text>` is expanded through the same official command path used by the composer, so the queue holds the expanded text (and any `@file`/`@agent`/`@skill` attachments) just like the official Queue. If the official expansion cannot be borrowed (for example the session is idle or the client lacks the inbox API), the raw text is queued and expanded by the server at delivery instead.
 
 ## Pausing
 
@@ -24,11 +25,14 @@ While paused, the panel shows a `Whole queue paused` line with the reason, the h
 bar shows `⏸ N delayed · paused` (or the short reason) with a warning-colored left border. The footer shows
 `ctrl+p resume queue`. A toast confirms each pause or resume. The reason is `manually`, one of `after an interrupt`,
 `after a failure`, `after a restart`, and `after delivery failures` when the queue paused itself, or
-`no reason recorded` for an older paused state without a reason.
+`no reason recorded` for an older paused state without a reason. When delivery failed, the last error is shown in both
+the panel and the pending bar. The panel also lists the background jobs the queue is waiting for. Clearing the queue
+or deleting its last message releases an automatic pause; an explicit manual pause is preserved.
 
 A delayed message is delivered as a normal user prompt, so it appears in the transcript like an official queued
-message. The queue is stored per session and survives hot reloads and server restarts; a restarted process restores it
-paused.
+message. The queue is stored per session and survives hot reloads and server restarts. After a restart, only sessions
+that had messages waiting are restored paused; a session with an empty queue stays running, so a message queued after
+the restart is delivered normally.
 
 ## Trigger rules
 
