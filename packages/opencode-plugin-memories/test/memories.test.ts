@@ -91,7 +91,7 @@ test("expired entries are filtered when reading state", async () => {
 
 test("budget drops oldest memory blocks first", () => {
   const blocks = ["### Memory a\nold", "### Memory b\nnew"]
-  const result = fitBlocks(blocks, 40, "## Important memories\n\n")
+  const result = fitBlocks(blocks, 140, "## Important memories\n\n")
   expect(result.blocks).toEqual(["### Memory b\nnew"])
   expect(result.omitted).toBe(1)
 })

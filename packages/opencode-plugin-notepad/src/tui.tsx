@@ -122,7 +122,7 @@ function GoalFooter(props: { context: Context }) {
         { directory, session: id },
         { location: props.context.location },
       ) as { goal?: Goal }
-      setActive(Boolean(result.goal))
+      if (sessionID() === id) setActive(Boolean(result.goal))
     } catch {
       setActive(false)
     }

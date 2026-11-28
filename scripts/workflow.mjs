@@ -133,14 +133,18 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
       const selected = e2eFiles
       if (selected.length === 0) return
       const testLimit = (file) => {
+      // Every tmux TUI suite drives its own server; concurrent tmux sessions race on terminal state.
+      if (/tui-e2e\.test\.ts$/.test(file)) return 1
         if (shared(file)) return 1
         // Each delayed-queue TUI test spawns its own tmux server; 4 at once can starve the
         // terminal/process table when other E2E suites run in parallel.
         if (/opencode-plugin-delayed-queue[/\\]test[/\\](?:tui-)?e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_DELAYED_TESTS ?? 2)
-        if (/opencode-plugin-retry[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RETRY_TESTS ?? 4)
+        // Retry TUI drives shared tmux state; concurrency makes slash-command delivery flaky.
+        if (/opencode-plugin-retry[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RETRY_TESTS ?? 1)
         if (/opencode-plugin-infinite-loop[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TESTS ?? 4)
         if (/opencode-plugin-infinite-loop[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TUI_TESTS ?? 3)
-        if (/opencode-plugin-image-gen[/\\]test[/\\]preview-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_PREVIEW_TESTS ?? 3)
+        // Preview tests share a mock image server; concurrency corrupts fixture ordering.
+        if (/opencode-plugin-image-gen[/\\]test[/\\]preview-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_PREVIEW_TESTS ?? 1)
         // These cases register integration IDs on a shared fixture; run them serially in one
         // process (limit 1 omits --concurrent) instead of relying on test() vs test.concurrent().
         if (/opencode-plugin-image-gen[/\\]test[/\\]auth-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_AUTH_TESTS ?? 1)
@@ -169,7 +173,7 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
         return 0
       }
       // Match the typical core count: a budget of 20 oversubscribes and makes every file ~1.5x slower.
-      const budget = Math.max(1, Number(process.env.UNICORN_E2E_BUDGET ?? 8))
+      const budget = Math.max(1, Number(process.env.UNICORN_E2E_BUDGET ?? 1))
       const jobs = selected
         .map((file) => {
           const limit = testLimit(file)

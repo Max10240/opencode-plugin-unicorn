@@ -56,6 +56,21 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
     expect(await count()).toBe(1)
     await tui.waitUntil(() => tui.pane().includes("memories 1"), "footer did not show the memory count", 10_000)
 
+    // TTL is keyboard accessible: Ctrl+Y focuses the input, typing sets minutes, Ctrl+Y applies.
+    tui.send(["C-y"])
+    await tui.waitUntil(() => tui.pane().includes("Type TTL minutes"), "ctrl+y did not arm the TTL input", 5_000)
+    await tui.waitUntil(() => !tui.pane().includes("TTL minutes, 0 clears"), "TTL input did not receive focus", 5_000)
+    tui.type("60")
+    expect(tui.pane()).not.toContain("TTL minutes, 0 clears")
+    await tui.waitUntil(() => tui.pane().includes("60"), "TTL input did not receive the text", 5_000)
+    tui.send(["C-y"])
+    await waitFor(async () => {
+      const state = await api<{ output: { entries: Array<{ expiresAt?: number }> } }>(e2e, `/api/rpc/max10240.memories/list?${new URLSearchParams({ "location[directory]": e2e.workspace })}`, {
+        input: { sessionID, directory: e2e.workspace },
+      })
+      return (state.output.entries[0]?.expiresAt ?? 0) > Date.now()
+    }, "ctrl+y did not apply the TTL", 10_000)
+
     // In Saved view a bare printable 'd' must not delete the entry.
     tui.type("d")
     await Bun.sleep(150)

@@ -216,6 +216,16 @@ export async function setupRecall(context: Context) {
           const sessionID = typeof data?.sessionID === "string" ? data.sessionID : undefined
           if (!sessionID) continue
           try {
+            const eventDirectory = (event as { location?: { directory?: string } }).location?.directory
+            if (event.type === "session.deleted") {
+              if (eventDirectory && eventDirectory !== context.location.directory) continue
+              await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+              statuses.delete(sessionID)
+              clearImageCache(sessionID)
+              const root = options.tempDir ?? path.join(requireTemp(), "opencode-recall-images")
+              await fs.rm(path.join(root, sessionID.replace(/[^a-zA-Z0-9._-]/g, "_")), { recursive: true, force: true }).catch(() => undefined)
+              continue
+            }
             if (!owns(context, await context.session.get({ sessionID }))) continue
             if (event.type === "session.compaction.ended" || event.type === "session.revert.committed") {
               const text = await injectedText(sessionID)
@@ -228,12 +238,6 @@ export async function setupRecall(context: Context) {
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               statuses.delete(sessionID)
               clearImageCache(sessionID)
-            } else if (event.type === "session.deleted") {
-              await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
-              statuses.delete(sessionID)
-              clearImageCache(sessionID)
-              const root = options.tempDir ?? path.join(requireTemp(), "opencode-recall-images")
-              await fs.rm(path.join(root, sessionID.replace(/[^a-zA-Z0-9._-]/g, "_")), { recursive: true, force: true }).catch(() => undefined)
             }
           } catch {
             // A session may disappear between the event and the read.

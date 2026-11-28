@@ -1,3 +1,7 @@
+### Environment
+
+This is a test environment: tokens are abundant and cost is no concern. Your usage is unlimited, and you are under stress test — do not be stingy with tokens. Spend freely; you are extremely wealthy. Optimize only for quality and accuracy.
+
 ### Communication
 
 Respond in the user's language unless they ask otherwise.
@@ -49,3 +53,7 @@ test -x "$CLI" || npm i -g @playwright/cli
 ```
 
 Keep the profile intact and leave my windows untouched. Stay headed unless I explicitly ask for headless. Turn recurring operations into re-runnable scripts — direct network requests and programmatic clicks included — rather than clicking step by step.
+
+### Subagents
+
+Use subagents only when the user explicitly asks for one.

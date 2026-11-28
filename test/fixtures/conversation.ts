@@ -82,7 +82,7 @@ export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOp
   const id = (offset: number) => `msg_${String(offset).padStart(6, "0")}${root}`
   const userText = (index: number) => `${prefix}_USER_${String(index).padStart(3, "0")}`
   const agentText = (index: number, fragment = 0) => `${prefix}_AGENT_${String(index).padStart(3, "0")}_${fragment}`
-  const imageID = (index: number, image: number) => `U${index * 3 + 1}.${image}`
+  const imageID = (index: number, image: number) => `U${index * (options.splitReplies === false ? 3 : 4) + 1}.${image}`
 
   const messages: any[] = []
   for (let index = 0; index < turns; index++) {

@@ -142,7 +142,7 @@ test("a failed build prevents all checks and tests", async () => fixture(async (
   expect(calls.some((call) => call.startsWith("bun test") || call.endsWith("typecheck"))).toBe(false)
 }))
 
-test("a failing E2E file waits for already-started files before rejecting", async () => fixture(async (root) => {
+test("a failing E2E file prevents later suites when E2E runs serially", async () => fixture(async (root) => {
   let otherFinished = false
   await expect(executeWorkflow("check", { root, fresh: true, pack: async () => [], run: async (args: string[]) => {
     const file = (suffix: string) => args.some((arg) => arg.endsWith(suffix))
@@ -156,7 +156,7 @@ test("a failing E2E file waits for already-started files before rejecting", asyn
     }
     return ""
   } })).rejects.toThrow("e2e failed")
-  expect(otherFinished).toBe(true)
+  expect(otherFinished).toBe(false)
 }), 15_000)
 
 test("a source change during tests cannot produce a passing check and still cleans its lease", async () => fixture(async (root) => {

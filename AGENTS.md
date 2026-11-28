@@ -20,26 +20,17 @@ Before consulting OpenCode source, update the checkout at `/Users/max/daily/open
 
 ## E2E Is Mandatory For Every Change
 
-- Every code change must add or update E2E that exercises the changed behavior against a real OpenCode server, not only
-  a mocked context. A change without an E2E assertion for it is incomplete. Pure refactors with no behavior change are
-  the only exception, and must say so explicitly in the handoff.
-- Assert **behavior**, not incidental text: exact counts (`toHaveLength(1)`), absence (`not.toContain`), final persisted
-  state (RPC/export/DB), and tool-call arguments. A test that only checks a toast or `includes` is too weak to catch a
-  duplicate send, a cross-session leak, or a stale queue entry.
-- Use `test/fixtures/conversation.ts` (`seedConversation` + `presets`) for any behavior that depends on conversation
-  length, compaction, tool aggregation, images, or scrolling. Do not hand-write two prompts and call that a history:
-  use `presets.small` (12 turns), `presets.large` (60 turns across 3 compactions, exercises the 50-turn cap), or
-  `presets.tools` (30 turns x 3 repeated tool calls). Seed a fresh session per case; never share mutable state between
-  E2E cases.
-- Cover interaction sequences, not one-shot renders: repeated Tab cycling then typing, 25 ArrowDown presses then verify
-  the selected row is still visible, Ctrl+X select/deselect, two-press destructive confirm. These are the cases the
-  simple prompt-and-assert tests miss.
-- Verify isolation when state is shared: a queued message, memory, or instruction must never appear in a sibling
-  session or another folder. Add an absence assertion for the neighbor.
-- Keep the fixture honest: long histories must include realistic `idle`/`synthetic` messages, split assistant replies
-  after background notifications, tool inputs with secrets that must not leak, and inline images with stable IDs.
-- Run `bun run test:e2e:changed` before handoff. If it selects no suite for your change, add one — selection comes from
-  the package that owns the changed files; use `--all` only when verifying a shared-infrastructure change.
+- Every behavior change needs E2E against a real OpenCode server; a mocked context alone is not E2E. Pure refactors are
+  the only exception and must be stated in the handoff.
+- Assert behavior, not incidental text: exact counts, absence, persisted state (RPC/export/DB), tool-call arguments.
+  A toast check or `includes` alone cannot catch duplicate sends, cross-session leaks, or stale queues.
+- Use `test/fixtures/conversation.ts` (`seedConversation` + `presets`) for history-dependent behavior (length,
+  compaction, tool aggregation, images, scrolling). Seed a fresh session per case; never share mutable state.
+- Test interaction sequences, not just one-shot renders, and assert isolation for shared state with absence checks on
+  sibling sessions and sibling folders.
+- Tests must never use sleeps or retries to handle async behavior; wait on deterministic observable state instead, and
+  resolve ambiguous flows at their root cause rather than papering over them.
+- Run `bun run test:e2e:changed` before handoff; if it selects no suite for your change, add one.
 
 ## Local Shadow Snapshot
 

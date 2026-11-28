@@ -106,7 +106,7 @@ export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): s
   let used = header.length
   for (const turn of selected) {
     const block = `${renderTurn(turn, options.maxTextChars)}\n\n`
-    if (used + block.length > maxChars) break
+    if (used + block.length + 120 > maxChars) break
     blocks.push(block)
     used += block.length
   }

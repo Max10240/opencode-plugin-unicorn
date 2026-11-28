@@ -85,7 +85,7 @@ function MemoryFooter(props: { context: Context }) {
         { sessionID: id, directory },
         { location: props.context.location },
       ) as { entries: readonly unknown[] }
-      setCount(result.entries.length)
+      if (sessionID() === id) setCount(result.entries.length)
     } catch {
       setCount(0)
     }
@@ -121,6 +121,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
   const [noteInput, setNoteInput] = createSignal<InputRenderable>()
   const [tagsInput, setTagsInput] = createSignal<InputRenderable>()
   const [ttlInput, setTtlInput] = createSignal<InputRenderable>()
+  const [ttlArmed, setTtlArmed] = createSignal(false)
   const [scroll, setScroll] = createSignal<ScrollBoxRenderable>()
   const theme = props.context.theme.surface("dialog")
   const formBackground = theme.background?.formfield?.base ?? theme.background?.base
@@ -330,6 +331,7 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
     const items = visible()
     if (items.length === 0) return
     setPendingDelete(undefined)
+    setTtlArmed(false)
     setCursor((value) => (value + delta + items.length) % items.length)
   }
 
@@ -354,11 +356,22 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
       } },
       { bind: "ctrl+f", title: "Toggle image-only filter", enabled: () => view() === "messages", run: () => setImageOnly((value) => !value) },
       { bind: "ctrl+g", title: "Show injected instruction preview", run: () => { setView("preview"); void fetchPreview() } },
-      { bind: "ctrl+y", title: "Set memory TTL in minutes", enabled: () => view() === "memories", run: () => void setMemoryTtl() },
+      { bind: "ctrl+y", title: "Set memory TTL in minutes", enabled: () => view() === "memories", run: () => {
+        if (ttlArmed()) {
+          setTtlArmed(false)
+          void setMemoryTtl()
+          return
+        }
+        const expires = activeEntry()?.expiresAt
+        setTtl(expires ? String(Math.max(1, Math.ceil((expires - Date.now()) / 60_000))) : "0")
+        setTtlArmed(true)
+        void props.context.ui.toast.show({ message: "Type TTL minutes, then press ctrl+y again to apply", variant: "warning" })
+        setTimeout(() => { const target = ttlInput(); if (target && !target.isDestroyed) target.focus() }, 0)
+      } },
       { bind: "ctrl+r", title: "Refresh", run: () => void refresh() },
       { bind: "return", title: "Show full memory detail", enabled: () => view() === "memories", run: () => void showDetail() },
-      { bind: "tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined) } },
-      { bind: "shift+tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined) } },
+      { bind: "tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined); setTtlArmed(false) } },
+      { bind: "shift+tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setDetail(""); setPendingDelete(undefined); setTtlArmed(false) } },
       { bind: "up", title: "Previous row", run: () => move(-1) },
       { bind: "down", title: "Next row", run: () => move(1) },
       { bind: "f1", title: "Toggle help", run: () => setHelp((value) => !value) },

@@ -308,8 +308,10 @@ export async function setupMemories(context: Context) {
           const sessionID = (event.data as { sessionID?: string }).sessionID
           if (!sessionID) continue
           try {
-            const info = await context.session.get({ sessionID })
-            const directory = info?.location?.directory
+            const eventDirectory = (event as { location?: { directory?: string } }).location?.directory
+            const directory = event.type === "session.deleted"
+              ? (eventDirectory ?? context.location.directory)
+              : (await context.session.get({ sessionID }))?.location?.directory
             if (typeof directory !== "string" || directory !== context.location.directory) continue
             if (event.type === "session.revert.committed") {
               await instruction(sessionID, directory, await readState(context, directory, sessionID))
