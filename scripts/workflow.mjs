@@ -133,8 +133,8 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
       const selected = e2eFiles
       if (selected.length === 0) return
       const testLimit = (file) => {
-      // Every tmux TUI suite drives its own server; concurrent tmux sessions race on terminal state.
-      if (/tui-e2e\.test\.ts$/.test(file)) return 1
+      // These TUI suites depend on terminal focus/command palette; serialize them to avoid input races.
+      if (/opencode-plugin-(memories|notepad)[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return 1
         if (shared(file)) return 1
         // Each delayed-queue TUI test spawns its own tmux server; 4 at once can starve the
         // terminal/process table when other E2E suites run in parallel.
@@ -173,7 +173,7 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
         return 0
       }
       // Match the typical core count: a budget of 20 oversubscribes and makes every file ~1.5x slower.
-      const budget = Math.max(1, Number(process.env.UNICORN_E2E_BUDGET ?? 1))
+      const budget = Math.max(1, Number(process.env.UNICORN_E2E_BUDGET ?? 2))
       const jobs = selected
         .map((file) => {
           const limit = testLimit(file)

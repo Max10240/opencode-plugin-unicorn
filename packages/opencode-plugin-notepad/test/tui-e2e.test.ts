@@ -38,8 +38,6 @@ async function openNotepad(tui: Awaited<ReturnType<typeof startNotepad>>["tui"])
   tui.send(["Enter"])
   await tui.waitFor("Search in Current Session", "the notepad panel did not open")
   await tui.waitFor("New note in Current Session", "the notepad panel did not finish rendering")
-  // The panel focuses its search input on a short timer after mounting.
-  await Bun.sleep(100)
 }
 
 async function closeNotepad(tui: Tui) {

@@ -9,6 +9,15 @@ setDefaultTimeout(120_000)
 const RPC = "max10240.memories"
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..")
 
+async function openMemories(tui: Awaited<ReturnType<typeof createTui>>) {
+  tui.send(["C-p"])
+  await tui.waitFor("Search commands", "command palette did not open", 10_000)
+  tui.type("memories")
+  await tui.waitFor("Important memories", "memories command missing from palette", 10_000)
+  tui.send(["Enter"])
+  await tui.waitFor("Selected 0 user turn(s)", "memories panel did not open", 10_000)
+}
+
 test("memories panel ignores printable action keys and needs a second ctrl+d to delete", async () => {
   const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: PACKAGE_ROOT })
   const sessionID = await createSession(e2e, "Memories-TUI")
@@ -22,7 +31,6 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
   }
   try {
     await tui.waitFor("Memories-TUI", "TUI did not start")
-    await Bun.sleep(600)
     if (tui.pane().includes("Connect an integration")) {
       tui.send(["Escape"])
       await tui.waitUntil(() => !tui.pane().includes("Connect an integration"), "integration dialog did not close", 5_000)
@@ -31,13 +39,10 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
     await prompt(e2e, sessionID, "MEMORIES_TUI_FIRST")
     await prompt(e2e, sessionID, "MEMORIES_TUI_SECOND")
 
-    // Open via the registered slash command (avoids terminal-specific ctrl+shift encodings).
-    tui.type("/memories")
-    await Bun.sleep(200)
-    tui.send(["Enter"])
-    await tui.waitFor("Important memories", "memories panel did not open", 10_000)
-    // The panel focuses its search input on a timer; wait for that before typing.
-    await Bun.sleep(300)
+    // Wait for the autocomplete result before Enter: while autocomplete is visible,
+    // Enter selects the suggestion instead of submitting the prompt.
+    await openMemories(tui)
+    await tui.waitFor("MEMORIES_TUI_SECOND", "messages did not load into the panel", 10_000)
 
     // Panel has a search input: printable action letters must only filter, never act.
     tui.type("dxaer")
@@ -73,7 +78,7 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
 
     // In Saved view a bare printable 'd' must not delete the entry.
     tui.type("d")
-    await Bun.sleep(150)
+    await waitFor(async () => tui.pane().includes("d"), "printable key did not reach the search input", 5_000)
     expect(tui.pane()).not.toContain("Press ctrl+d again")
     expect(await count()).toBe(1)
     tui.send(["BSpace"])
@@ -120,11 +125,8 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
     const tui = createTui(e2e, sessionID, "scroll-tui", { width: 180, height: 32 })
     try {
       await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
-      tui.type("/memories")
-      await Bun.sleep(200)
-      tui.send(["Enter"])
-      await tui.waitFor("Important memories", "memories panel did not open", 10_000)
-      await Bun.sleep(300)
+      await openMemories(tui)
+      await tui.waitFor("SCROLL_MARK_59", "messages did not load into the panel", 10_000)
       expect(tui.pane()).not.toMatch(/memories \d+/)
       expect(tui.pane()).toContain("shell x3")
 

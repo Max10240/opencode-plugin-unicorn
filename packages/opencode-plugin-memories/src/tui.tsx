@@ -197,10 +197,8 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
   onMount(() => {
     props.context.ui.dialog.set({ size: "large", centered: true })
     void refresh()
-    setTimeout(() => {
-      const target = input()
-      if (target && !target.isDestroyed) target.focus()
-    }, 50)
+    const target = input()
+    if (target && !target.isDestroyed) target.focus()
   })
   onCleanup(() => setChecked(new Set<number>()))
 

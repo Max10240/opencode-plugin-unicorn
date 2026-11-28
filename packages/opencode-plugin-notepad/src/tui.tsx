@@ -279,15 +279,13 @@ function NotepadList(props: {
 
   onMount(() => {
     props.context.ui.dialog.set({ size: "large", centered: true })
-    setTimeout(() => {
-      if (focus() === "create") {
-        const target = createTarget()
-        if (target && !target.isDestroyed) target.focus()
-        return
-      }
-      const target = searchTarget()
+    if (focus() === "create") {
+      const target = createTarget()
       if (target && !target.isDestroyed) target.focus()
-    }, 50)
+      return
+    }
+    const target = searchTarget()
+    if (target && !target.isDestroyed) target.focus()
   })
 
   const focusInput = (next: Focus) => {
