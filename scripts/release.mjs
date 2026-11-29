@@ -91,7 +91,7 @@ export async function fetchRegistryLatest(registry, name, { fetchImpl = fetch, c
 }
 
 export function parseReleaseArgs(args = []) {
-  const options = { releaseType: null, version: "patch", tag: "latest", registry: DEFAULT_REGISTRY, dryRun: false }
+  const options = { releaseType: null, version: "patch", tag: "latest", registry: DEFAULT_REGISTRY, dryRun: false, skipCheck: false }
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg.startsWith("--release-type=")) { options.releaseType = arg.slice("--release-type=".length); continue }
@@ -103,6 +103,7 @@ export function parseReleaseArgs(args = []) {
     if (arg.startsWith("--registry=")) { options.registry = arg.slice("--registry=".length); continue }
     if (arg === "--registry") { options.registry = args[++index]; continue }
     if (arg === "--dry-run") { options.dryRun = true; continue }
+    if (arg === "--skip-check") { options.skipCheck = true; continue }
     throw new Error(`Unknown release option: ${arg}`)
   }
 
@@ -119,6 +120,7 @@ export function parseReleaseArgs(args = []) {
   const ci = options.releaseType.startsWith("ci-")
   if (ci && options.tag !== "latest") throw new Error("--tag is not supported for ci release types")
   if (ci && url.href !== new URL(DEFAULT_REGISTRY).href) throw new Error("ci release types require the npmjs registry")
+  if (ci && options.skipCheck) throw new Error("--skip-check is only supported for local release types")
   return options
 }
 
@@ -464,7 +466,8 @@ export async function release({
     }
   }
 
-  await run(["npm", "run", "check:release"], { cwd: root })
+  if (options.skipCheck) log("[release] skipping check:release (--skip-check)")
+  else await run(["npm", "run", "check:release"], { cwd: root })
   await assertCleanWorkspace({ root, run })
   await bumpVersion({ root, target: resolved.target })
   await assertCleanWorkspace({ root, run, allowVersion: true })
@@ -532,7 +535,9 @@ async function finishSession(result) {
 }
 
 async function startResumableRelease(args, options) {
-  console.log(options.releaseType === "local-stage" ? "Checking before stage" : "Checking before publish")
+  console.log(options.skipCheck
+    ? `Skipping check before ${options.releaseType === "local-stage" ? "stage" : "publish"}`
+    : options.releaseType === "local-stage" ? "Checking before stage" : "Checking before publish")
   const session = createSession({ args })
   console.log(`[release] session ${session.id}: ${session.directory}`)
   const result = await watchSession(session)
@@ -602,7 +607,7 @@ if (isMainModule()) {
       await runInternal(internal.args, internal.sessionDir)
     } else if (argv.includes("--help") || argv.includes("-h")) {
       console.log([
-        "npm run release -- --release-type=<type> [--version=<spec>] [--tag=latest] [--registry=...] [--dry-run]",
+        "npm run release -- --release-type=<type> [--version=<spec>] [--tag=latest] [--registry=...] [--dry-run] [--skip-check]",
         "npm run release -- --release-type=<type> [options] --resume <session-id>",
         "",
         "release-type: local-publish | local-stage | ci-publish | ci-stage",
@@ -610,6 +615,8 @@ if (isMainModule()) {
         "",
         "The command validates arguments, requires a clean workspace, runs the full check,",
         "bumps every package to the same target version, then publishes or triggers CI.",
+        "--skip-check omits check:release for local releases only, e.g. when retrying a failed",
+        "auth flow that already passed the full check in the same session.",
         "",
         "Local releases stop at the first npm auth URL and print a resume command.",
         "Run the resume command immediately. It prints any further auth URLs and blocks until the release finishes.",

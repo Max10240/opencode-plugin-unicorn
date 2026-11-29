@@ -74,6 +74,9 @@ test("release arguments require an explicit release type and default to patch", 
   expect(parseReleaseArgs(["--release-type=local-publish"])).toMatchObject({ releaseType: "local-publish", version: "patch", dryRun: false })
   expect(parseReleaseArgs(["--release-type=ci-stage", "--version=minor", "--dry-run"])).toMatchObject({ releaseType: "ci-stage", version: "minor", dryRun: true })
   expect(parseReleaseArgs(["--release-type=local-publish", "--version=1.2.3"])).toMatchObject({ version: "1.2.3" })
+  expect(parseReleaseArgs(["--release-type=local-publish"])).toMatchObject({ skipCheck: false })
+  expect(parseReleaseArgs(["--release-type=local-publish", "--skip-check"])).toMatchObject({ skipCheck: true })
+  expect(() => parseReleaseArgs(["--release-type=ci-publish", "--skip-check"])).toThrow("--skip-check is only supported for local release types")
   expect(() => parseReleaseArgs([])).toThrow("Missing required --release-type")
   expect(() => parseReleaseArgs(["--release-type=nope"])).toThrow("Invalid --release-type")
   expect(() => parseReleaseArgs(["--release-type=local-publish", "--version=latest"])).toThrow("Invalid --version")
@@ -308,6 +311,34 @@ test("local publish verifies dependency levels and commits package versions", as
     expect(commit).toBeGreaterThan(publish)
     expect(calls[commit]).toEqual(["git", "commit", "-m", "release: v1.0.12 [local-publish]"])
     expect(calls.some((args) => args[0] === "npm" && args[1] === "publish" && args[2] === "--workspace")).toBe(true)
+  } finally { await fx.cleanup() }
+})
+
+test("local publish --skip-check omits only check:release and still publishes", async () => {
+  const fx = await fixture()
+  try {
+    const calls: string[][] = []
+    const run = async (args: string[]) => {
+      calls.push([...args])
+      const command = args.join(" ")
+      if (command === "git diff --cached --name-only") return "packages/child/package.json\npackages/unicorn/package.json\n"
+      if (command === "git rev-parse --short HEAD") return "abc123\n"
+      return ""
+    }
+    const result = await release({
+      root: fx.root,
+      args: ["--release-type=local-publish", "--skip-check"],
+      run,
+      fetchImpl: fx.fetchImpl,
+      pack: fx.pack,
+      authRun: async (args: string[]) => { calls.push([...args]); return "" },
+      build: false,
+      log: () => {},
+    })
+    expect(result).toMatchObject({ version: "1.0.12", commit: "abc123" })
+    expect(calls.some((args) => args.join(" ") === "npm run check:release")).toBe(false)
+    expect(calls.some((args) => args[0] === "npm" && args[1] === "publish" && args[2] === "--workspace")).toBe(true)
+    expect(calls.some((args) => args[0] === "git" && args[1] === "commit")).toBe(true)
   } finally { await fx.cleanup() }
 })
 

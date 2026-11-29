@@ -89,7 +89,8 @@ process-wide globals.
 - `--version` defaults to `patch` and also accepts `minor`, `major`, or an exact version.
 - The script validates arguments, requires a clean worktree, runs the full check, bumps all packages together, and
   then publishes or triggers CI. `local-publish` commits the package version changes after npm reports success;
-  `ci-*` commits and pushes them.
+  `ci-*` commits and pushes them. `--skip-check` omits `check:release` for local releases only, for retrying a failed
+  auth flow that already passed the gate; CI releases always run the full check.
 - The target version must be strictly greater than every package's registry `latest`.
 - CI release reruns are idempotent: `release-execute` may run for a version that is already `latest`, and packages that
   already exist with matching integrity are skipped. Use `workflow_dispatch` on `main` to rerun a release after a
