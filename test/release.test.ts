@@ -310,6 +310,7 @@ test("local publish verifies dependency levels and commits package versions", as
     expect(publish).toBeGreaterThanOrEqual(0)
     expect(commit).toBeGreaterThan(publish)
     expect(calls[commit]).toEqual(["git", "commit", "-m", "release: v1.0.12 [local-publish]"])
+    expect(calls.some((args) => args.join(" ") === "npm run check:release")).toBe(true)
     expect(calls.some((args) => args[0] === "npm" && args[1] === "publish" && args[2] === "--workspace")).toBe(true)
   } finally { await fx.cleanup() }
 })
