@@ -9,7 +9,6 @@ const AUTH_URL = /https:\/\/www\.npmjs\.com\/(?:auth|login)[^\s"'<>]*/g
 const AUTH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const EXIT_MARKER = /__AUTH_EXIT__\s+(-?\d+)/
 const DEFAULT_AUTH_TIMEOUT_MS = 5 * 60_000 + 30_000
-const DEFAULT_AUTH_POLL_MS = 5_000
 const AUTH_EXPIRY_WARNING_MS = 60_000
 
 function positiveNumber(value, fallback) {
@@ -18,7 +17,6 @@ function positiveNumber(value, fallback) {
 }
 
 const AUTH_TIMEOUT_MS = positiveNumber(process.env.RELEASE_AUTH_TIMEOUT_MS, DEFAULT_AUTH_TIMEOUT_MS)
-const AUTH_POLL_MS = positiveNumber(process.env.RELEASE_AUTH_POLL_MS, DEFAULT_AUTH_POLL_MS)
 
 export function stripAnsi(text) {
   return text.replace(ANSI, "")
@@ -99,11 +97,6 @@ export function runWithAuthLinks(args, {
   log = (...values) => console.error(...values),
   timeoutMs = 15 * 60_000,
   authTimeoutMs = AUTH_TIMEOUT_MS,
-  authPollMs = AUTH_POLL_MS,
-  authExpiryGraceMs = 30_000,
-  registry = "https://registry.npmjs.org/",
-  fetchImpl = fetch,
-  sleepImpl,
   now = Date.now,
   spawnImpl = spawn,
   authEventFile,
@@ -120,11 +113,6 @@ export function runWithAuthLinks(args, {
     const seen = new Set()
     const monitors = new Set()
     const expiryTimers = new Set()
-
-    const wait = sleepImpl ?? ((milliseconds) => new Promise((done) => {
-      const timer = setTimeout(done, milliseconds)
-      timer.unref?.()
-    }))
 
     const record = (event) => appendAuthEvent(authEventFile, { challenge, ...event, at: new Date().toISOString() })
     const settle = () => {
@@ -161,75 +149,25 @@ export function runWithAuthLinks(args, {
       reject(new Error(`${args.join(" ")} failed: ${detail} (${url}). Rerun the release command to get a new link.`))
     }
 
-    const monitorAuth = (url) => {
-      const status = authChallenge(url, registry)
-      const monitor = { url, doneUrl: status?.doneUrl, deadline: now() + authTimeoutMs, closed: false, warned: false }
+    // npm polls the registry's /-/v1/done endpoint itself, and that response is one-shot: the
+    // first 200 consumes the approval. Never poll it here or we steal the credential npm needs
+    // and its publish dies with a 404. Only track the local expiry window and let the child
+    // report the actual result.
+    const trackAuth = (url) => {
+      const monitor = { url, deadline: now() + authTimeoutMs, closed: false }
       monitors.add(monitor)
-      void (async () => {
-        let interval = authPollMs
-        let failures = 0
-        while (!settled && !monitor.closed) {
-          const remaining = monitor.deadline - now()
-          if (remaining <= 0) {
-            failAuth(url, "timeout")
-            return
-          }
-          if (!monitor.warned && remaining <= AUTH_EXPIRY_WARNING_MS) {
-            monitor.warned = true
-            log(`[release] Authentication link expires in ${Math.ceil(remaining / 1000)}s: ${url}`)
-          }
-          await wait(Math.min(interval, Math.max(remaining, 1)))
-          if (settled || monitor.closed) return
-          if (monitor.doneUrl === undefined) continue
-          let response
-          try {
-            response = await fetchImpl(monitor.doneUrl, {
-              redirect: "error",
-              cache: "no-store",
-              signal: AbortSignal.timeout(10_000),
-            })
-          } catch {
-            failures += 1
-            interval = Math.min(interval * 2, 30_000)
-            if (failures >= 5) {
-              failAuth(url, "network")
-              return
-            }
-            continue
-          }
-          failures = 0
-          await response.body?.cancel?.().catch?.(() => {})
-          if (response.status === 200) {
-            monitor.closed = true
-            record({ type: "approved", url })
-            return
-          }
-          if (response.status === 202) {
-            const retry = Number(response.headers.get("retry-after")) * 1000
-            interval = retry > 0 ? retry : authPollMs
-            continue
-          }
-          if (response.status === 404 || response.status === 410) {
-            // npm consumes the challenge on success, so a single 404 can race a
-            // completed publish. Wait briefly for npm to settle; if it keeps
-            // running without reporting, treat the link as expired.
-            monitor.closed = true
-            log("[release] The browser verification link is no longer pending; waiting for npm to report the result.")
-            const handle = setTimeout(() => {
-              expiryTimers.delete(handle)
-              failAuth(url, "expired")
-            }, authExpiryGraceMs)
-            handle.unref?.()
-            expiryTimers.add(handle)
-            return
-          }
-          if (response.status === 401 || response.status === 403) {
-            failAuth(url, "denied")
-            return
-          }
-          interval = Math.min(interval * 2, 30_000)
-        }
-      })()
+      const warnTimer = setTimeout(() => {
+        expiryTimers.delete(warnTimer)
+        if (!settled && !monitor.closed) log(`[release] Authentication link expires in ${Math.ceil(AUTH_EXPIRY_WARNING_MS / 1000)}s: ${url}`)
+      }, Math.max(0, authTimeoutMs - AUTH_EXPIRY_WARNING_MS))
+      warnTimer.unref?.()
+      expiryTimers.add(warnTimer)
+      const expiryTimer = setTimeout(() => {
+        expiryTimers.delete(expiryTimer)
+        if (!settled && !monitor.closed) failAuth(url, "timeout")
+      }, authTimeoutMs)
+      expiryTimer.unref?.()
+      expiryTimers.add(expiryTimer)
     }
 
     const finish = (code, signal) => {
@@ -239,11 +177,16 @@ export function runWithAuthLinks(args, {
       for (const handle of expiryTimers) clearTimeout(handle)
       expiryTimers.clear()
       for (const monitor of monitors) monitor.closed = true
-      settle()
       const marked = EXIT_MARKER.exec(stripAnsi(output))
       const status = marked ? Number(marked[1]) : code
-      if (status === 0) resolve(output)
-      else reject(new Error(`${args.join(" ")} failed (${signal ?? status})\n${stripAnsi(output).slice(-4_000)}`))
+      if (status === 0) {
+        for (const url of seen) record({ type: "approved", url })
+        settle()
+        resolve(output)
+      } else {
+        settle()
+        reject(new Error(`${args.join(" ")} failed (${signal ?? status})\n${stripAnsi(output).slice(-4_000)}`))
+      }
     }
 
     const timer = setTimeout(() => {
@@ -265,7 +208,7 @@ export function runWithAuthLinks(args, {
         seen.add(url)
         const expiresAt = new Date(now() + authTimeoutMs).toISOString()
         const recorded = record({ type: "auth", url, expiresAt })
-        monitorAuth(url)
+        trackAuth(url)
         if (authEventFile && recorded) {
           if (!announced) {
             log("[release] Browser authentication required. Complete it in the browser; the release will continue in the background.")

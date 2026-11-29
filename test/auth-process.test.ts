@@ -36,28 +36,27 @@ test("derives the npm registry done URL from the publish auth link", () => {
   expect(authChallenge(`https://www.npmjs.com/login?next=/login/cli/${AUTH_ID}`, "https://registry.npmjs.org/")).toBeUndefined()
 })
 
-test("fails an auth link when the registry reports it is no longer valid", async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "auth-expired-"))
+test("never polls npm's one-shot authorization endpoint", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "auth-no-poll-"))
   const file = path.join(root, "auth-events.jsonl")
   const child = fakeChild()
-  let killed = false
-  child.kill = () => { killed = true }
+  const originalFetch = globalThis.fetch
+  let polls = 0
+  globalThis.fetch = (async () => { polls++; throw new Error("registry poll must not happen") }) as typeof fetch
   const pending = runWithAuthLinks(["npm", "publish", "file.tgz"], {
     spawnImpl: () => child,
     authEventFile: file,
     log: () => {},
-    fetchImpl: async () => new Response("{}", { status: 404 }),
-    authPollMs: 5,
-    authExpiryGraceMs: 20,
     authTimeoutMs: 1_000,
   })
-  child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
   try {
-    await expect(pending).rejects.toThrow("browser verification link expired")
-    expect(killed).toBe(true)
-    const events = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
-    expect(events.some((event) => event.type === "expired")).toBe(true)
+    child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
+    child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
+    child.emit("close", 0, null)
+    await expect(pending).resolves.toContain("__AUTH_EXIT__ 0")
+    expect(polls).toBe(0)
   } finally {
+    globalThis.fetch = originalFetch
     await rm(root, { recursive: true, force: true })
   }
 })
@@ -69,8 +68,6 @@ test("fails an auth link locally when the browser window expires", async () => {
   const pending = runWithAuthLinks(["npm", "publish", "file.tgz"], {
     spawnImpl: () => child,
     log: () => {},
-    fetchImpl: async () => new Response("{}", { status: 202 }),
-    authPollMs: 5,
     authTimeoutMs: 30,
   })
   child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
@@ -78,7 +75,7 @@ test("fails an auth link locally when the browser window expires", async () => {
   expect(killed).toBe(true)
 })
 
-test("records approval when the registry confirms the link", async () => {
+test("records approval and resolution from the command result", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "auth-approved-"))
   const file = path.join(root, "auth-events.jsonl")
   const child = fakeChild()
@@ -86,23 +83,10 @@ test("records approval when the registry confirms the link", async () => {
     spawnImpl: () => child,
     authEventFile: file,
     log: () => {},
-    fetchImpl: async () => new Response("{}", { status: 200 }),
-    authPollMs: 5,
     authTimeoutMs: 1_000,
   })
   try {
     child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
-    // Wait for the approval to be recorded before ending the process; ending it first closes the
-    // monitor and the approval would never be observed.
-    const eventsFile = file
-    const deadline = Date.now() + 2_000
-    let recorded = ""
-    while (Date.now() < deadline) {
-      recorded = await readFile(eventsFile, "utf8").catch(() => "")
-      if (recorded.includes('"type":"approved"')) break
-      await new Promise<void>((resolve) => setTimeout(resolve, 0))
-    }
-    expect(recorded).toContain('"type":"approved"')
     child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
     child.emit("close", 0, null)
     await pending
