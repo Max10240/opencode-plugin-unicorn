@@ -83,7 +83,7 @@ async function waitFor(app: Awaited<ReturnType<typeof render>>, check: () => boo
   while (Date.now() < deadline) {
     await app.flush()
     if (check()) return
-    await Bun.sleep(5)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   throw new Error(`${message}\n${app.captureCharFrame()}`)
 }
@@ -107,7 +107,6 @@ test("encrypts text, shows the result dialog, copies both values and closes", as
   try {
     command(harness, "Encrypt sensitive data")
     await waitFor(app, () => app.captureCharFrame().includes("Type any text to encrypt"), "encryption panel did not open")
-    await Bun.sleep(60)
     findAll(app.renderer.root, TextareaRenderable)[0].setText("secret text")
     const output = findAll(app.renderer.root, InputRenderable)[0]
     output.value = "/tmp/out.ocsec"

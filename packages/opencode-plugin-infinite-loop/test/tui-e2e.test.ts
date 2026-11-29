@@ -3,7 +3,7 @@ import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
-import { createTui } from "../../../test/tui-support.js"
+import { createTui, type Tui } from "../../../test/tui-support.js"
 import { DEFAULT_MESSAGE } from "../src/options.js"
 
 setDefaultTimeout(300_000)
@@ -49,7 +49,7 @@ async function waitForLoopRpc(e2e: E2E, sessionID: string) {
   }, "the infinite-loop RPC never became available")
 }
 
-async function waitForTuiReady(tui: ReturnType<typeof createTui>, title: string) {
+async function waitForTuiReady(tui: Tui, title: string) {
   await tui.waitFor(title, "the TUI did not start")
   // Plugins register alongside the session UI; the agent/model line settling is
   // the observable signal that the TUI is ready for slash commands and keybinds.
@@ -57,7 +57,7 @@ async function waitForTuiReady(tui: ReturnType<typeof createTui>, title: string)
 }
 
 async function dispatchSlash(
-  tui: ReturnType<typeof createTui>,
+  tui: Tui,
   command: string,
   check: () => Promise<boolean>,
   message: string,
@@ -103,7 +103,7 @@ test("panel takes custom durations and cooldowns, keeps nudging, and stops on re
 
     const sessionID = await createSession(e2e, "Infinite-Loop-TUI-E2E")
     await prompt(e2e, sessionID, "E2E_INFINITELOOP_TUI")
-    const tui = createTui(e2e, sessionID, "infinite-loop-tui", { height: 52 })
+    const tui = await createTui(e2e, sessionID, "infinite-loop-tui", { height: 52 })
     try {
       await waitForTuiReady(tui, "Infinite-Loop-TUI-E2E")
 
@@ -217,7 +217,7 @@ test("all-projects panel lists and stops loops from another directory", async ()
     const second = secondSession.data.id
 
     // The TUI connection loads the server plugin. Start it before issuing RPCs directly.
-    const tui = createTui(e2e, first, "infinite-loop-all", { height: 52 })
+    const tui = await createTui(e2e, first, "infinite-loop-all", { height: 52 })
     try {
       await waitForTuiReady(tui, "Infinite-Loop-All-A")
       await waitForLoopRpc(e2e, first)
@@ -298,7 +298,7 @@ test("manual interrupt pauses the panel and does not auto-recover", async () => 
 
     const sessionID = await createSession(e2e, "Infinite-Loop-TUI-Interrupt")
     await prompt(e2e, sessionID, "E2E_TUI_INTERRUPT")
-    const tui = createTui(e2e, sessionID, "infinite-loop-interrupt", { height: 52 })
+    const tui = await createTui(e2e, sessionID, "infinite-loop-interrupt", { height: 52 })
     try {
       await waitForTuiReady(tui, "Infinite-Loop-TUI-Interrupt")
       await dispatchSlash(
@@ -420,7 +420,7 @@ test("a question during a running loop is rejected with the configured message",
       location: { directory: e2e.workspace },
     })
     const child = created.data.id
-    const tui = createTui(e2e, sessionID, "infinite-loop-question", { height: 52 })
+    const tui = await createTui(e2e, sessionID, "infinite-loop-question", { height: 52 })
     try {
       await tui.waitFor("Infinite-Loop-Question", "the TUI did not start")
       // Wait for the plugin's RPC to register before starting the loop.
@@ -482,7 +482,7 @@ test("without a running loop the question still reaches the user", async () => {
     e2e.proxy.mock.prependFixture(questionFixture(toolID, "E2E_QUESTION_ALLOWED"))
 
     const sessionID = await createSession(e2e, "Infinite-Loop-Question-Control")
-    const tui = createTui(e2e, sessionID, "infinite-loop-question-control", { height: 52 })
+    const tui = await createTui(e2e, sessionID, "infinite-loop-question-control", { height: 52 })
     try {
       await tui.waitFor("Infinite-Loop-Question-Control", "the TUI did not start")
       await waitForLoopRpc(e2e, sessionID)

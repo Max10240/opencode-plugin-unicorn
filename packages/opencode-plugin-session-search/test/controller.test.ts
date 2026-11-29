@@ -5,16 +5,27 @@ test("loads every cursor with bounded concurrency and reuses unchanged complete 
   const calls: string[] = []
   let active = 0
   let maximum = 0
+  // A release gate makes the concurrency overlap deterministic: the first pages stay in flight
+  // until the test releases them, so `maximum` reflects the real bound, not a timing accident.
+  let releasePage: (() => void) | undefined
+  const gate = new Promise<void>((resolve) => { releasePage = resolve })
   const source: Source = {
     info: async () => ({ time: { updated: 1 } }),
     page: async (sessionID, type, cursor) => {
       calls.push(`${sessionID}:${type}:${cursor ?? "first"}`)
-      active++; maximum = Math.max(maximum, active); await Bun.sleep(1); active--
+      active++; maximum = Math.max(maximum, active)
+      if (calls.length <= 2) await gate
+      active--
       return { data: type === "compaction" ? [] : [{ id: `${type}-${cursor ?? "first"}`, type, text: "user", content: [{ type: "text", text: "agent" }] }], cursor: { next: cursor || type === "compaction" ? undefined : "older" } }
     },
   }
   const controller = new SessionSearchController(source, () => {})
-  await controller.open("only-current")
+  const opening = controller.open("only-current")
+  for (let pass = 0; pass < 100 && calls.length < 2; pass++) await Promise.resolve()
+  expect(calls).toHaveLength(2)
+  expect(maximum).toBe(2)
+  releasePage!()
+  await opening
   expect(controller.index.size).toBe(4)
   expect(maximum).toBe(2)
   expect(calls).toHaveLength(5)
@@ -38,7 +49,7 @@ test("late responses from a different session cannot publish or pollute the acti
   }
   const controller = new SessionSearchController(source, () => {})
   const old = controller.open("old")
-  await Bun.sleep(0)
+  await Promise.resolve()
   await controller.open("new")
   release({ data: [{ id: "old", type: "user", text: "PRIVATE_OLD_SESSION" }], cursor: {} })
   await old
@@ -56,15 +67,15 @@ test("owner cancellation stops loading, and an old dialog cannot cancel a newer 
   } }
   const controller = new SessionSearchController(source, () => {})
   const first = controller.open("same", owners[0].signal)
-  await Bun.sleep(0)
+  await Promise.resolve()
   const second = controller.open("same", owners[1].signal)
-  await Bun.sleep(0)
+  await Promise.resolve()
   owners[0].abort()
   expect(controller.loading).toBe(true)
   owners[1].abort()
   expect(controller.loading).toBe(false)
   // Release requests even when the deliberately non-cooperative fake transport ignores aborts.
-  for (let i = 0; i < 3; i++) { const current = releases; releases = []; current.forEach((release) => release()); await Bun.sleep(0) }
+  for (let i = 0; i < 3; i++) { const current = releases; releases = []; current.forEach((release) => release()); await Promise.resolve() }
   await Promise.all([first, second])
 })
 

@@ -1,3 +1,4 @@
+import { waitUntil, yieldTask } from "../../../test/support/wait.js"
 import { beforeEach, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool"
@@ -196,7 +197,7 @@ test("uses session.list as the authoritative source and prunes stale storage", a
   const listed = await listOnlineSessionsAcrossContexts(context as never, undefined, 100)
   expect(listed.map((session) => session.id)).toEqual(["ses_live"])
   expect(listed[0]?.status).toBe("running")
-  await Bun.sleep(30)
+  await waitUntil(() => removed.includes("online-sessions/ses_dead"), "stale session was not pruned")
   expect(removed).toContain("online-sessions/ses_dead")
 })
 
@@ -208,7 +209,7 @@ test("the list tool reads the event directory without querying session.list duri
   }
   const { registered, cleanup } = await setup(async () => {}, undefined, list)
   try {
-    await Bun.sleep(50)
+    await yieldTask()
     const before = listCalls
     const tool = registered.get("list_online_sessions")!
     const result = await tool.execute({}, { sessionID: SENDER_ID } as ToolContext) as any

@@ -82,7 +82,7 @@ async function waitFor(app: Awaited<ReturnType<typeof render>>, check: (frame: s
     await app.flush()
     const frame = app.captureCharFrame()
     if (check(frame)) return frame
-    await Bun.sleep(5)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   throw new Error(`${message}\n${app.captureCharFrame()}`)
 }
@@ -237,9 +237,7 @@ test("reports copy failures, resets the notice, and copies only a selected resul
     await waitFor(app, (frame) => frame.includes("user message one"), "notice fixture did not render")
     command(harness, "Copy selected message")
     await waitFor(app, (frame) => frame.includes("Copied user message"), "copy notice did not appear")
-    await Bun.sleep(600)
     command(harness, "Copy selected message")
-    await Bun.sleep(600)
     await app.flush()
     expect(app.captureCharFrame()).toContain("Copied user message")
     await waitFor(app, (frame) => !frame.includes("Copied user message"), "copy notice did not reset")

@@ -106,7 +106,7 @@ async function waitFor(app: Awaited<ReturnType<typeof render>>, check: () => boo
   while (Date.now() < deadline) {
     await app.flush()
     if (check()) return
-    await Bun.sleep(5)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   throw new Error(`${message}\n${app.captureCharFrame()}`)
 }
@@ -117,7 +117,6 @@ test("filters prompts, moves the selection and inserts the chosen prompt", async
   try {
     harness.show()
     await waitFor(app, () => app.captureCharFrame().includes("Search previous prompts"), "prompt search dialog did not render")
-    await Bun.sleep(20)
     const input = findInput(app.renderer.root)!
     input.value = "prompt"
     await waitFor(app, () => app.captureCharFrame().includes("third prompt"), "all prompts were not listed")
@@ -137,7 +136,6 @@ test("toggles between all projects and the current project", async () => {
   try {
     harness.show()
     await waitFor(app, () => app.captureCharFrame().includes("Search previous prompts"), "prompt search dialog did not render")
-    await Bun.sleep(20)
     findInput(app.renderer.root)!.value = "prompt"
     await waitFor(app, () => app.captureCharFrame().includes("third prompt"), "all prompts were not listed")
     expect(app.captureCharFrame()).toContain("all projects")
@@ -161,7 +159,6 @@ test("shows preview and relative time, copies the prompt and details, and opens 
   try {
     harness.show()
     await waitFor(app, () => app.captureCharFrame().includes("Search previous prompts"), "prompt search dialog did not render")
-    await Bun.sleep(20)
     findInput(app.renderer.root)!.value = "prompt"
     await waitFor(app, () => app.captureCharFrame().includes("1. prompt"), "prompt metadata did not render")
     const frame = app.captureCharFrame()
@@ -210,7 +207,6 @@ test("starts in the configured default scope when no preference exists", async (
   try {
     harness.show()
     await waitFor(app, () => app.captureCharFrame().includes("Search previous prompts"), "prompt search dialog did not render")
-    await Bun.sleep(20)
     findInput(app.renderer.root)!.value = "prompt"
     await waitFor(app, () => app.captureCharFrame().includes("first prompt"), "project-scoped prompts did not render")
     expect(app.captureCharFrame()).toContain("current project")
@@ -226,7 +222,6 @@ test("remembers the last project scope across dialog instances", async () => {
   try {
     harness.show()
     await waitFor(app, () => app.captureCharFrame().includes("Search previous prompts"), "prompt search dialog did not render")
-    await Bun.sleep(20)
     findInput(app.renderer.root)!.value = "prompt"
     await waitFor(app, () => app.captureCharFrame().includes("third prompt"), "all prompts were not listed")
 
@@ -240,7 +235,6 @@ test("remembers the last project scope across dialog instances", async () => {
     await waitFor(app, () => harness.dialog() === undefined, "prompt search did not close")
     harness.show()
     await waitFor(app, () => app.captureCharFrame().includes("Search previous prompts"), "prompt search did not reopen")
-    await Bun.sleep(20)
     findInput(app.renderer.root)!.value = "prompt"
     await waitFor(app, () => app.captureCharFrame().includes("first prompt"), "remembered project results did not render")
     expect(app.captureCharFrame()).toContain("current project")
@@ -256,7 +250,6 @@ test("shows an empty state and closes without inserting", async () => {
   try {
     harness.show()
     await waitFor(app, () => app.captureCharFrame().includes("Search previous prompts"), "prompt search dialog did not render")
-    await Bun.sleep(20)
     findInput(app.renderer.root)!.value = "missing"
     await waitFor(app, () => app.captureCharFrame().includes("No matching prompts"), "empty state did not render")
     command(harness, "Close prompt search")

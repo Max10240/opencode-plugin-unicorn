@@ -84,6 +84,7 @@ export class NoteStore {
   constructor(
     private readonly load: Load,
     private readonly save: Save,
+    private readonly now: () => number = Date.now,
   ) {}
 
   private run<T>(operation: (notes: Note[]) => Promise<T> | T): Promise<T> {
@@ -112,7 +113,7 @@ export class NoteStore {
       const folder = scope === "folder" ? normalizeDirectory(String(input.directory ?? "")) : undefined
       const session = scope === "session" ? normalizeSession(input.session) : undefined
       if (notes.length >= MAX_NOTES) throw new NotepadError(`Notepad cannot exceed ${MAX_NOTES} notes`)
-      const now = Date.now()
+      const now = this.now()
       const note: Note = {
         id: randomUUID(),
         text,
@@ -134,7 +135,7 @@ export class NoteStore {
       if (typeof id !== "string" || !id) throw new NotepadError("A note id is required")
       const note = notes.find((item) => item.id === id)
       if (!note) throw new NotepadError("Note not found")
-      const next: Note = { ...note, text: normalizeText(text), updatedAt: Date.now() }
+      const next: Note = { ...note, text: normalizeText(text), updatedAt: this.now() }
       notes[notes.indexOf(note)] = next
       await this.persist(notes)
       return next
@@ -161,7 +162,7 @@ export class NoteStore {
       const next: Note = {
         ...rest,
         ...(pinned ? { pinned: true } : {}),
-        updatedAt: Date.now(),
+        updatedAt: this.now(),
       }
       notes[notes.indexOf(note)] = next
       await this.persist(notes)

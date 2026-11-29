@@ -53,7 +53,7 @@ test("shows features, keybinds, defaults, versions, and shadow status", async ()
       await app.flush()
       frame = app.captureCharFrame()
       if (frame.includes("Plugin 1.0.32")) break
-      await Bun.sleep(5)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
     expect(frame).toContain("Unicorn status")
     expect(frame).toContain("Plugin 1.0.32 · shadow snapshot")

@@ -26,7 +26,7 @@ test.serial("typing stays in the search input and Ctrl actions work", async () =
     })
     const sessionID = await createSession(e2e, "Prompt-Search-TUI-E2E")
     await prompt(e2e, sessionID, "PROMPT_SEARCH_NEEDLE")
-    const tui = createTui(e2e, sessionID, "prompt-search-tui", { width: 160, height: 48 })
+    const tui = await createTui(e2e, sessionID, "prompt-search-tui", { width: 160, height: 48 })
     try {
       await tui.waitFor("Prompt-Search-TUI-E2E", "the TUI did not start")
       await Bun.sleep(1_000)

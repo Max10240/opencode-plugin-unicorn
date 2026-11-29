@@ -21,7 +21,7 @@ async function startNotepad() {
       plugins: [{ package: PACKAGE_ROOT, options: { notepad: { keybind: false } } }],
     }, null, 2)}\n`)
     const sessionID = await createSession(e2e, "Notepad-TUI-E2E")
-    const tui = createTui(e2e, sessionID, "notepad-tui", { width: 160, height: 48 })
+    const tui = await createTui(e2e, sessionID, "notepad-tui", { width: 160, height: 48 })
     await tui.waitFor("Notepad-TUI-E2E", "the TUI did not start")
     await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "session agent and model did not settle", 30_000)
     await openNotepad(tui)

@@ -21,7 +21,7 @@ async function waitFor(check: () => boolean, message: string, timeout = 2_000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     if (check()) return
-    await Bun.sleep(10)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   throw new Error(message)
 }
@@ -114,7 +114,7 @@ test("blocks across auth links while resuming until the detached release complet
       settled = true
       return value
     })
-    await Bun.sleep(100)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     expect(settled).toBe(false)
 
     await writeFile(path.join(session.directory, "authorized-one"), "")

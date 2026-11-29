@@ -1,3 +1,4 @@
+import { waitUntil, yieldTask } from "../../../test/support/wait.js"
 import { expect, test } from "bun:test"
 import os from "node:os"
 import path from "node:path"
@@ -155,7 +156,7 @@ test("deleting a session clears its goal so the note can be removed", async () =
     const deadline = Date.now() + 2_000
     while (Date.now() < deadline) {
       if ((await harness.call("list", { directory, session: "s1" })).goal === undefined) break
-      await Bun.sleep(10)
+      await yieldTask()
     }
     expect((await harness.call("list", { directory, session: "s1" })).goal).toBeUndefined()
     expect(harness.removes.at(-1)).toMatchObject({ sessionID: "s1", key: GOAL_INSTRUCTION_KEY })

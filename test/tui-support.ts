@@ -10,9 +10,20 @@ function tmuxSocketPath(socket: string) {
   return path.join(process.env.TMUX_TMPDIR || "/tmp", `tmux-${uid}`, socket)
 }
 
-export type Tui = ReturnType<typeof createTui>
+export type Tui = Awaited<ReturnType<typeof createTui>>
 
-export function createTui(e2e: OpenCodeE2E, sessionID: string, name: string, options: { width?: number; height?: number; directory?: string; environment?: Record<string, string> } = {}) {
+export async function createTui(e2e: OpenCodeE2E, sessionID: string, name: string, options: { width?: number; height?: number; directory?: string; environment?: Record<string, string> } = {}) {
+  // The CLI probes /api/info once on boot and exits if it answers 503. Under full parallel E2E
+  // load the server can briefly be unavailable, so gate the launch on that exact endpoint and
+  // observable state rather than letting a TUI start against a not-ready server.
+  await waitFor(async () => {
+    const response = await fetch(`${e2e.baseURL}/api/info`, {
+      headers: { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}` },
+      signal: AbortSignal.timeout(1_000),
+    }).catch(() => undefined)
+    return response?.ok === true
+  }, `server ${e2e.baseURL} did not become healthy before TUI ${name} started`, 30_000)
+
   const socket = `unicorn-test-${process.pid}-${crypto.randomUUID()}`
   const tmux = createTmux(undefined, socket)
   const stopTmux = () => {

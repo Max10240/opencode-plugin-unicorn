@@ -50,7 +50,7 @@ test("backgrounds a shell that exceeds the configured threshold", async () => {
       }],
     }, null, 2)}\n`)
 
-    const tui = createTui(e2e, sessionID, "non-blocking")
+    const tui = await createTui(e2e, sessionID, "non-blocking")
     try {
       await tui.waitFor("Non-Blocking-E2E", "non-blocking TUI did not start")
       e2e.proxy.mock.prependFixture({

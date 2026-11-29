@@ -110,7 +110,7 @@ afterAll(async () => {
  */
 async function openTui(title: string, existingSessionID?: string) {
   const sessionID = existingSessionID ?? (await createSession(e2e, title))
-  const current = createTui(e2e, sessionID, `warm-${crypto.randomUUID().slice(0, 8)}`)
+  const current = await createTui(e2e, sessionID, `warm-${crypto.randomUUID().slice(0, 8)}`)
   await current.waitFor(title, `TUI for ${title} did not start`)
   await waitFor(async () => {
     const pane = current.pane()

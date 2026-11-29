@@ -2,14 +2,14 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
-import { createTui } from "../../../test/tui-support.js"
+import { createTui, type Tui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(120_000)
 
 const RPC = "max10240.memories"
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..")
 
-async function openMemories(tui: Awaited<ReturnType<typeof createTui>>) {
+async function openMemories(tui: Tui) {
   tui.send(["C-p"])
   await tui.waitFor("Search commands", "command palette did not open", 10_000)
   tui.type("memories")
@@ -21,7 +21,7 @@ async function openMemories(tui: Awaited<ReturnType<typeof createTui>>) {
 test("memories panel ignores printable action keys and needs a second ctrl+d to delete", async () => {
   const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: PACKAGE_ROOT })
   const sessionID = await createSession(e2e, "Memories-TUI")
-  const tui = createTui(e2e, sessionID, "memories-tui", { width: 180, height: 48 })
+  const tui = await createTui(e2e, sessionID, "memories-tui", { width: 180, height: 48 })
   const query = `?location[directory]=${encodeURIComponent(e2e.workspace)}`
   const count = async () => {
     const state = await api<{ output?: { entries: unknown[] } }>(e2e, `/api/rpc/${RPC}/list${query}`, {
@@ -122,7 +122,7 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       location: { directory: e2e.workspace },
     })
     const sessionID = imported.data.id as string
-    const tui = createTui(e2e, sessionID, "scroll-tui", { width: 180, height: 32 })
+    const tui = await createTui(e2e, sessionID, "scroll-tui", { width: 180, height: 32 })
     try {
       await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
       await openMemories(tui)

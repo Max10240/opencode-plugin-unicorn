@@ -83,7 +83,7 @@ async function renderPreview(read: Read, width = 80, height = 24) {
     while (Date.now() < deadline) {
       await app.flush()
       if (ready()) return
-      await Bun.sleep(5)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
     throw new Error(`Plugin update did not settle\n${app.captureCharFrame()}`)
   }

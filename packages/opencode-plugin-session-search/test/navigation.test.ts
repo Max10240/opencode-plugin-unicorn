@@ -70,7 +70,7 @@ test("session changes, reverted messages and unsupported hosts cannot jump to th
 
 test("cancellation and missing anchors settle instead of leaving navigation active", async () => {
   const current = fixture()
-  current.host.frame = async (signal) => { await Bun.sleep(1); signal.throwIfAborted() }
+  current.host.frame = async (signal) => { await Promise.resolve(); signal.throwIfAborted() }
   let busy = false
   const navigator = new SessionNavigator(current.host, (value) => { busy = value })
   const pending = navigator.jump("current", { messageID: "target" })
@@ -86,10 +86,10 @@ test("cancelling an in-flight host history load dispatches its cancel command on
   for (const switched of [false, true]) {
     const current = fixture()
     current.host.dispatch = (id) => { current.calls.push(id) }
-    current.host.frame = async (signal) => { await Bun.sleep(1); signal.throwIfAborted() }
+    current.host.frame = async (signal) => { await Promise.resolve(); signal.throwIfAborted() }
     const navigator = new SessionNavigator(current.host)
     const pending = navigator.jump("current", { messageID: "older" })
-    while (!current.calls.length) await Bun.sleep(1)
+    while (!current.calls.length) await Promise.resolve()
     if (switched) current.switchSession()
     navigator.cancel()
     await expect(pending).rejects.toThrow()
@@ -110,7 +110,11 @@ test("renderer layout listeners are cleaned on completion, abort and render fail
   expect(renderer.listenerCount("frame")).toBe(0)
   const active = new AbortController()
   const activeWait = rendererFrame(renderer as any, active.signal)
-  await Bun.sleep(5)
+  for (let pass = 0; pass < 100 && renderer.listenerCount("frame") === 0; pass++) {
+    await Promise.resolve()
+    // rendererFrame registers its listener in a setTimeout(0) task; yield a full macrotask.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
   expect(renderer.listenerCount("frame")).toBe(1)
   active.abort()
   await expect(activeWait).rejects.toThrow()

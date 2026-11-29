@@ -50,7 +50,7 @@ test("opens a read-only recommended config status panel", async () => {
       await app.flush()
       frame = app.captureCharFrame()
       if (frame.includes("3/4 present")) break
-      await Bun.sleep(5)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
     }
     expect(frame).toContain("Recommended config")
     expect(frame).toContain("Read-only status")

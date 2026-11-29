@@ -1,3 +1,4 @@
+import { yieldTask } from "../../../test/support/wait.js"
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -226,7 +227,7 @@ describe("PromptLoader HTTP sources", () => {
     const loader = createLoader(await tempRoot(), {
       fetchImpl: (async () => {
         requests += 1
-        await Bun.sleep(10)
+        await yieldTask()
         return new Response("SHARED")
       }) as unknown as typeof fetch,
     })
@@ -242,7 +243,7 @@ describe("PromptLoader HTTP sources", () => {
     const server = Bun.serve({
       port: 0,
       async fetch() {
-        await Bun.sleep(200)
+        await new Promise<void>((resolve) => setTimeout(resolve, 200))
         return new Response("late")
       },
     })
@@ -297,7 +298,7 @@ async function waitFor(check: () => Promise<boolean>) {
   const deadline = Date.now() + 1_000
   while (Date.now() < deadline) {
     if (await check()) return
-    await Bun.sleep(1)
+    await yieldTask()
   }
   throw new Error("timed out waiting for the background refresh")
 }
@@ -368,7 +369,6 @@ describe("PromptLoader storage cache", () => {
 
     expect((await loader.load(source)).text).toBe("old")
     await waitFor(async () => requests === 1)
-    await Bun.sleep(5)
     expect((await loader.load(source)).text).toBe("old")
     expect(JSON.parse(slot.data.get(`god:prompt:v1:${source}`) ?? "{}").text).toBe("old")
     // The failed refresh is not retried on every request.

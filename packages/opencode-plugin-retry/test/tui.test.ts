@@ -59,7 +59,16 @@ function harness(input: {
     },
   } as unknown as Context
   const cleanup = setupRetryTui(context)
-  return { layer, sent, toasts, calls, cleanup }
+  // The command fire-and-forgets its controller; wait for observable calls instead of time.
+  const settled = async (expected: number) => {
+    const deadline = Date.now() + 2_000
+    while (calls.length < expected && Date.now() < deadline) {
+      await Promise.resolve()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    expect(calls).toHaveLength(expected)
+  }
+  return { layer, sent, toasts, calls, cleanup, settled }
 }
 
 test("registers F5 and /retry without a palette entry or panel", () => {
@@ -77,7 +86,7 @@ test("registers F5 and /retry without a palette entry or panel", () => {
 test("idle sends Continue without interrupting", async () => {
   const fx = harness()
   fx.layer.commands[0].run()
-  await Bun.sleep(0)
+  await fx.settled(1)
   expect(fx.calls).toEqual(["send"])
   expect(fx.sent).toEqual([{ sessionID: "session", text: "Continue", delivery: "steer" }])
   fx.cleanup?.()
@@ -86,7 +95,7 @@ test("idle sends Continue without interrupting", async () => {
 test("running interrupts, waits, then sends Continue", async () => {
   const fx = harness({ status: "running" })
   fx.layer.commands[0].run()
-  await Bun.sleep(0)
+  await fx.settled(3)
   expect(fx.calls).toEqual(["interrupt", "wait", "send"])
   fx.cleanup?.()
 })
@@ -94,7 +103,7 @@ test("running interrupts, waits, then sends Continue", async () => {
 test("an interrupt that finds the turn still stopping waits before sending", async () => {
   const fx = harness({ status: "running", interrupted: false })
   fx.layer.commands[0].run()
-  await Bun.sleep(0)
+  await fx.settled(3)
   expect(fx.calls).toEqual(["interrupt", "wait", "send"])
   fx.cleanup?.()
 })
@@ -102,7 +111,7 @@ test("an interrupt that finds the turn still stopping waits before sending", asy
 test("a slow settlement queues Continue instead of failing", async () => {
   const fx = harness({ status: "running", hangWait: true, options: { timeoutMs: 20 } })
   fx.layer.commands[0].run()
-  for (let attempt = 0; attempt < 100 && fx.sent.length === 0; attempt++) await Bun.sleep(5)
+  await fx.settled(3)
   expect(fx.calls).toEqual(["interrupt", "wait", "send"])
   expect(fx.sent).toEqual([{ sessionID: "session", text: "Continue", delivery: "queue" }])
   expect(fx.toasts).toEqual([{ message: "Retry: prompt queued until the current turn stops", variant: "warning" }])
@@ -112,7 +121,7 @@ test("a slow settlement queues Continue instead of failing", async () => {
 test("no session shows a warning and never prompts", async () => {
   const fx = harness({ route: { type: "home" } })
   fx.layer.commands[0].run()
-  await Bun.sleep(0)
+  await Promise.resolve()
   expect(fx.sent).toEqual([])
   expect(fx.toasts).toEqual([{ message: "Open a session first", variant: "warning" }])
   fx.cleanup?.()

@@ -50,7 +50,7 @@ const state = {
 
 function harness(
   overrides: Partial<Record<string, unknown>> = {},
-  behavior: { removeError?: boolean; confirmClear?: boolean; deferPoll?: boolean } = {},
+  behavior: { removeError?: boolean; confirmClear?: boolean; deferPoll?: boolean; deferRemove?: boolean } = {},
 ) {
   const layers: any[] = []
   const slots: any[] = []
@@ -59,6 +59,7 @@ function harness(
   const shows: Array<{ render: () => JSX.Element; close?: () => void }> = []
   const handlers: Array<(event: unknown) => void> = []
   let resolvePoll: ((value: unknown) => void) | undefined
+  let resolveRemove: (() => void) | undefined
   let clears = 0
   const current = { ...state, ...overrides }
   const context = {
@@ -102,7 +103,9 @@ function harness(
         remove: async (input: { ids: string[] }) => {
           calls.push(`remove:${input.ids.join(",")}`)
           if (behavior.removeError) throw new Error("remove failed")
-          return { ...current, items: current.items.filter((item) => !input.ids.includes(item.id)) }
+          const next = { ...current, items: current.items.filter((item) => !input.ids.includes(item.id)) }
+          if (behavior.deferRemove) return await new Promise((resolve) => { resolveRemove = () => resolve(next) })
+          return next
         },
         pause: async () => {
           calls.push("pause")
@@ -141,6 +144,7 @@ function harness(
     clears: () => clears,
     emitChanged: (value: Record<string, unknown>) => handlers.forEach((handler) => handler({ data: { sessionID: "s1", state: value } })),
     resolvePoll: (value: Record<string, unknown>) => resolvePoll?.(value),
+    resolveRemove: () => resolveRemove?.(),
   }
 }
 
@@ -150,13 +154,17 @@ function panelCommand(fx: ReturnType<typeof harness>, title: string) {
 
 async function openPanel(fx: ReturnType<typeof harness>) {
   await fx.layers[0].commands[0].run("")
-  await Bun.sleep(0)
   expect(fx.shows).toHaveLength(1)
+}
+
+/** Wait for the fire-and-forget enqueue/prompt RPC to reach the harness. */
+async function waitForCalls(fx: ReturnType<typeof harness>, count: number) {
+  for (let pass = 0; pass < 50 && fx.calls.length < count; pass++) await Promise.resolve()
+  expect(fx.calls.length).toBeGreaterThanOrEqual(count)
 }
 
 async function renderPanel(fx: ReturnType<typeof harness>) {
   const app = await testRender(() => <box width="100%" height="100%">{fx.shows[0]!.render()}</box>, { width: 120, height: 30 })
-  await Bun.sleep(10)
   await app.flush()
   return app
 }
@@ -179,7 +187,7 @@ test("registers the standard command and slash aliases", () => {
 test("slash with text enqueues through RPC without a success toast", async () => {
   const fx = harness()
   await fx.layers[0].commands[0].run("delayed text")
-  await Bun.sleep(0)
+  await waitForCalls(fx, 1)
   expect(fx.calls[0]).toContain('"text":"delayed text"')
   expect(fx.calls[0]).toContain('"jobs":[]')
   expect(fx.toasts).toEqual([])
@@ -189,7 +197,7 @@ test("slash with text enqueues through RPC without a success toast", async () =>
 test("enqueue warns when the queue is paused", async () => {
   const fx = harness({ paused: true })
   await fx.layers[0].commands[0].run("delayed text")
-  await Bun.sleep(0)
+  await waitForCalls(fx, 1)
   expect(fx.toasts).toEqual([{ message: "Delayed message queued · resume the queue to run it", variant: "warning" }])
 })
 
@@ -206,26 +214,27 @@ test("slash without text opens the delayed prompt panel", async () => {
 })
 
 test("Ctrl+D asks for confirmation and deletes on the second press", async () => {
-  const fx = harness()
+  const fx = harness({}, { deferRemove: true })
   await openPanel(fx)
   const app = await renderPanel(fx)
   try {
     expect(app.captureCharFrame()).toContain("▶ first delayed")
     const remove = panelCommand(fx, "Delete selected delayed prompt")!
-    remove.run()
-    await Bun.sleep(10)
+    await remove.run()
     await app.flush()
     expect(fx.calls.filter((call) => call.startsWith("remove:"))).toEqual([])
     expect(app.captureCharFrame()).toContain("Press ctrl+d again")
     expect(app.captureCharFrame()).toContain("ctrl+d confirm delete")
-    remove.run()
-    // The second press starts the delete synchronously, so other commands are ignored while busy.
+    // Keep the delete in flight so the busy guard can be observed deterministically.
+    const pending = remove.run()
+    await app.waitFor(() => app.captureCharFrame().includes("working"))
     panelCommand(fx, "Pause delayed queue")!.run()
-    await Bun.sleep(10)
+    expect(fx.calls).not.toContain("pause")
+    fx.resolveRemove()
+    await pending
     await app.flush()
     const frame = app.captureCharFrame()
     expect(fx.calls.filter((call) => call.startsWith("remove:"))).toEqual(["remove:msg_1"])
-    expect(fx.calls).not.toContain("pause")
     expect(fx.toasts).toEqual([{ message: "Delayed prompt deleted", variant: "info" }])
     expect(frame).not.toContain("first delayed")
     expect(frame).toContain("▶ second delayed")
@@ -242,9 +251,8 @@ test("deleting the last prompt closes the panel", async () => {
   const app = await renderPanel(fx)
   try {
     const remove = panelCommand(fx, "Delete selected delayed prompt")!
-    remove.run()
-    remove.run()
-    await Bun.sleep(10)
+    await remove.run()
+    await remove.run()
     expect(fx.calls.filter((call) => call.startsWith("remove:"))).toEqual(["remove:msg_1"])
     expect(fx.clears()).toBe(1)
   } finally {
@@ -257,8 +265,7 @@ test("panel pause updates the whole queue and explains why it is paused", async 
   await openPanel(fx)
   const app = await renderPanel(fx)
   try {
-    panelCommand(fx, "Pause delayed queue")!.run()
-    await Bun.sleep(10)
+    await panelCommand(fx, "Pause delayed queue")!.run()
     await app.flush()
     expect(fx.calls).toEqual(["pause"])
     expect(fx.shows).toHaveLength(1)
@@ -285,7 +292,6 @@ test("clicking the pause footer pauses the whole queue", async () => {
     const row = lines.findIndex((line) => line.includes("ctrl+p pause queue"))
     expect(row).toBeGreaterThanOrEqual(0)
     await app.mockMouse.click(lines[row]!.indexOf("ctrl+p pause queue") + 2, row)
-    await Bun.sleep(20)
     await app.flush()
     expect(fx.calls).toEqual(["pause"])
     expect(app.captureCharFrame()).toContain("Whole queue paused")
@@ -329,9 +335,8 @@ test("a failed delete keeps the panel and selection", async () => {
   const app = await renderPanel(fx)
   try {
     const remove = panelCommand(fx, "Delete selected delayed prompt")!
-    remove.run()
-    remove.run()
-    await Bun.sleep(10)
+    await remove.run()
+    await remove.run()
     await app.flush()
     expect(fx.toasts.at(-1)?.message).toBe("remove failed")
     expect(fx.toasts.at(-1)?.variant).toBe("error")
@@ -347,8 +352,7 @@ test("ctrl+shift+d clears all prompts after confirmation", async () => {
   await openPanel(fx)
   const app = await renderPanel(fx)
   try {
-    panelCommand(fx, "Clear all delayed prompts")!.run()
-    await Bun.sleep(10)
+    await panelCommand(fx, "Clear all delayed prompts")!.run()
     await app.flush()
     expect(fx.calls).toContain("clear")
     expect(fx.clears()).toBe(1)
@@ -363,8 +367,7 @@ test("cancelling the clear confirmation leaves the queue intact", async () => {
   await openPanel(fx)
   const app = await renderPanel(fx)
   try {
-    panelCommand(fx, "Clear all delayed prompts")!.run()
-    await Bun.sleep(10)
+    await panelCommand(fx, "Clear all delayed prompts")!.run()
     expect(fx.calls).not.toContain("clear")
     expect(fx.clears()).toBe(0)
     expect(app.captureCharFrame()).toContain("first delayed")
@@ -409,19 +412,15 @@ test("a late poll response does not resurrect the dock after a newer change", as
     </box>
   ), { width: 100, height: 20 })
   try {
-    await Bun.sleep(10)
     await app.flush()
     fx.emitChanged(state)
-    await Bun.sleep(10)
     await app.flush()
     expect(app.captureCharFrame()).toContain("2 delayed")
     fx.emitChanged({ ...state, items: [] })
-    await Bun.sleep(10)
     await app.flush()
     expect(app.captureCharFrame()).not.toContain("2 delayed")
     // The response to the poll started before both events arrives last; it must be ignored.
     fx.resolvePoll(state)
-    await Bun.sleep(10)
     await app.flush()
     expect(app.captureCharFrame()).not.toContain("2 delayed")
   } finally {
@@ -437,7 +436,6 @@ test("the dock renders the official queue-style pending bar", async () => {
     </box>
   ), { width: 100, height: 20 })
   try {
-    await Bun.sleep(10)
     await app.flush()
     const frame = app.captureCharFrame()
     expect(frame).toContain("2 delayed")
@@ -455,7 +453,6 @@ test("the dock keeps the paused indicator visible before a long message", async 
     </box>
   ), { width: 60, height: 20 })
   try {
-    await Bun.sleep(10)
     await app.flush()
     const frame = app.captureCharFrame()
     expect(frame).toContain("⏸ 1 delayed · paused")
@@ -473,7 +470,6 @@ test("the dock shows the last delivery error", async () => {
     </box>
   ), { width: 100, height: 20 })
   try {
-    await Bun.sleep(10)
     await app.flush()
     expect(app.captureCharFrame()).toContain("server unreachable")
   } finally {
@@ -489,7 +485,6 @@ test("the dock shows why the queue paused", async () => {
     </box>
   ), { width: 80, height: 20 })
   try {
-    await Bun.sleep(10)
     await app.flush()
     const frame = app.captureCharFrame()
     expect(frame).toContain("⏸ 2 delayed · paused after interrupt")

@@ -11,6 +11,39 @@ import { runCommand, timed } from "./process.mjs"
 const repository = fileURLToPath(new URL("../", import.meta.url))
 export { BUILD_MANIFEST } from "./workspace.mjs"
 
+/**
+ * Per-file concurrency limit for an E2E suite. Keep this policy here, not inline in the scheduler,
+ * so the TUI-heavy suites that must run serially have precise regression coverage.
+ */
+export function e2eTestLimit(file) {
+  // These TUI suites depend on terminal focus/command palette; serialize them to avoid input races.
+  if (/opencode-plugin-(memories|notepad)[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return 1
+  if (file.endsWith("test/warm-tui-e2e.test.ts")) return 1
+  // Each delayed-queue TUI test spawns its own tmux server; 4 at once can starve the
+  // terminal/process table when other E2E suites run in parallel.
+  if (/opencode-plugin-delayed-queue[/\\]test[/\\](?:tui-)?e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_DELAYED_TESTS ?? 2)
+  // Retry TUI drives shared tmux state; concurrency makes slash-command delivery flaky.
+  if (/opencode-plugin-retry[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RETRY_TESTS ?? 1)
+  if (/opencode-plugin-infinite-loop[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TESTS ?? 4)
+  if (/opencode-plugin-infinite-loop[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TUI_TESTS ?? 3)
+  // Preview tests share a mock image server; concurrency corrupts fixture ordering.
+  if (/opencode-plugin-image-gen[/\\]test[/\\]preview-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_PREVIEW_TESTS ?? 1)
+  // These cases register integration IDs on a shared fixture; run them serially in one
+  // process (limit 1 omits --concurrent) instead of relying on test() vs test.concurrent().
+  if (/opencode-plugin-image-gen[/\\]test[/\\]auth-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_AUTH_TESTS ?? 1)
+  // Real npm lifecycle runs are heavy; keep them serial like the packaged stage does.
+  if (/test[/\\]version-lifecycle-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LIFECYCLE_TESTS ?? 1)
+  if (/test[/\\]rules-sync\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RULES_TESTS ?? 4)
+  if (/opencode-plugin-show-img[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_SHOW_TESTS ?? 2)
+  if (/opencode-plugin-recomended-opencode-config[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RECOMMENDED_TESTS ?? 4)
+  if (/(?:auth)-e2e/.test(file)) return Number(process.env.UNICORN_E2E_HEAVY_TESTS ?? process.env.UNICORN_E2E_AUTH_TESTS ?? 3)
+  // This suite drives three real TUI processes against one shared server and plugin store per
+  // case. Running its cases concurrently doubles that to six TUIs and the server's boot health
+  // probe answers 503, killing a TUI ("TUI did not start"). Keep it serial like the other TUI suites.
+  if (/test[/\\]multi-session-e2e\.test\.ts$/.test(file)) return 1
+  return Number(process.env.UNICORN_E2E_WIDE_TESTS ?? 2)
+}
+
 async function typescriptVersion(root, packages) {
   for (const directory of [root, ...packages.map((item) => item.directory)]) {
     try {
@@ -132,30 +165,7 @@ export async function executeWorkflow(mode, { root = repository, run = runComman
       const shared = (file) => file.endsWith("test/warm-tui-e2e.test.ts")
       const selected = e2eFiles
       if (selected.length === 0) return
-      const testLimit = (file) => {
-      // These TUI suites depend on terminal focus/command palette; serialize them to avoid input races.
-      if (/opencode-plugin-(memories|notepad)[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return 1
-        if (shared(file)) return 1
-        // Each delayed-queue TUI test spawns its own tmux server; 4 at once can starve the
-        // terminal/process table when other E2E suites run in parallel.
-        if (/opencode-plugin-delayed-queue[/\\]test[/\\](?:tui-)?e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_DELAYED_TESTS ?? 2)
-        // Retry TUI drives shared tmux state; concurrency makes slash-command delivery flaky.
-        if (/opencode-plugin-retry[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RETRY_TESTS ?? 1)
-        if (/opencode-plugin-infinite-loop[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TESTS ?? 4)
-        if (/opencode-plugin-infinite-loop[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TUI_TESTS ?? 3)
-        // Preview tests share a mock image server; concurrency corrupts fixture ordering.
-        if (/opencode-plugin-image-gen[/\\]test[/\\]preview-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_PREVIEW_TESTS ?? 1)
-        // These cases register integration IDs on a shared fixture; run them serially in one
-        // process (limit 1 omits --concurrent) instead of relying on test() vs test.concurrent().
-        if (/opencode-plugin-image-gen[/\\]test[/\\]auth-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_AUTH_TESTS ?? 1)
-        // Real npm lifecycle runs are heavy; keep them serial like the packaged stage does.
-        if (/test[/\\]version-lifecycle-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LIFECYCLE_TESTS ?? 1)
-        if (/test[/\\]rules-sync\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RULES_TESTS ?? 4)
-        if (/opencode-plugin-show-img[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_SHOW_TESTS ?? 2)
-        if (/opencode-plugin-recomended-opencode-config[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RECOMMENDED_TESTS ?? 4)
-        if (/(?:auth)-e2e/.test(file)) return Number(process.env.UNICORN_E2E_HEAVY_TESTS ?? process.env.UNICORN_E2E_AUTH_TESTS ?? 3)
-        return Number(process.env.UNICORN_E2E_WIDE_TESTS ?? 2)
-      }
+      const testLimit = e2eTestLimit
       // Start the files with the longest sequential work first. Ordering by the recorded wall time
       // is unstable because a loaded run inflates whichever files ran under contention; these
       // relative ranks only decide which files enter the first budget window.

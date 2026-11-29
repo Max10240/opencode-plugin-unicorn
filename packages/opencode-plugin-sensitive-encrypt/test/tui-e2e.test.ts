@@ -21,7 +21,7 @@ test.serial("typing stays in the textarea and Ctrl actions work", async () => {
       plugins: [{ package: PACKAGE_ROOT, options: { sensitiveEncrypt: {} } }],
     }, null, 2)}\n`)
     const sessionID = await createSession(e2e, "Sensitive-Encrypt-TUI-E2E")
-    const tui = createTui(e2e, sessionID, "sensitive-encrypt-tui", { width: 160, height: 48 })
+    const tui = await createTui(e2e, sessionID, "sensitive-encrypt-tui", { width: 160, height: 48 })
     try {
       await tui.waitFor("Sensitive-Encrypt-TUI-E2E", "the TUI did not start")
       await Bun.sleep(1_000)

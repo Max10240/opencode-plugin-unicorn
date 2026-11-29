@@ -177,7 +177,7 @@ async function waitFor(app: Awaited<ReturnType<typeof render>>, check: () => boo
   while (Date.now() < deadline) {
     await app.flush()
     if (check()) return
-    await Bun.sleep(5)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   throw new Error(`${message}\n${app.captureCharFrame()}`)
 }
@@ -204,7 +204,6 @@ test("defaults to the current session and creates from the quick create box", as
     expect(app.captureCharFrame()).not.toContain("New note panel")
 
     const draft = findTextarea(app.renderer.root)!
-    await Bun.sleep(60)
     draft.setText("Session note")
     await app.flush()
     command(harness, "Create note")
@@ -235,7 +234,6 @@ test("tab only switches the two inputs and search enter is intentionally unbound
     expect(commands(harness, "Focus notes")).toEqual([])
 
     const draft = findTextarea(app.renderer.root)!
-    await Bun.sleep(60)
     draft.setText("Editable note")
     command(harness, "Create note")
     await waitFor(app, () => app.captureCharFrame().includes("Editable note"), "note was not created")
@@ -258,7 +256,6 @@ test("Ctrl+A switches scope without resetting typed state and scopes creation", 
     const search = find(app.renderer.root, InputRenderable)!
     const draft = findTextarea(app.renderer.root)!
     search.value = "note"
-    await Bun.sleep(60)
     draft.setText("unfinished draft")
     await app.flush()
 
@@ -328,7 +325,6 @@ test("pins notes, changes sort mode, copies, deletes, and restores", async () =>
     command(harness, "Open notepad")
     await waitFor(app, () => app.captureCharFrame().includes("No notes in Current Session yet"), "notepad did not open")
     const draft = findTextarea(app.renderer.root)!
-    await Bun.sleep(60)
     draft.setText("Recover me")
     command(harness, "Create note")
     await waitFor(app, () => app.captureCharFrame().includes("Recover me"), "note was not created")
@@ -405,7 +401,6 @@ test("Ctrl+T sets a goal and the shortcut is disabled in Global", async () => {
     command(harness, "Open notepad")
     await waitFor(app, () => app.captureCharFrame().includes("No notes in Current Session yet"), "notepad did not open")
     const draft = findTextarea(app.renderer.root)!
-    await Bun.sleep(60)
     draft.setText("Goal me")
     command(harness, "Create note")
     await waitFor(app, () => app.captureCharFrame().includes("Goal me"), "note was not created")
@@ -441,7 +436,6 @@ test("editing a goal note updates it or clears the goal when it exceeds 8 KiB", 
     const search = find(app.renderer.root, InputRenderable)!
     const draft = findTextarea(app.renderer.root)!
     search.value = "note"
-    await Bun.sleep(60)
     draft.setText("Goal note")
     await app.flush()
     command(harness, "Create note")
@@ -453,7 +447,6 @@ test("editing a goal note updates it or clears the goal when it exceeds 8 KiB", 
     await app.flush()
     command(harness, "Edit note")
     await waitFor(app, () => app.captureCharFrame().includes("Edit note"), "editor did not open")
-    await Bun.sleep(60)
     findTextarea(app.renderer.root)!.setText("Updated goal")
     command(harness, "Save note")
     // A quick Esc after saving must not close the panel during the async refresh.
@@ -466,7 +459,6 @@ test("editing a goal note updates it or clears the goal when it exceeds 8 KiB", 
 
     command(harness, "Edit note")
     await waitFor(app, () => app.captureCharFrame().includes("Edit note"), "editor did not open again")
-    await Bun.sleep(60)
     findTextarea(app.renderer.root)!.setText("x".repeat(MAX_GOAL_BYTES + 1))
     command(harness, "Save note")
     command(harness, "Back to notes")

@@ -44,7 +44,7 @@ async function start(input: { retry?: Record<string, unknown>; features?: Record
 
 async function open(e2e: E2E, title: string, name: string) {
   const sessionID = await createSession(e2e, title)
-  const tui = createTui(e2e, sessionID, name, { width: 160, height: 48 })
+  const tui = await createTui(e2e, sessionID, name, { width: 160, height: 48 })
   try {
     await tui.waitFor(title, "the TUI did not start")
     // The composer commits its selected agent and model on submit. Wait for the session's values

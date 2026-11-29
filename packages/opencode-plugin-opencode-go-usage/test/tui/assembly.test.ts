@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { waitUntil } from "../../../../test/support/wait.js"
 import type { Context } from "@opencode/plugin/tui/context"
 import { COMMAND_ID, SLASH_NAME, setupOpencodeGoUsageTui } from "../../src/tui.js"
 import type { AccountRef, AccountUsage } from "../../src/usage.js"
@@ -76,12 +77,12 @@ test("registers the slash command in the global keymap", () => {
 test("auto mode hides the command without credentials and shows it after they appear", async () => {
   const empty = setup({}, [])
   setupOpencodeGoUsageTui(empty.context)
-  await Bun.sleep(20)
+  await waitUntil(() => empty.layer().commands[0].enabled() === false, "empty availability did not settle")
   expect(empty.layer().commands[0].enabled()).toBe(false)
 
   const ready = setup({}, [account])
   setupOpencodeGoUsageTui(ready.context)
-  await Bun.sleep(20)
+  await waitUntil(() => ready.layer().commands[0].enabled() === true, "credential availability did not settle")
   expect(ready.layer().commands[0].enabled()).toBe(true)
 })
 
@@ -90,7 +91,7 @@ test("auto mode uses the TUI integration cache before the RPC", async () => {
     { id: "opencode", connections: [{ type: "credential", id: "cred_work", label: "Work" }] },
   ])
   setupOpencodeGoUsageTui(harness.context)
-  await Bun.sleep(20)
+  await waitUntil(() => harness.layer().commands[0].enabled() === true, "cache availability did not settle")
   expect(harness.layer().commands[0].enabled()).toBe(true)
   expect(harness.accountChecks()).toBe(0)
 })

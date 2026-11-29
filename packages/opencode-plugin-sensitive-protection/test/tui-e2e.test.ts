@@ -27,7 +27,7 @@ test("reports a redacted read in the toast, footer chip, and history dialog", as
     await writeFile(path.join(e2e.configDirectory, "cli.json"), `${JSON.stringify({
       plugins: [{ package: pluginPackage, options }],
     }, null, 2)}\n`)
-    const tui = createTui(e2e, sessionID, "sensitive-protection-toast")
+    const tui = await createTui(e2e, sessionID, "sensitive-protection-toast")
     try {
       await tui.waitFor("Sensitive-Protection-Toast", "TUI did not start")
       e2e.proxy.mock.prependFixture({

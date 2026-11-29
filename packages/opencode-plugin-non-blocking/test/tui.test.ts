@@ -1,3 +1,4 @@
+import { waitUntil, yieldTask } from "../../../test/support/wait.js"
 import { expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/tui/context"
 import { setupNonBlocking } from "../src/tui.js"
@@ -48,7 +49,7 @@ async function waitFor(check: () => boolean, message: string) {
   const deadline = Date.now() + 2_000
   while (Date.now() < deadline) {
     if (check()) return
-    await Bun.sleep(5)
+    await yieldTask()
   }
   throw new Error(message)
 }
@@ -76,7 +77,7 @@ test("backgrounds a due blocking tool and stops listening on cleanup", async () 
     created: Date.now(),
     data: { sessionID: "s2", assistantMessageID: "m2", id: "tool2", metadata: { shellID: "sh_tool2" } },
   })
-  await Bun.sleep(50)
+  await waitUntil(() => fx.calls.length > 0, "background job was not started")
   expect(fx.calls).toEqual(["s"])
 })
 
@@ -130,7 +131,7 @@ test("disabled setup registers nothing", async () => {
     created: Date.now(),
     data: { sessionID: "s", assistantMessageID: "m", id: "tool", metadata: { shellID: "sh_tool" } },
   })
-  await Bun.sleep(20)
+  await yieldTask()
   expect(fx.calls).toEqual([])
   stop()
 })

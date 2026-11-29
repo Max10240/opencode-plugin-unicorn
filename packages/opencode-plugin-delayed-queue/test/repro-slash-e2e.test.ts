@@ -29,7 +29,7 @@ async function delayedStatus(sessionID: string) {
 
 test("REPRO: /delayed-queue with arguments queues instead of sending a plain message", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-Slash-Repro")
-  const tui = createTui(e2e, sessionID, "delayed-queue-slash-repro", { width: 180, height: 48 })
+  const tui = await createTui(e2e, sessionID, "delayed-queue-slash-repro", { width: 180, height: 48 })
   try {
     await tui.waitFor("Delayed-Queue-Slash-Repro", "TUI did not start")
     await Bun.sleep(600)

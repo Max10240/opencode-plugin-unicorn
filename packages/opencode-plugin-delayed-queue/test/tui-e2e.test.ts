@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
-import { createTui } from "../../../test/tui-support.js"
+import { createTui, type Tui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(180_000)
 
@@ -46,7 +46,7 @@ async function text(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessionI
 }
 
 
-async function queueDelayed(tui: ReturnType<typeof createTui>, text: string, expected: number) {
+async function queueDelayed(tui: Tui, text: string, expected: number) {
   tui.type(text)
   await Bun.sleep(150)
   tui.send(["F9"])
@@ -65,7 +65,7 @@ async function queueDelayed(tui: ReturnType<typeof createTui>, text: string, exp
 }
 
 
-async function submitPrompt(tui: ReturnType<typeof createTui>, marker: string) {
+async function submitPrompt(tui: Tui, marker: string) {
   tui.send(["Enter"])
   try {
     await tui.waitFor(marker, `prompt did not finish: ${marker}`, 5_000)
@@ -75,7 +75,7 @@ async function submitPrompt(tui: ReturnType<typeof createTui>, marker: string) {
   }
 }
 
-async function readyTui(tui: ReturnType<typeof createTui>, title: string) {
+async function readyTui(tui: Tui, title: string) {
   await tui.waitFor(title, "TUI did not start")
   await Bun.sleep(600)
   if (tui.pane().includes("Connect an integration")) {
@@ -98,7 +98,7 @@ async function delayedStatus(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>,
 }
 
 /** Keeps a TUI turn busy with a shell tool that waits for a marker file, then returns a release fn. */
-async function hold(tui: ReturnType<typeof createTui>, userMessage: string, content: string) {
+async function hold(tui: Tui, userMessage: string, content: string) {
   const marker = path.join(e2e.workspace, `${userMessage}-${crypto.randomUUID()}.marker`)
   const toolID = `call_hold_${userMessage}`
   e2e.proxy.mock.prependFixture({
@@ -124,7 +124,7 @@ async function hold(tui: ReturnType<typeof createTui>, userMessage: string, cont
 
 test("shows the pending bar and delivers the delayed message after the turn", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-TUI")
-  const tui = createTui(e2e, sessionID, "delayed-queue", { width: 180, height: 48 })
+  const tui = await createTui(e2e, sessionID, "delayed-queue", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-TUI")
     fixture(e2e, "E2E_DQ_TUI_DELAYED", "DELAYED_TUI_OK")
@@ -147,7 +147,7 @@ test("shows the pending bar and delivers the delayed message after the turn", as
 
 test("opens the management panel and deletes one pending message", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-Panel")
-  const tui = createTui(e2e, sessionID, "delayed-queue-panel", { width: 180, height: 48 })
+  const tui = await createTui(e2e, sessionID, "delayed-queue-panel", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Panel")
     fixture(e2e, "E2E_DQ_PANEL_KEEP", "PANEL_KEEP_OK")
@@ -194,7 +194,7 @@ test("expands a slash command before queueing it from the composer", async () =>
     await local.waitForModelContext(200_000)
     await writeFile(path.join(local.configDirectory, "cli.json"), cliConfig("f10"))
     const sessionID = await createSession(local, "Delayed-Queue-PreExpand")
-    const tui = createTui(local, sessionID, "dq-pre-expand", { width: 180, height: 48 })
+    const tui = await createTui(local, sessionID, "dq-pre-expand", { width: 180, height: 48 })
     try {
       await readyTui(tui, "Delayed-Queue-PreExpand")
       const expanded = "DQ_PRE_EXPAND_QUESTION\n\n---\n\nDQ_PRE_EXPAND_SUFFIX"
@@ -248,11 +248,11 @@ test("expands a slash command before queueing it from the composer", async () =>
 })
 
 test("ctrl+p pauses the whole queue without opening the command palette", async () => {
-  let tui: ReturnType<typeof createTui> | undefined
+  let tui: Tui | undefined
   try {
     await writeFile(path.join(e2e.configDirectory, "cli.json"), cliConfig("ctrl+p"))
     const sessionID = await createSession(e2e, "Delayed-Queue-Pause")
-    const ui = createTui(e2e, sessionID, "delayed-queue-pause", { width: 180, height: 48 })
+    const ui = await createTui(e2e, sessionID, "delayed-queue-pause", { width: 180, height: 48 })
     tui = ui
     await readyTui(ui, "Delayed-Queue-Pause")
     fixture(e2e, "E2E_DQ_PAUSE_HELD", "PAUSE_HELD_OK")
@@ -283,7 +283,7 @@ test("ctrl+p pauses the whole queue without opening the command palette", async 
 
 test("deleting the last pending message closes the panel", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-Delete-Last")
-  const tui = createTui(e2e, sessionID, "delayed-queue-delete-last", { width: 180, height: 48 })
+  const tui = await createTui(e2e, sessionID, "delayed-queue-delete-last", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Delete-Last")
     const release = await hold(tui, "E2E_DQ_LAST_BEGIN", "LAST_BEGIN_OK")
@@ -307,7 +307,7 @@ test("deleting the last pending message closes the panel", async () => {
 
 test("waits for a background shell before delivering in the TUI", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-Background-TUI")
-  const tui = createTui(e2e, sessionID, "delayed-queue-background", { width: 180, height: 48 })
+  const tui = await createTui(e2e, sessionID, "delayed-queue-background", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Background-TUI")
     const bgMarker = path.join(e2e.workspace, `dq-tui-bg-${crypto.randomUUID()}.marker`)
@@ -344,7 +344,7 @@ test("waits for a background shell before delivering in the TUI", async () => {
 
 test("pauses after manual interrupt and resumes after the next prompt", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-Interrupt-TUI")
-  const tui = createTui(e2e, sessionID, "delayed-queue-interrupt", { width: 180, height: 48 })
+  const tui = await createTui(e2e, sessionID, "delayed-queue-interrupt", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Interrupt-TUI")
     fixture(e2e, "E2E_DQ_TUI_RESUME", "RESUME_TUI_OK")

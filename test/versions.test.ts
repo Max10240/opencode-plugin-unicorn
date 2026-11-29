@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { assertPluginVersions, checkPluginVersions } from "../scripts/check-versions.mjs"
@@ -48,10 +48,13 @@ test("dependency synchronization follows a version bump without changing unrelat
     await syncPluginDependencies(root)
     expect(await readFile(file, "utf8")).toBe(original.replace('"^1"', '"1.0.9"'))
     expect((await checkPluginVersions(root)).version).toBe(child.version)
-    const before = await stat(file)
-    await Bun.sleep(10)
+    // Pin mtime to a known old value so a rewrite is observable regardless of filesystem timestamp
+    // resolution; no elapsed-time guard is needed.
+    const pinned = new Date(1_000_000)
+    await utimes(file, pinned, pinned)
+    expect((await stat(file)).mtimeMs).toBe(1_000_000)
     await syncPluginDependencies(root)
-    expect((await stat(file)).mtimeMs).toBe(before.mtimeMs)
+    expect((await stat(file)).mtimeMs).toBe(1_000_000)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 

@@ -158,7 +158,7 @@ async function waitFor(app: Awaited<ReturnType<typeof render>>, check: () => boo
   while (Date.now() < deadline) {
     await app.flush()
     if (check()) return
-    await Bun.sleep(5)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   throw new Error(`${message}\n${app.captureCharFrame()}`)
 }
@@ -274,7 +274,6 @@ test("invalid duration and cooldown inputs show errors and enter is guarded", as
     await waitFor(app, () => app.captureCharFrame().includes("not a valid duration"), "duration error missing")
     await waitFor(app, () => app.captureCharFrame().includes("not a valid duration"), "cooldown error missing")
     command(harness, "Start infinite loop")
-    await Bun.sleep(50)
     await app.flush()
     expect(harness.calls).toEqual(["status:session-1", "list"])
   } finally {

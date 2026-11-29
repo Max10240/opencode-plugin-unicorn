@@ -102,7 +102,7 @@ async function waitFor(app: Awaited<ReturnType<typeof render>>, check: () => boo
   while (Date.now() < deadline) {
     await app.flush()
     if (check()) return
-    await Bun.sleep(5)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   throw new Error(`${message}\n${app.captureCharFrame()}`)
 }

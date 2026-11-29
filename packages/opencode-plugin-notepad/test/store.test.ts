@@ -10,9 +10,11 @@ function folder(name: string) {
 
 function createStore() {
   let data: unknown
+  let time = 1_000
   const store = new NoteStore(
     async () => data,
     async (value) => { data = value },
+    () => time++,
   )
   return { store, data: () => data }
 }
@@ -22,7 +24,6 @@ test("folder notes stay in their folder and global notes are visible everywhere"
   const a = folder("a")
   const b = folder("b")
   const local = await store.add({ text: "inside a", scope: "folder", directory: a })
-  await Bun.sleep(2)
   const global = await store.add({ text: "everywhere", scope: "global", directory: a })
 
   expect((await store.list(a)).map((note) => note.id)).toEqual([global.id, local.id])
@@ -35,7 +36,6 @@ test("session notes stay in their session", async () => {
   const { store } = createStore()
   const directory = folder("session")
   const mine = await store.add({ text: "mine", scope: "session", directory, session: "session-a" })
-  await Bun.sleep(2)
   const other = await store.add({ text: "other", scope: "session", directory, session: "session-b" })
 
   expect((await store.list(directory, "session-a")).map((note) => note.id)).toEqual([mine.id])
@@ -51,7 +51,6 @@ test("pinned notes are created pinned and sorted first", async () => {
   const { store } = createStore()
   const a = folder("a")
   const pinned = await store.add({ text: "pinned", scope: "folder", directory: a, pinned: true })
-  await Bun.sleep(2)
   const normal = await store.add({ text: "normal", scope: "folder", directory: a })
   expect(pinned.pinned).toBe(true)
   expect((await store.list(a)).map((note) => note.id)).toEqual([pinned.id, normal.id])
@@ -61,7 +60,6 @@ test("updates, deletion, and ordering are durable", async () => {
   const { store, data } = createStore()
   const a = folder("a")
   const first = await store.add({ text: "first", scope: "folder", directory: a })
-  await Bun.sleep(2)
   const second = await store.add({ text: "second", scope: "folder", directory: a })
   expect((await store.list(a)).map((note) => note.id)).toEqual([second.id, first.id])
 

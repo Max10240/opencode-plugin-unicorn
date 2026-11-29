@@ -41,7 +41,7 @@ test.serial("show_img opens a multi-image gallery and switches with arrow keys",
     expect(part.state.status).toBe("completed")
     expect(part.state.metadata.imagePreviews).toHaveLength(2)
 
-    const tui = createTui(e2e, sessionID, "show-img-multi", { width: 160, height: 48 })
+    const tui = await createTui(e2e, sessionID, "show-img-multi", { width: 160, height: 48 })
     try {
       await tui.waitFor("Show-Img-Multi", "the TUI did not start")
       await tui.waitFor("Image preview: multi-png.png", "the multi-image preview did not render")

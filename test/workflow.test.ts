@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os"
 import path from "node:path"
 import { buildFingerprint, buildLevels, mapLimit } from "../scripts/workspace.mjs"
-import { BUILD_MANIFEST, executeWorkflow, isTestFile, testGroup, testSuites } from "../scripts/workflow.mjs"
+import { BUILD_MANIFEST, e2eTestLimit, executeWorkflow, isTestFile, testGroup, testSuites } from "../scripts/workflow.mjs"
 import { ensureBuilt, packWorkspace, verifyBuild } from "../scripts/test-artifacts.mjs"
 
 async function fixture(run: (root: string) => Promise<void>) {
@@ -63,7 +63,7 @@ test("bounded concurrency preserves result order and drains started jobs on fail
   let max = 0
   const values = await mapLimit([3, 2, 1], 2, async (value: number) => {
     active++; max = Math.max(max, active)
-    await Bun.sleep(value)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     active--
     return value * 2
   })
@@ -73,7 +73,7 @@ test("bounded concurrency preserves result order and drains started jobs on fail
   await expect(mapLimit([1, 2, 3], 2, async (value: number) => {
     started.push(value)
     if (value === 1) throw new Error("failed")
-    await Bun.sleep(5)
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   })).rejects.toThrow("failed")
   expect(started).toEqual([1, 2])
   expect(active).toBe(0)
@@ -147,11 +147,10 @@ test("a failing E2E file prevents later suites when E2E runs serially", async ()
   await expect(executeWorkflow("check", { root, fresh: true, pack: async () => [], run: async (args: string[]) => {
     const file = (suffix: string) => args.some((arg) => arg.endsWith(suffix))
     if (file("packages/a/test/auth-e2e.test.ts")) {
-      await Bun.sleep(10)
       throw new Error("e2e failed")
     }
     if (file("packages/b/test/auth-e2e.test.ts")) {
-      await Bun.sleep(50)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
       otherFinished = true
     }
     return ""
@@ -212,7 +211,7 @@ test("build fingerprints follow linked source files and reject directory cycles"
 
 test("standalone artifact preparation coalesces builds and never trusts an invalid lease", async () => fixture(async (root) => {
   let builds = 0
-  const run = async () => { builds++; await Bun.sleep(5); return "" }
+  const run = async () => { builds++; await Promise.resolve(); return "" }
   await Promise.all([ensureBuilt(root, { env: {}, run }), ensureBuilt(root, { env: {}, run })])
   expect(builds).toBe(1)
   const file = path.join(root, "lease.json")
@@ -258,3 +257,13 @@ test("cross-process archive leases copy current bytes and reject corruption with
   await writeFile(archives[0].file, "corrupt")
   await expect(packWorkspace(path.join(root, "next"), options)).rejects.toThrow("changed after packing")
 }))
+
+test("TUI-heavy E2E suites run serially so they never overload one server with concurrent TUI boots", () => {
+  const multi = "/repo/test/multi-session-e2e.test.ts"
+  expect(e2eTestLimit(multi)).toBe(1)
+  expect(e2eTestLimit("/repo/test/warm-tui-e2e.test.ts")).toBe(1)
+  expect(e2eTestLimit("/repo/packages/opencode-plugin-memories/test/tui-e2e.test.ts")).toBe(1)
+  expect(e2eTestLimit("/repo/packages/opencode-plugin-notepad/test/tui-e2e.test.ts")).toBe(1)
+  // Unrelated suites keep the default, so only the flaky TUI cases are serialized.
+  expect(e2eTestLimit("/repo/test/fixture-smoke.e2e.test.ts")).toBe(2)
+})

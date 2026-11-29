@@ -124,9 +124,9 @@ test("sessions in different folders consume only their own delayed messages", as
   const sessionA = await createSession(folderA, "Multi-Session-A")
   const sessionB = await createSession(folderB, "Multi-Session-B")
   const bystander = await createSession(folderA, "Multi-Session-Bystander-A")
-  const tuiA = createTui(e2e, sessionA, "multi-session-a", { width: 160, height: 48, directory: folderA })
-  const tuiB = createTui(e2e, sessionB, "multi-session-b", { width: 160, height: 48, directory: folderB })
-  const tuiBystander = createTui(e2e, bystander, "multi-session-bystander-a", { width: 160, height: 48, directory: folderA })
+  const tuiA = await createTui(e2e, sessionA, "multi-session-a", { width: 160, height: 48, directory: folderA })
+  const tuiB = await createTui(e2e, sessionB, "multi-session-b", { width: 160, height: 48, directory: folderB })
+  const tuiBystander = await createTui(e2e, bystander, "multi-session-bystander-a", { width: 160, height: 48, directory: folderA })
   try {
     await Promise.all([
       readyTui(tuiA, "Multi-Session-A"),
@@ -230,7 +230,7 @@ test("a cross-folder message reaches only its target and keeps the review suffix
   const sender = await createSession(folderA, "Multi-Session-Sender")
   const bystander = await createSession(folderA, "Multi-Session-Bystander")
   const target = await createSession(folderB, "Multi-Session-Target")
-  const tui = createTui(e2e, target, "multi-session-target", { width: 160, height: 48, directory: folderB })
+  const tui = await createTui(e2e, target, "multi-session-target", { width: 160, height: 48, directory: folderB })
   try {
     await readyTui(tui, "Multi-Session-Target")
     const releaseTarget = await hold(target, folderB, "MULTI_TARGET_BUSY")

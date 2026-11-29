@@ -92,7 +92,17 @@ test("records approval when the registry confirms the link", async () => {
   })
   try {
     child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
-    await Bun.sleep(30)
+    // Wait for the approval to be recorded before ending the process; ending it first closes the
+    // monitor and the approval would never be observed.
+    const eventsFile = file
+    const deadline = Date.now() + 2_000
+    let recorded = ""
+    while (Date.now() < deadline) {
+      recorded = await readFile(eventsFile, "utf8").catch(() => "")
+      if (recorded.includes('"type":"approved"')) break
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+    expect(recorded).toContain('"type":"approved"')
     child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
     child.emit("close", 0, null)
     await pending
