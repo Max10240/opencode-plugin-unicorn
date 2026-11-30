@@ -2,7 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { openDB, resolveDBPath, type DB } from "./db.js"
+import { latestCompactionSeq, openDB, resolveDBPath, type DB } from "./db.js"
 import { renderRecall } from "./format.js"
 import { cleanupTempImages, clearImageCache, recoverImage } from "./images.js"
 import { buildSnapshot } from "./reader.js"
@@ -63,6 +63,21 @@ export async function setupRecall(context: Context) {
   const maxTurns = Math.max(limit, injectLimit, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
   void cleanupTempImages(options)
   const statuses = new Map<string, RecallStatus>()
+  const statusKey = (sessionID: string) => `recall:status:${sessionID}`
+  const readStatus = async (sessionID: string): Promise<RecallStatus | undefined> => {
+    const cached = statuses.get(sessionID)
+    if (cached) return cached
+    try {
+      const raw = await context.storage?.get(statusKey(sessionID))
+      if (typeof raw !== "object" || raw === null) return undefined
+      const status = raw as RecallStatus
+      if (typeof status.compactionSeq !== "number") return undefined
+      statuses.set(sessionID, status)
+      return status
+    } catch {
+      return undefined
+    }
+  }
 
   const importantSeqs = async (sessionID: string): Promise<Set<number>> => {
     if (strategy !== "important" || typeof context.session.instructions.entry.list !== "function") return new Set()
@@ -89,28 +104,37 @@ export async function setupRecall(context: Context) {
     })
   }
 
-  const injectedText = async (sessionID: string): Promise<string | undefined> => {
+  const injectedText = async (sessionID: string, skipNewest = false): Promise<string | undefined> => {
     const connection = await database()
     if (!connection) return undefined
     const snapshot = buildSnapshot(connection, sessionID, maxTurns)
     const important = await importantSeqs(sessionID)
-    const turns = selectInjectedTurns(snapshot, important, strategy, injectLimit)
+    const selected = selectInjectedTurns(snapshot, important, strategy, injectLimit)
+    // The newest turn is the prompt already present in the current request.
+    const turns = skipNewest ? selected.slice(1) : selected
     return renderRecall(
       { ...snapshot, turns },
       { limit: injectLimit, maxChars: options.maxChars, maxTextChars: options.maxTextChars, recallToolHint: options.exposeRecallTool === true },
     )
   }
 
-  const recordStatus = (sessionID: string, text: string) => {
-    statuses.set(sessionID, {
+  const recordStatus = async (sessionID: string, text: string, compactionSeq = statuses.get(sessionID)?.compactionSeq ?? 0) => {
+    const status: RecallStatus = {
       sessionID,
       updatedAt: Date.now(),
+      compactionSeq,
       turns: (text.match(/--- \[U\d+\]/g) ?? []).length,
       chars: text.length,
       estimatedTokens: Math.ceil(text.length / 4),
       images: new Set(text.match(/Image-U\d+\.\d+/g) ?? []).size,
       strategy,
-    })
+    }
+    statuses.set(sessionID, status)
+    try {
+      await context.storage?.set(statusKey(sessionID), status as never)
+    } catch {
+      // Persistence is best-effort; memory still prevents repeats in this process.
+    }
   }
 
   const hasImageTool = (await context.tool.list()).some((tool) => tool.name === IMAGE_TOOL)
@@ -174,9 +198,10 @@ export async function setupRecall(context: Context) {
           name: "recall.status",
           description: "Show recall injection status for this session",
           execute: async ({ sessionID }) => {
-            const status = statuses.get(sessionID) ?? {
+            const status = (await readStatus(sessionID)) ?? {
               sessionID,
               updatedAt: 0,
+              compactionSeq: 0,
               turns: 0,
               chars: 0,
               estimatedTokens: 0,
@@ -202,27 +227,12 @@ export async function setupRecall(context: Context) {
     : undefined
 
   const abort = new AbortController()
-  // The runner awaits this hook before the compaction model request, so the instruction is
-  // guaranteed to be visible to the first continuation after compaction.
-  const compactionHook = await context.session.hook("compaction", async (input) => {
-    try {
-      if (!owns(context, await context.session.get({ sessionID: input.sessionID }))) return
-      const text = await injectedText(input.sessionID)
-      if (text) {
-        await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
-        recordStatus(input.sessionID, text)
-      }
-    } catch {
-      // The ended event remains a fallback.
-    }
-  })
-
   const watcher = (async () => {
     while (!abort.signal.aborted) {
       try {
         for await (const event of context.event.subscribe({
           signal: abort.signal,
-          types: ["session.compaction.ended", "session.revert.committed", "session.forked", "session.deleted"],
+          types: ["session.forked", "session.deleted"],
         })) {
           if (abort.signal.aborted) break
           const data = (event as { data?: { sessionID?: string } }).data
@@ -234,22 +244,18 @@ export async function setupRecall(context: Context) {
               if (eventDirectory && eventDirectory !== context.location.directory) continue
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               statuses.delete(sessionID)
+              await context.storage?.remove(statusKey(sessionID)).catch(() => undefined)
               clearImageCache(sessionID)
               const root = options.tempDir ?? path.join(requireTemp(), "opencode-recall-images")
               await fs.rm(path.join(root, sessionID.replace(/[^a-zA-Z0-9._-]/g, "_")), { recursive: true, force: true }).catch(() => undefined)
               continue
             }
             if (!owns(context, await context.session.get({ sessionID }))) continue
-            if (event.type === "session.compaction.ended" || event.type === "session.revert.committed") {
-              const text = await injectedText(sessionID)
-              if (text) {
-                await context.session.instructions.entry.put({ sessionID, key: INSTRUCTION_KEY, value: text })
-                recordStatus(sessionID, text)
-              }
-            } else if (event.type === "session.forked") {
+            if (event.type === "session.forked") {
               // A fork inherits instruction entries; the child must not inherit the parent's recall.
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               statuses.delete(sessionID)
+              await context.storage?.remove(statusKey(sessionID)).catch(() => undefined)
               clearImageCache(sessionID)
             }
           } catch {
@@ -267,6 +273,22 @@ export async function setupRecall(context: Context) {
   const hook = await context.session.hook("context", async (input) => {
     const connection = await database()
     if (!connection) return
+    // Only a completed compaction changes the instruction. Background precompute never emits one,
+    // and this runs before the first request after the compaction.
+    try {
+      const seq = latestCompactionSeq(connection, input.sessionID)
+      const previous = await readStatus(input.sessionID)
+      if (seq > 0 && seq !== previous?.compactionSeq && owns(context, await context.session.get({ sessionID: input.sessionID }))) {
+        const text = await injectedText(input.sessionID, true)
+        if (text) {
+          await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
+          await recordStatus(input.sessionID, text, seq)
+          ;(input.system as { type: "text"; text: string }[]).push({ type: "text", text })
+        }
+      }
+    } catch {
+      // Keep the request working if the check fails.
+    }
     try {
       const snapshot = buildSnapshot(connection, input.sessionID, DEFAULT_MAX_TURNS)
       const byText = new Map<string, (typeof snapshot.turns)[number]>()
@@ -299,7 +321,6 @@ export async function setupRecall(context: Context) {
     hook.dispose()
     toolRegistration.dispose()
     commandRegistration?.dispose()
-    compactionHook.dispose()
     clearImageCache()
     void watcher
     db?.close()

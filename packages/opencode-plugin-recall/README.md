@@ -4,6 +4,8 @@ Restores recent conversation context after compaction. Reads the complete, uncom
 
 ## Injection policy
 
+- `recall.messages` is rewritten only after a completed compaction, on the first request that follows it. Ordinary prompts, background pre-compaction summaries and reverts do not rewrite it.
+
 - By default the newest **50 user turns** are injected after compaction. The rendered block is capped at **50,000 characters** (`maxChars`).
 - No history is dropped to avoid duplication with Important memories. The injected text explicitly notes that repeated turns are the same past events, not new work.
 - `strategy: "important"` is an opt-in mode that injects only turns curated into Important memories; the default `"recent"` injects the newest turns regardless of curation.

@@ -73,6 +73,7 @@ export type RecallOptions = {
 export type RecallStatus = {
   readonly sessionID: string
   readonly updatedAt: number
+  readonly compactionSeq: number
   readonly turns: number
   readonly chars: number
   readonly estimatedTokens: number

@@ -142,3 +142,12 @@ export function imageBytes(db: DB, ref: ImageRef): { bytes: Uint8Array; mime: st
   }
   return undefined
 }
+
+/** Seq of the newest completed compaction, or 0 when the session has never compacted. */
+export function latestCompactionSeq(db: DB, sessionID: string): number {
+  const row = db.query(
+    "SELECT seq FROM session_message WHERE session_id = ? AND type = 'compaction' AND json_extract(data, '$.status') = 'completed' ORDER BY seq DESC LIMIT 1",
+    sessionID,
+  )[0]
+  return row ? Number(row.seq) : 0
+}

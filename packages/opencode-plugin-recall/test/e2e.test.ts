@@ -6,6 +6,12 @@ import { api, createSession, prompt } from "../../opencode-plugin-show-img/test/
 
 setDefaultTimeout(120_000)
 
+function injectedBlock(probe: { messages: readonly unknown[] }): string {
+  const message = (probe.messages as Array<{ role?: string; content?: unknown }>).find((entry) =>
+    entry.role === "system" && typeof entry.content === "string" && entry.content.includes("## Recalled conversation before compaction"))
+  return typeof message?.content === "string" ? message.content : ""
+}
+
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 type Scenario = { name: string; turns: number; compactions: number; imageAt?: number }
@@ -83,10 +89,9 @@ test("restore after one, two, three, and many compactions with small and large p
       // Each seeded turn writes 3 messages (user, assistant, idle); this is the third-newest
       // user turn, which must be inside the injected window.
       expect(serialized).toContain(`--- [U${scenario.turns * 3 - 8}]`)
-      const start = serialized.indexOf("## Recalled conversation before compaction")
-      const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+      const injected = injectedBlock(probe!)
       expect(injected).not.toContain("SECRET")
-      const anchors = serialized.match(/--- \[U\d+\]/g) ?? []
+      const anchors = injected.match(/--- \[U\d+\]/g) ?? []
       expect(anchors.length).toBeLessThanOrEqual(50)
       if (scenario.turns <= 50) expect(anchors.length).toBe(scenario.turns)
       if (scenario.imageAt !== undefined) {
@@ -161,8 +166,7 @@ test("single oversized user message cannot blow past the injected budget", async
       .at(-1)
     expect(probe).toBeDefined()
     const serialized = JSON.stringify(probe!.messages)
-    const start = serialized.indexOf("## Recalled conversation before compaction")
-    const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+    const injected = injectedBlock(probe!)
     expect(injected.length).toBeLessThanOrEqual(50_000 + 500)
     expect(injected).toContain("…")
   } finally {
@@ -197,8 +201,7 @@ test("revert removes a memory from the injected recall block", async () => {
       .at(-1)
     expect(probe).toBeDefined()
     const serialized = JSON.stringify(probe!.messages)
-    const start = serialized.indexOf("## Recalled conversation before compaction")
-    const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+    const injected = injectedBlock(probe!)
     expect(injected).not.toContain("REVERT_ME")
     expect(injected).not.toContain("REVERT_REPLY")
   } finally {
@@ -231,8 +234,7 @@ test("real compaction boundary keeps pre-compaction turns in the injected block"
       .at(-1)
     expect(probe).toBeDefined()
     const serialized = JSON.stringify(probe!.messages)
-    const start = serialized.indexOf("## Recalled conversation before compaction")
-    const injected = serialized.slice(start, serialized.indexOf("</context>", start))
+    const injected = injectedBlock(probe!)
     expect(injected).toContain("PRE_COMPACT_MARK")
     expect(injected).toContain("PRE_COMPACT_REPLY")
   } finally {
@@ -269,16 +271,49 @@ test("recall instruction is written only by compaction and before the first cont
 
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+
+    // The update happens on the first request after the compaction, before that request is sent.
+    await prompt(e2e, sessionID, "ORDER_AFTER_COMPACT")
     const after = await api<{ data: Array<{ key: string }> }>(e2e, entriesPath)
     expect(after.data.some((entry) => entry.key === "recall.messages")).toBe(true)
-
-    // The instruction is already attached when the next conversation starts.
-    await prompt(e2e, sessionID, "ORDER_AFTER_COMPACT")
     const continuation = e2e.proxy.requests
       .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ORDER_AFTER_COMPACT"))
       .at(-1)
     expect(continuation).toBeDefined()
-    expect(JSON.stringify(continuation!.messages)).toContain("Recalled conversation before compaction")
+    expect(injectedBlock(continuation!)).toContain("Recalled conversation before compaction")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("recall entry changes only after compaction, survives a server restart unchanged", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+    pluginOptions: { recall: { refreshMs: 1 } },
+  })
+  try {
+    const sessionID = await createSession(e2e, "Recall-Stability")
+    for (let index = 0; index < 6; index++) await prompt(e2e, sessionID, `STABILITY_${index}`)
+    const entriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
+    const read = async () => {
+      const result = await api<{ data: Array<{ key: string; value?: unknown }> }>(e2e, entriesPath)
+      return result.data.find((entry) => entry.key === "recall.messages")?.value
+    }
+    const hash = (value: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(value)).digest("hex")
+
+    expect(await read()).toBeUndefined()
+    await api(e2e, `/api/session/${sessionID}/compact`, {})
+    await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+    await prompt(e2e, sessionID, "STABILITY_AFTER_COMPACT")
+    const first = await read()
+    expect(first).toBeDefined()
+
+    for (let index = 0; index < 5; index++) await prompt(e2e, sessionID, `STABILITY_AFTER_${index}`)
+    expect(hash(await read())).toBe(hash(first))
+
+    await e2e.restart()
+    await prompt(e2e, sessionID, "STABILITY_AFTER_RESTART")
+    expect(hash(await read())).toBe(hash(first))
   } finally {
     await e2e.close()
   }
