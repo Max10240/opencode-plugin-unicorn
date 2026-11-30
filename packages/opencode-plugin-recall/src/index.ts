@@ -10,7 +10,6 @@ import { selectInjectedTurns } from "./strategy.js"
 import {
   DEFAULT_INJECT_LIMIT,
   DEFAULT_MAX_TURNS,
-  DEFAULT_REFRESH_MS,
   DEFAULT_LIMIT,
   INSTRUCTION_KEY,
   MAX_LIMIT,
@@ -62,7 +61,6 @@ export async function setupRecall(context: Context) {
   const injectLimit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(options.injectLimit ?? DEFAULT_INJECT_LIMIT)))
   const strategy: InjectionStrategy = options.strategy ?? "recent"
   const maxTurns = Math.max(limit, injectLimit, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
-  const refreshMs = Math.max(1, Math.floor(options.refreshMs ?? DEFAULT_REFRESH_MS))
   void cleanupTempImages(options)
   const statuses = new Map<string, RecallStatus>()
 
@@ -204,6 +202,21 @@ export async function setupRecall(context: Context) {
     : undefined
 
   const abort = new AbortController()
+  // The runner awaits this hook before the compaction model request, so the instruction is
+  // guaranteed to be visible to the first continuation after compaction.
+  const compactionHook = await context.session.hook("compaction", async (input) => {
+    try {
+      if (!owns(context, await context.session.get({ sessionID: input.sessionID }))) return
+      const text = await injectedText(input.sessionID)
+      if (text) {
+        await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
+        recordStatus(input.sessionID, text)
+      }
+    } catch {
+      // The ended event remains a fallback.
+    }
+  })
+
   const watcher = (async () => {
     while (!abort.signal.aborted) {
       try {
@@ -254,18 +267,6 @@ export async function setupRecall(context: Context) {
   const hook = await context.session.hook("context", async (input) => {
     const connection = await database()
     if (!connection) return
-    const previous = statuses.get(input.sessionID)
-    if (previous && Date.now() - previous.updatedAt > refreshMs) {
-      try {
-        const text = await injectedText(input.sessionID)
-        if (text) {
-          await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
-          recordStatus(input.sessionID, text)
-        }
-      } catch {
-        // Refresh is best-effort.
-      }
-    }
     try {
       const snapshot = buildSnapshot(connection, input.sessionID, DEFAULT_MAX_TURNS)
       const byText = new Map<string, (typeof snapshot.turns)[number]>()
@@ -298,6 +299,7 @@ export async function setupRecall(context: Context) {
     hook.dispose()
     toolRegistration.dispose()
     commandRegistration?.dispose()
+    compactionHook.dispose()
     clearImageCache()
     void watcher
     db?.close()

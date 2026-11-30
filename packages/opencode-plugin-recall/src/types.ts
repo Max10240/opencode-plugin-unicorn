@@ -63,6 +63,7 @@ export type RecallOptions = {
   readonly maxChars?: number
   readonly maxArgChars?: number
   readonly maxTextChars?: number
+  /** @deprecated Ignored: updates happen only on compaction/revert/fork. */
   readonly refreshMs?: number
   readonly tempTTLms?: number
   readonly exposeRecallTool?: boolean

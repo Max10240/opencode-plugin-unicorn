@@ -239,3 +239,47 @@ test("real compaction boundary keeps pre-compaction turns in the injected block"
     await e2e.close()
   }
 })
+
+test("recall instruction is written only by compaction and before the first continuation", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+    // A tiny refresh value proves ordinary prompts do not trigger an instruction update.
+    pluginOptions: { recall: { refreshMs: 1 } },
+  })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Order-Base")
+    await prompt(e2e, baseSession, "ORDER_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_order", title: "Recall-Order" },
+      messages: [
+        { ...user, id: "msg_order_1", time: { created: 1000 }, text: "ORDER_PRE_COMPACT" },
+        { ...assistant, id: "msg_order_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "ORDER_REPLY" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await prompt(e2e, sessionID, "ORDER_FIRST")
+    await prompt(e2e, sessionID, "ORDER_SECOND")
+    const entriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
+    const before = await api<{ data: Array<{ key: string }> }>(e2e, entriesPath)
+    expect(before.data.some((entry) => entry.key === "recall.messages")).toBe(false)
+
+    await api(e2e, `/api/session/${sessionID}/compact`, {})
+    await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+    const after = await api<{ data: Array<{ key: string }> }>(e2e, entriesPath)
+    expect(after.data.some((entry) => entry.key === "recall.messages")).toBe(true)
+
+    // The instruction is already attached when the next conversation starts.
+    await prompt(e2e, sessionID, "ORDER_AFTER_COMPACT")
+    const continuation = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ORDER_AFTER_COMPACT"))
+      .at(-1)
+    expect(continuation).toBeDefined()
+    expect(JSON.stringify(continuation!.messages)).toContain("Recalled conversation before compaction")
+  } finally {
+    await e2e.close()
+  }
+})
