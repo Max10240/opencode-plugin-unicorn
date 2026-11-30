@@ -438,6 +438,7 @@ export async function release({
   args = [],
   run = runCommand,
   fetchImpl = fetch,
+  login = ensureNpmLogin,
   log = (...values) => console.error(...values),
   ...overrides
 } = {}) {
@@ -479,7 +480,12 @@ export async function release({
     registry: options.registry ?? DEFAULT_REGISTRY,
     authEventFile: process.env.RELEASE_AUTH_EVENT_FILE,
   })
-  if (!ci) await ensureNpmLogin({ registry: options.registry, run, authRun, log })
+  if (!ci) {
+    // A web login can take longer than npm's short session window. It must not block the release:
+    // npm publish performs its own web authorization, which is what actually grants publish rights.
+    await login({ registry: options.registry, run, authRun, log })
+      .catch((error) => log(`[release] login did not complete; publish will request authorization: ${error instanceof Error ? error.message : String(error)}`))
+  }
 
   if (ci) {
     const result = await triggerCi({ root, target: resolved.target, stage, run })
