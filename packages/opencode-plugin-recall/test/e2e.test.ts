@@ -307,6 +307,13 @@ test("recall entry changes only after compaction, survives a server restart unch
     await prompt(e2e, sessionID, "STABILITY_AFTER_COMPACT")
     const first = await read()
     expect(first).toBeDefined()
+    const firstRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("STABILITY_AFTER_COMPACT"))
+      .at(-1)
+    expect(firstRequest).toBeDefined()
+    expect(firstRequest!.messages.filter((message: any) =>
+      message.role === "system" && typeof message.content === "string" &&
+      message.content.includes("## Recalled conversation before compaction")).length).toBe(1)
 
     for (let index = 0; index < 5; index++) await prompt(e2e, sessionID, `STABILITY_AFTER_${index}`)
     expect(hash(await read())).toBe(hash(first))

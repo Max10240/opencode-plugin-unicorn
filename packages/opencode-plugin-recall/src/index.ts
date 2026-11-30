@@ -283,7 +283,18 @@ export async function setupRecall(context: Context) {
         if (text) {
           await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
           await recordStatus(input.sessionID, text, seq)
-          ;(input.system as { type: "text"; text: string }[]).push({ type: "text", text })
+          // Replace the instruction part built from the previous value; appending would duplicate it.
+          const parts = input.system as { type: "text"; text: string; metadata?: Record<string, any> }[]
+          const existing = parts.find((part) => {
+            const key = part.metadata?.experimental?.instructions?.key
+            return key === INSTRUCTION_KEY || (typeof key === "string" && key.endsWith(`/${INSTRUCTION_KEY}`))
+          })
+          if (existing) {
+            existing.text = text
+            if (existing.metadata?.experimental?.instructions) existing.metadata.experimental.instructions.text = text
+          } else {
+            parts.push({ type: "text", text })
+          }
         }
       }
     } catch {
