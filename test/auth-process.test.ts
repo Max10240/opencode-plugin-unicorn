@@ -98,6 +98,30 @@ test("records approval and resolution from the command result", async () => {
   }
 })
 
+test("advertises the short publish approval window", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "auth-ttl-"))
+  const file = path.join(root, "auth-events.jsonl")
+  const child = fakeChild()
+  const pending = runWithAuthLinks(["npm", "publish", "file.tgz"], {
+    spawnImpl: () => child,
+    authEventFile: file,
+    log: () => {},
+    authTimeoutMs: 10 * 60_000,
+  })
+  try {
+    const started = Date.now()
+    child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
+    const events = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    const auth = events.find((event) => event.type === "auth")
+    expect(Date.parse(auth.expiresAt) - started).toBeLessThanOrEqual(61_000)
+    child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
+    child.emit("close", 0, null)
+    await pending
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("passes every command argument to the expect driver", () => {
   const invocation = expectCommand(["npm", "publish", "it's.tgz"])
   expect(invocation.command).toBe("expect")

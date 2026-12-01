@@ -10,6 +10,8 @@ const AUTH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const EXIT_MARKER = /__AUTH_EXIT__\s+(-?\d+)/
 const DEFAULT_AUTH_TIMEOUT_MS = 5 * 60_000 + 30_000
 const AUTH_EXPIRY_WARNING_MS = 60_000
+// npm expires a publish approval (/auth/cli/<id>) in about a minute; only the login link lives longer.
+const PUBLISH_AUTH_TTL_MS = 60_000
 
 function positiveNumber(value, fallback) {
   const number = Number(value)
@@ -153,19 +155,21 @@ export function runWithAuthLinks(args, {
     // first 200 consumes the approval. Never poll it here or we steal the credential npm needs
     // and its publish dies with a 404. Only track the local expiry window and let the child
     // report the actual result.
-    const trackAuth = (url) => {
-      const monitor = { url, deadline: now() + authTimeoutMs, closed: false }
+    const trackAuth = (url, timeoutMs) => {
+      const monitor = { url, deadline: now() + timeoutMs, closed: false }
       monitors.add(monitor)
-      const warnTimer = setTimeout(() => {
-        expiryTimers.delete(warnTimer)
-        if (!settled && !monitor.closed) log(`[release] Authentication link expires in ${Math.ceil(AUTH_EXPIRY_WARNING_MS / 1000)}s: ${url}`)
-      }, Math.max(0, authTimeoutMs - AUTH_EXPIRY_WARNING_MS))
-      warnTimer.unref?.()
-      expiryTimers.add(warnTimer)
+      if (timeoutMs > AUTH_EXPIRY_WARNING_MS) {
+        const warnTimer = setTimeout(() => {
+          expiryTimers.delete(warnTimer)
+          if (!settled && !monitor.closed) log(`[release] Authentication link expires in ${Math.ceil(AUTH_EXPIRY_WARNING_MS / 1000)}s: ${url}`)
+        }, Math.max(0, timeoutMs - AUTH_EXPIRY_WARNING_MS))
+        warnTimer.unref?.()
+        expiryTimers.add(warnTimer)
+      }
       const expiryTimer = setTimeout(() => {
         expiryTimers.delete(expiryTimer)
         if (!settled && !monitor.closed) failAuth(url, "timeout")
-      }, authTimeoutMs)
+      }, timeoutMs)
       expiryTimer.unref?.()
       expiryTimers.add(expiryTimer)
     }
@@ -206,9 +210,12 @@ export function runWithAuthLinks(args, {
       for (const url of extractAuthUrls(output)) {
         if (seen.has(url)) continue
         seen.add(url)
-        const expiresAt = new Date(now() + authTimeoutMs).toISOString()
+        // Publish approvals expire server-side in about a minute; do not advertise the long login
+        // window for them or the operator waits too long and the challenge is consumed as expired.
+        const timeoutMs = /\/auth\/cli\//.test(url) ? Math.min(authTimeoutMs, PUBLISH_AUTH_TTL_MS) : authTimeoutMs
+        const expiresAt = new Date(now() + timeoutMs).toISOString()
         const recorded = record({ type: "auth", url, expiresAt })
-        trackAuth(url)
+        trackAuth(url, timeoutMs)
         if (authEventFile && recorded) {
           if (!announced) {
             log("[release] Browser authentication required. Complete it in the browser; the release will continue in the background.")

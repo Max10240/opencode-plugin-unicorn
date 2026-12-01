@@ -101,7 +101,8 @@ process-wide globals.
 - The agent must run the printed resume command immediately after the first command finishes, without waiting for a
   user reply. The resume command is blocking: it prints any further auth URLs and continues waiting until
   authorization and the release finish. Do not rerun `--resume` for each URL.
-- The resumable flow uses `expect` to give npm a pseudo-terminal so it emits web-auth URLs.
+- The resumable flow uses `expect` to give npm a pseudo-terminal so it emits web-auth URLs. Approve a publish
+  authorization link immediately: npm expires `/auth/cli/<id>` in about a minute, while the login link lasts longer.
 - Packages publish in workspace dependency levels, one `npm publish --workspace` batch per level. The next level starts
   after the previous `npm publish` command succeeds; it does not wait for registry propagation. Unicorn is therefore
   published after the dependency packages, without the long visibility wait. `local-publish` also skips the final
