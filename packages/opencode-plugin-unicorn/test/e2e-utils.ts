@@ -386,7 +386,12 @@ export async function createOpenCodeE2E(
 
 async function startMockProvider(): Promise<MockProvider> {
   const mock = new LLMock({ port: 0 })
-  mock.on({ predicate: (request) => JSON.stringify(request.messages).includes(SUMMARY_MARKER) }, { content: COMPACTION_RESPONSE })
+  const compactSummary = (request: { messages?: unknown }) => {
+    const serialized = JSON.stringify(request.messages ?? [])
+    // The first compaction asks for a summary; later ones ask to update the existing checkpoint.
+    return serialized.includes(SUMMARY_MARKER) || serialized.includes("Update the existing checkpoint")
+  }
+  mock.on({ predicate: compactSummary }, { content: COMPACTION_RESPONSE })
   mock.on({ toolCallId: "call_image_gen" }, { content: "E2E_IMAGE_OK" })
   mock.on({ toolCallId: "call_image_edit" }, { content: "E2E_IMAGE_EDIT_OK" })
   mock.on(

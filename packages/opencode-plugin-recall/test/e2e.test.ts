@@ -3,13 +3,24 @@ import fs from "node:fs"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { seedConversation } from "../../../test/fixtures/conversation.js"
 
 setDefaultTimeout(120_000)
 
 function injectedBlock(probe: { messages: readonly unknown[] }): string {
+  const content = (message: { content?: unknown } | undefined) => {
+    if (typeof message?.content === "string") return message.content
+    if (Array.isArray(message?.content)) {
+      return (message.content as Array<{ type?: string; text?: string }>)
+        .filter((part) => part.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("\n")
+    }
+    return ""
+  }
   const message = (probe.messages as Array<{ role?: string; content?: unknown }>).find((entry) =>
-    entry.role === "system" && typeof entry.content === "string" && entry.content.includes("## Recalled conversation before compaction"))
-  return typeof message?.content === "string" ? message.content : ""
+    entry.role === "system" && content(entry).includes("## Recalled conversation before compaction"))
+  return content(message)
 }
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -75,7 +86,14 @@ test("restore after one, two, three, and many compactions with small and large p
         location: { directory: e2e.workspace },
       })
       const sessionID = imported.data.id
-      for (let index = 0; index < scenario.compactions; index++) await compact(e2e, sessionID)
+      for (let index = 0; index < scenario.compactions; index++) {
+        // Work done between rounds must survive the next compaction as well.
+        if (index > 0) await prompt(e2e, sessionID, `RECALL_ROUND_${scenario.name}_${index}`)
+        await compact(e2e, sessionID)
+        const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+        expect(exported.data.messages.filter((message: any) =>
+          message.type === "compaction" && message.status === "completed")).toHaveLength(index + 1)
+      }
       const marker = `RECALL_PROBE_${scenario.name}`
       await prompt(e2e, sessionID, marker)
 
@@ -91,9 +109,13 @@ test("restore after one, two, three, and many compactions with small and large p
       expect(serialized).toContain(`--- [U${scenario.turns * 3 - 8}]`)
       const injected = injectedBlock(probe!)
       expect(injected).not.toContain("SECRET")
+      for (let index = 1; index < scenario.compactions; index++) {
+        expect(injected).toContain(`RECALL_ROUND_${scenario.name}_${index}`)
+      }
       const anchors = injected.match(/--- \[U\d+\]/g) ?? []
       expect(anchors.length).toBeLessThanOrEqual(50)
-      if (scenario.turns <= 50) expect(anchors.length).toBe(scenario.turns)
+      const roundTurns = Math.max(0, scenario.compactions - 1)
+      if (scenario.turns + roundTurns <= 50) expect(anchors.length).toBe(scenario.turns + roundTurns)
       if (scenario.imageAt !== undefined) {
         expect(serialized).toContain(`Image-U${scenario.imageAt * 3 + 1}.0`)
       }
@@ -321,6 +343,56 @@ test("recall entry changes only after compaction, survives a server restart unch
     await e2e.restart()
     await prompt(e2e, sessionID, "STABILITY_AFTER_RESTART")
     expect(hash(await read())).toBe(hash(first))
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("automatic compaction between tool steps carries recall into the continuation", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+    configure: (config) => {
+      // The seeded history fits; the tool result pushes the next step over the ceiling.
+      config.providers.openai.models["gpt-5.6-luna"].limit = { context: 12_000, input: 12_000, output: 4_000 }
+      config.compaction = { auto: true, buffer: 4_000, keep: 2_000 }
+    },
+  })
+  try {
+    const fixture = await seedConversation(e2e, { turns: 8, compactEvery: 0, prefix: "MID" })
+    const file = path.join(e2e.workspace, "mid-context.txt")
+    await fs.promises.writeFile(file, Array.from({ length: 1_900 }, (_, index) => `line-${index}`.padEnd(30, "x")).join("\n"))
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "MID_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: "call_mid_read", name: "read", arguments: JSON.stringify({ path: file }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_mid_read" }, response: { content: "MID_AFTER_TOOL" } })
+    // One prompt starts the turn, the agent calls a tool, and compaction is due on the next step.
+    await prompt(e2e, fixture.sessionID, "MID_PROBE")
+
+    const requests = e2e.proxy.requests
+    const first = requests.findIndex((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("MID_PROBE"))
+    const compaction = requests.findIndex((request, index) => index > first && request.kind === "compaction")
+    const continuation = requests.findIndex(
+      (request, index) => index > compaction && request.kind === "primary" && JSON.stringify(request.messages).includes("MID_PROBE"),
+    )
+    expect(first).toBeGreaterThanOrEqual(0)
+    expect(compaction).toBeGreaterThan(first)
+    expect(continuation).toBeGreaterThan(compaction)
+    // The turn was already running when compaction happened, so the continuation must still recall it.
+    const block = injectedBlock(requests[continuation]!)
+    expect(block).toContain("## Recalled conversation before compaction")
+    expect(block).toContain("MID_USER_")
+    expect(requests[continuation]!.messages.filter((message: any) =>
+      message.role === "system" && typeof message.content === "string" &&
+      message.content.includes("## Recalled conversation before compaction")).length).toBe(1)
+
+    const exported = await api<{ data: { messages: Array<{ type: string; reason?: string; status?: string }> } }>(
+      e2e,
+      `/api/experimental/session/${fixture.sessionID}/export`,
+    )
+    expect(exported.data.messages.filter((message) => message.type === "compaction")).toMatchObject([
+      { status: "completed", reason: "auto" },
+    ])
   } finally {
     await e2e.close()
   }

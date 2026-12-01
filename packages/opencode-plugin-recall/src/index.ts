@@ -128,6 +128,7 @@ export async function setupRecall(context: Context) {
       estimatedTokens: Math.ceil(text.length / 4),
       images: new Set(text.match(/Image-U\d+\.\d+/g) ?? []).size,
       strategy,
+      text,
     }
     statuses.set(sessionID, status)
     try {
@@ -278,24 +279,49 @@ export async function setupRecall(context: Context) {
     try {
       const seq = latestCompactionSeq(connection, input.sessionID)
       const previous = await readStatus(input.sessionID)
+      const parts = input.system as { type: "text"; text: string; metadata?: Record<string, any> }[]
+      const ensureSystem = (text: string) => {
+        const existing = parts.find((part) => {
+          const key = part.metadata?.experimental?.instructions?.key
+          return key === INSTRUCTION_KEY || (typeof key === "string" && key.endsWith(`/${INSTRUCTION_KEY}`))
+        })
+        if (existing) {
+          existing.text = text
+          if (existing.metadata?.experimental?.instructions) existing.metadata.experimental.instructions.text = text
+          return
+        }
+        // OpenCode renders stored entries as a <context> block inside the base system text, so
+        // replace that block instead of appending another copy on every compaction.
+        const block = /<context key="[^"]*recall\.messages">[\s\S]*?<\/context>/
+        const target = parts.find((part) => typeof part.text === "string" && block.test(part.text))
+        if (target) {
+          const matches = [...target.text.matchAll(new RegExp(block.source, "g"))]
+          if (matches.length > 0) {
+            const open = matches[0][0].slice(0, matches[0][0].indexOf(">") + 1)
+            let result = ""
+            let cursor = 0
+            for (const [index, match] of matches.entries()) {
+              result += target.text.slice(cursor, match.index)
+              if (index === 0) result += `${open}\n${text}\n</context>`
+              cursor = match.index! + match[0].length
+            }
+            target.text = result + target.text.slice(cursor)
+            return
+          }
+        }
+        parts.push({ type: "text", text })
+      }
       if (seq > 0 && seq !== previous?.compactionSeq && owns(context, await context.session.get({ sessionID: input.sessionID }))) {
         const text = await injectedText(input.sessionID, true)
         if (text) {
           await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
           await recordStatus(input.sessionID, text, seq)
-          // Replace the instruction part built from the previous value; appending would duplicate it.
-          const parts = input.system as { type: "text"; text: string; metadata?: Record<string, any> }[]
-          const existing = parts.find((part) => {
-            const key = part.metadata?.experimental?.instructions?.key
-            return key === INSTRUCTION_KEY || (typeof key === "string" && key.endsWith(`/${INSTRUCTION_KEY}`))
-          })
-          if (existing) {
-            existing.text = text
-            if (existing.metadata?.experimental?.instructions) existing.metadata.experimental.instructions.text = text
-          } else {
-            parts.push({ type: "text", text })
-          }
+          ensureSystem(text)
         }
+      } else if (previous?.text) {
+        // The instruction state is cached for the execution; make sure every later step of
+        // the same agent turn still carries the block from the completed compaction.
+        ensureSystem(previous.text)
       }
     } catch {
       // Keep the request working if the check fails.
