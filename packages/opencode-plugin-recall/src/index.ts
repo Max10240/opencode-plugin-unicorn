@@ -2,7 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { latestCompactionSeq, openDB, resolveDBPath, type DB } from "./db.js"
+import { latestCompaction, openDB, resolveDBPath, type CompactionBoundary, type DB } from "./db.js"
 import { renderRecall } from "./format.js"
 import { cleanupTempImages, clearImageCache, recoverImage } from "./images.js"
 import { buildSnapshot } from "./reader.js"
@@ -94,7 +94,8 @@ export async function setupRecall(context: Context) {
   const recall = async (sessionID: string, offset = 0, count = limit) => {
     const connection = await database()
     if (!connection) return undefined
-    const snapshot = buildSnapshot(connection, sessionID, maxTurns)
+    const boundary = latestCompaction(connection, sessionID)
+    const snapshot = buildSnapshot(connection, sessionID, maxTurns, boundary?.keepSeq ?? boundary?.seq)
     return renderRecall(snapshot, {
       offset,
       limit: Math.min(MAX_LIMIT, count),
@@ -104,16 +105,16 @@ export async function setupRecall(context: Context) {
     })
   }
 
-  const injectedText = async (sessionID: string, skipNewest = false): Promise<string | undefined> => {
+  const injectedText = async (sessionID: string, boundary: CompactionBoundary): Promise<string | undefined> => {
     const connection = await database()
     if (!connection) return undefined
-    const snapshot = buildSnapshot(connection, sessionID, maxTurns)
+    // Everything from keepID on is still in the agent context verbatim; only the summarized prefix is missing.
+    const snapshot = buildSnapshot(connection, sessionID, maxTurns, boundary.keepSeq ?? boundary.seq)
     const important = await importantSeqs(sessionID)
     const selected = selectInjectedTurns(snapshot, important, strategy, injectLimit)
-    // The newest turn is the prompt already present in the current request.
-    const turns = skipNewest ? selected.slice(1) : selected
+    if (selected.length === 0) return undefined
     return renderRecall(
-      { ...snapshot, turns },
+      { ...snapshot, turns: selected },
       { limit: injectLimit, maxChars: options.maxChars, maxTextChars: options.maxTextChars, recallToolHint: options.exposeRecallTool === true },
     )
   }
@@ -274,17 +275,41 @@ export async function setupRecall(context: Context) {
   const hook = await context.session.hook("context", async (input) => {
     const connection = await database()
     if (!connection) return
-    // Only a completed compaction changes the instruction. Background precompute never emits one,
-    // and this runs before the first request after the compaction.
+    // A newer completed compaction writes the instruction; a revert that removes it clears the stale block.
+    // Background precompute uses the compaction hook, and this runs before the first primary request.
     try {
-      const seq = latestCompactionSeq(connection, input.sessionID)
+      const boundary = latestCompaction(connection, input.sessionID)
+      const seq = boundary?.seq ?? 0
       const previous = await readStatus(input.sessionID)
       const parts = input.system as { type: "text"; text: string; metadata?: Record<string, any> }[]
-      const ensureSystem = (text: string) => {
-        const existing = parts.find((part) => {
-          const key = part.metadata?.experimental?.instructions?.key
-          return key === INSTRUCTION_KEY || (typeof key === "string" && key.endsWith(`/${INSTRUCTION_KEY}`))
-        })
+      const block = /<context key="[^"]*recall\.messages">[\s\S]*?<\/context>/
+      const marker = "## Recalled conversation before compaction"
+      const keyed = (part: { metadata?: Record<string, any> }) => {
+        const key = part.metadata?.experimental?.instructions?.key
+        return key === INSTRUCTION_KEY || (typeof key === "string" && key.endsWith(`/${INSTRUCTION_KEY}`))
+      }
+      const strip = (text: string) => {
+        let result = text.replace(new RegExp(block.source, "g"), "")
+        const start = result.indexOf(marker)
+        if (start >= 0) result = result.slice(0, start)
+        return result.trimEnd()
+      }
+      const hasBlock = (part: { text: string }) => typeof part.text === "string" && (block.test(part.text) || part.text.includes(marker))
+      const ensureSystem = (text?: string) => {
+        if (text === undefined) {
+          for (let index = parts.length - 1; index >= 0; index--) {
+            const part = parts[index]
+            if (keyed(part)) {
+              parts.splice(index, 1)
+              continue
+            }
+            if (!hasBlock(part)) continue
+            part.text = strip(part.text)
+            if (part.text.length === 0) parts.splice(index, 1)
+          }
+          return
+        }
+        const existing = parts.find(keyed)
         if (existing) {
           existing.text = text
           if (existing.metadata?.experimental?.instructions) existing.metadata.experimental.instructions.text = text
@@ -292,8 +317,7 @@ export async function setupRecall(context: Context) {
         }
         // OpenCode renders stored entries as a <context> block inside the base system text, so
         // replace that block instead of appending another copy on every compaction.
-        const block = /<context key="[^"]*recall\.messages">[\s\S]*?<\/context>/
-        const target = parts.find((part) => typeof part.text === "string" && block.test(part.text))
+        const target = parts.find(hasBlock)
         if (target) {
           const matches = [...target.text.matchAll(new RegExp(block.source, "g"))]
           if (matches.length > 0) {
@@ -308,16 +332,31 @@ export async function setupRecall(context: Context) {
             target.text = result + target.text.slice(cursor)
             return
           }
+          const start = target.text.indexOf(marker)
+          const prefix = target.text.slice(0, start).trimEnd()
+          target.text = prefix ? `${prefix}\n${text}` : text
+          return
         }
         parts.push({ type: "text", text })
       }
-      if (seq > 0 && seq !== previous?.compactionSeq && owns(context, await context.session.get({ sessionID: input.sessionID }))) {
-        const text = await injectedText(input.sessionID, true)
+      if (seq > (previous?.compactionSeq ?? 0) && owns(context, await context.session.get({ sessionID: input.sessionID }))) {
+        const text = boundary ? await injectedText(input.sessionID, boundary) : undefined
         if (text) {
           await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
           await recordStatus(input.sessionID, text, seq)
           ensureSystem(text)
+        } else {
+          // The compaction kept everything it covers, so there is nothing the context is missing.
+          await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+          await recordStatus(input.sessionID, "", seq)
+          ensureSystem()
         }
+      } else if (seq < (previous?.compactionSeq ?? 0)) {
+        // A revert deleted the compaction this block came from; its turns are gone from the session.
+        await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+        statuses.delete(input.sessionID)
+        await context.storage?.remove(statusKey(input.sessionID)).catch(() => undefined)
+        ensureSystem()
       } else if (previous?.text) {
         // The instruction state is cached for the execution; make sure every later step of
         // the same agent turn still carries the block from the completed compaction.

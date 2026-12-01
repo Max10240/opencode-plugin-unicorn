@@ -26,8 +26,10 @@ function userContent(message: DBMessage): { text: string; images: ImageRef[] } {
 }
 
 /** Turns are returned newest first so offset 0 is always the most recent conversation. */
-export function buildSnapshot(db: DB, sessionID: string, maxTurns = DEFAULT_MAX_TURNS): Snapshot {
-  const messages = readMessages(db, sessionID)
+export function buildSnapshot(db: DB, sessionID: string, maxTurns = DEFAULT_MAX_TURNS, beforeSeq?: number): Snapshot {
+  // A compaction boundary summarizes everything before its kept tail, so only that range is missing
+  // from the agent context. Messages at or after it are either kept verbatim or newer work.
+  const messages = readMessages(db, sessionID).filter((message) => beforeSeq === undefined || message.seq < beforeSeq)
   const mutable: MutableTurn[] = []
   let current: MutableTurn | undefined
   for (const message of messages) {

@@ -109,13 +109,23 @@ test("restore after one, two, three, and many compactions with small and large p
       expect(serialized).toContain(`--- [U${scenario.turns * 3 - 8}]`)
       const injected = injectedBlock(probe!)
       expect(injected).not.toContain("SECRET")
-      for (let index = 1; index < scenario.compactions; index++) {
-        expect(injected).toContain(`RECALL_ROUND_${scenario.name}_${index}`)
+      expect(injected).not.toContain(`RECALL_PROBE_${scenario.name}`)
+      // The newest exchange is kept verbatim beside the summary, so it must not be repeated in recall.
+      if (scenario.compactions > 1) {
+        expect(injected).not.toContain(`RECALL_ROUND_${scenario.name}_${scenario.compactions - 1}`)
+        for (let index = 1; index < scenario.compactions - 1; index++) {
+          expect(injected).toContain(`RECALL_ROUND_${scenario.name}_${index}`)
+        }
       }
+      const newestSeeded = `USER_${scenario.name}-${String(scenario.turns - 1).padStart(3, "0")}`
+      if (scenario.compactions === 1) expect(injected).not.toContain(newestSeeded)
+      else expect(injected).toContain(newestSeeded)
       const anchors = injected.match(/--- \[U\d+\]/g) ?? []
       expect(anchors.length).toBeLessThanOrEqual(50)
-      const roundTurns = Math.max(0, scenario.compactions - 1)
-      if (scenario.turns + roundTurns <= 50) expect(anchors.length).toBe(scenario.turns + roundTurns)
+      // Only turns the last compaction summarized remain: seeded turns minus the one kept in the tail,
+      // plus the earlier round prompts (the latest round prompt is the kept tail).
+      const summarized = scenario.turns + Math.max(0, scenario.compactions - 2) - (scenario.compactions === 1 ? 1 : 0)
+      expect(anchors.length).toBe(Math.min(50, summarized))
       if (scenario.imageAt !== undefined) {
         expect(serialized).toContain(`Image-U${scenario.imageAt * 3 + 1}.0`)
       }
@@ -176,6 +186,8 @@ test("single oversized user message cannot blow past the injected budget", async
       messages: [
         { ...user, id: "msg_long_1", time: { created: 1000 }, text: "LONG_USER_" + "X".repeat(60_000) },
         { ...assistant, id: "msg_long_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "LONG_AGENT_" + "Y".repeat(60_000) }] },
+        { ...user, id: "msg_long_3", time: { created: 1003 }, text: "LONG_TAIL_MARK" },
+        { ...assistant, id: "msg_long_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "LONG_TAIL_REPLY" }] },
       ],
       location: { directory: e2e.workspace },
     })
@@ -187,10 +199,13 @@ test("single oversized user message cannot blow past the injected budget", async
       .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("LONG_PROBE"))
       .at(-1)
     expect(probe).toBeDefined()
-    const serialized = JSON.stringify(probe!.messages)
     const injected = injectedBlock(probe!)
     expect(injected.length).toBeLessThanOrEqual(50_000 + 500)
     expect(injected).toContain("…")
+    expect(injected).toContain("LONG_USER_")
+    expect(injected).not.toContain("LONG_TAIL_MARK")
+    expect(injected).not.toContain("LONG_TAIL_REPLY")
+    expect(injected).not.toContain("LONG_PROBE")
   } finally {
     await e2e.close()
   }
@@ -209,12 +224,23 @@ test("revert removes a memory from the injected recall block", async () => {
       messages: [
         { ...user, id: "msg_revert_1", time: { created: 1000 }, text: "REVERT_ME" },
         { ...assistant, id: "msg_revert_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "REVERT_REPLY" }] },
+        { ...user, id: "msg_revert_3", time: { created: 1003 }, text: "REVERT_TAIL" },
+        { ...assistant, id: "msg_revert_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "REVERT_TAIL_REPLY" }] },
       ],
       location: { directory: e2e.workspace },
     })
     const sessionID = imported.data.id
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+    // Materialize the block before reverting; otherwise there is nothing stale to remove.
+    await prompt(e2e, sessionID, "REVERT_BEFORE")
+    const before = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("REVERT_BEFORE"))
+      .at(-1)
+    expect(before).toBeDefined()
+    expect(injectedBlock(before!)).toContain("REVERT_ME")
+    expect(injectedBlock(before!)).not.toContain("REVERT_TAIL")
+
     await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: "msg_revert_1" })
     await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
     await prompt(e2e, sessionID, "REVERT_PROBE")
@@ -222,16 +248,19 @@ test("revert removes a memory from the injected recall block", async () => {
       .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("REVERT_PROBE"))
       .at(-1)
     expect(probe).toBeDefined()
-    const serialized = JSON.stringify(probe!.messages)
     const injected = injectedBlock(probe!)
+    expect(injected).toBe("")
     expect(injected).not.toContain("REVERT_ME")
     expect(injected).not.toContain("REVERT_REPLY")
+    expect(injected).not.toContain("REVERT_TAIL")
+    const entries = await api<{ data: Array<{ key: string }> }>(e2e, `/api/experimental/session/${sessionID}/instructions/entries`)
+    expect(entries.data.some((entry) => entry.key === "recall.messages")).toBe(false)
   } finally {
     await e2e.close()
   }
 })
 
-test("real compaction boundary keeps pre-compaction turns in the injected block", async () => {
+test("real compaction boundary recalls the summarized turns, not the kept tail", async () => {
   const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
   try {
     const baseSession = await createSession(e2e, "Recall-Compact-Base")
@@ -244,6 +273,8 @@ test("real compaction boundary keeps pre-compaction turns in the injected block"
       messages: [
         { ...user, id: "msg_compact_1", time: { created: 1000 }, text: "PRE_COMPACT_MARK" },
         { ...assistant, id: "msg_compact_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "PRE_COMPACT_REPLY" }] },
+        { ...user, id: "msg_compact_3", time: { created: 1003 }, text: "KEPT_TAIL_MARK" },
+        { ...assistant, id: "msg_compact_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "KEPT_TAIL_REPLY" }] },
       ],
       location: { directory: e2e.workspace },
     })
@@ -255,10 +286,13 @@ test("real compaction boundary keeps pre-compaction turns in the injected block"
       .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("COMPACT_PROBE"))
       .at(-1)
     expect(probe).toBeDefined()
-    const serialized = JSON.stringify(probe!.messages)
     const injected = injectedBlock(probe!)
+    // Only what the summary replaced is missing from the context; the kept tail is already there.
     expect(injected).toContain("PRE_COMPACT_MARK")
     expect(injected).toContain("PRE_COMPACT_REPLY")
+    expect(injected).not.toContain("KEPT_TAIL_MARK")
+    expect(injected).not.toContain("KEPT_TAIL_REPLY")
+    expect(injected).not.toContain("COMPACT_PROBE")
   } finally {
     await e2e.close()
   }
@@ -281,6 +315,8 @@ test("recall instruction is written only by compaction and before the first cont
       messages: [
         { ...user, id: "msg_order_1", time: { created: 1000 }, text: "ORDER_PRE_COMPACT" },
         { ...assistant, id: "msg_order_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "ORDER_REPLY" }] },
+        { ...user, id: "msg_order_3", time: { created: 1003 }, text: "ORDER_TAIL" },
+        { ...assistant, id: "msg_order_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "ORDER_TAIL_REPLY" }] },
       ],
       location: { directory: e2e.workspace },
     })
@@ -302,7 +338,14 @@ test("recall instruction is written only by compaction and before the first cont
       .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ORDER_AFTER_COMPACT"))
       .at(-1)
     expect(continuation).toBeDefined()
-    expect(injectedBlock(continuation!)).toContain("Recalled conversation before compaction")
+    const injected = injectedBlock(continuation!)
+    expect(injected).toContain("Recalled conversation before compaction")
+    expect(injected).toContain("ORDER_PRE_COMPACT")
+    expect(injected).toContain("ORDER_TAIL")
+    expect(injected).toContain("ORDER_FIRST")
+    // ORDER_SECOND is the exchange the compaction kept verbatim in the context.
+    expect(injected).not.toContain("ORDER_SECOND")
+    expect(injected).not.toContain("ORDER_AFTER_COMPACT")
   } finally {
     await e2e.close()
   }
@@ -336,6 +379,11 @@ test("recall entry changes only after compaction, survives a server restart unch
     expect(firstRequest!.messages.filter((message: any) =>
       message.role === "system" && typeof message.content === "string" &&
       message.content.includes("## Recalled conversation before compaction")).length).toBe(1)
+    const firstBlock = injectedBlock(firstRequest!)
+    expect(firstBlock).toContain("STABILITY_4")
+    // STABILITY_5 is the exchange compaction kept verbatim; the probe is newer work.
+    expect(firstBlock).not.toContain("STABILITY_5")
+    expect(firstBlock).not.toContain("STABILITY_AFTER_COMPACT")
 
     for (let index = 0; index < 5; index++) await prompt(e2e, sessionID, `STABILITY_AFTER_${index}`)
     expect(hash(await read())).toBe(hash(first))
@@ -382,6 +430,8 @@ test("automatic compaction between tool steps carries recall into the continuati
     const block = injectedBlock(requests[continuation]!)
     expect(block).toContain("## Recalled conversation before compaction")
     expect(block).toContain("MID_USER_")
+    // The in-flight turn is kept beside the summary, so recall must not repeat it.
+    expect(block).not.toContain("MID_PROBE")
     expect(requests[continuation]!.messages.filter((message: any) =>
       message.role === "system" && typeof message.content === "string" &&
       message.content.includes("## Recalled conversation before compaction")).length).toBe(1)

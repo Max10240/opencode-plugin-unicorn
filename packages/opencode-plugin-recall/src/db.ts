@@ -143,11 +143,24 @@ export function imageBytes(db: DB, ref: ImageRef): { bytes: Uint8Array; mime: st
   return undefined
 }
 
-/** Seq of the newest completed compaction, or 0 when the session has never compacted. */
-export function latestCompactionSeq(db: DB, sessionID: string): number {
+export type CompactionBoundary = {
+  /** Seq of the newest completed compaction. */
+  seq: number
+  /** Seq of the first message the compaction kept verbatim; everything before it was only summarized. */
+  keepSeq?: number
+}
+
+/** The newest completed compaction and the start of the tail it kept beside the summary. */
+export function latestCompaction(db: DB, sessionID: string): CompactionBoundary | undefined {
   const row = db.query(
-    "SELECT seq FROM session_message WHERE session_id = ? AND type = 'compaction' AND json_extract(data, '$.status') = 'completed' ORDER BY seq DESC LIMIT 1",
+    "SELECT seq, data FROM session_message WHERE session_id = ? AND type = 'compaction' AND json_extract(data, '$.status') = 'completed' ORDER BY seq DESC LIMIT 1",
     sessionID,
   )[0]
-  return row ? Number(row.seq) : 0
+  if (!row) return undefined
+  const data = parseJSON(row.data)
+  const metadata = typeof data.metadata === "object" && data.metadata !== null ? (data.metadata as Record<string, unknown>) : {}
+  const keepID = typeof metadata.keepID === "string" ? metadata.keepID : undefined
+  if (!keepID) return { seq: Number(row.seq) }
+  const kept = db.query("SELECT seq FROM session_message WHERE session_id = ? AND id = ? LIMIT 1", sessionID, keepID)[0]
+  return { seq: Number(row.seq), ...(kept ? { keepSeq: Number(kept.seq) } : {}) }
 }

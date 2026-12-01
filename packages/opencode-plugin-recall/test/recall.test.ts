@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { imageBytes, openDB, readMessages, resolveDBPath } from "../src/db.js"
+import { imageBytes, latestCompaction, openDB, readMessages, resolveDBPath } from "../src/db.js"
 import { aggregateLines, compactArgs, renderRecall, renderTurn, toolSummary, truncate } from "../src/format.js"
 import { parseImageID, recoverImage } from "../src/images.js"
 import { buildSnapshot } from "../src/reader.js"
@@ -77,6 +77,52 @@ test("reads all messages from the database across multiple compactions", async (
     expect(text).not.toContain("--- [U691]")
     expect(text).not.toContain("SECRET")
     db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("snapshot stops before the kept tail of the newest compaction", async () => {
+  const { root, file } = fixture(5)
+  try {
+    const db = await openDB(file)
+    const snapshot = buildSnapshot(db!, "ses_test", 200, 21)
+    expect(snapshot.total).toBe(2)
+    expect(snapshot.turns.map((turn) => turn.seq)).toEqual([11, 1])
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("latest compaction reports the start of its kept tail", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "recall-boundary-"))
+  const file = path.join(root, "opencode.db")
+  const sqlite = new Database(file)
+  sqlite.exec(`
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));
+    CREATE TABLE blob (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes INTEGER NOT NULL, data BLOB NOT NULL, time_created INTEGER NOT NULL);
+  `)
+  const row = sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)")
+  row.run("u1", "ses_test", "user", 1, 1000, JSON.stringify({ text: "one" }))
+  row.run("a1", "ses_test", "assistant", 2, 1001, JSON.stringify({}))
+  row.run("u2", "ses_test", "user", 3, 1002, JSON.stringify({ text: "two" }))
+  row.run("a2", "ses_test", "assistant", 4, 1003, JSON.stringify({}))
+  row.run("c1", "ses_test", "compaction", 5, 1004, JSON.stringify({ status: "completed", metadata: { keepID: "u2" } }))
+  sqlite.close()
+  try {
+    const db = await openDB(file)
+    expect(latestCompaction(db!, "ses_test")).toEqual({ seq: 5, keepSeq: 3 })
+    db!.close()
+    const write = new Database(file)
+    write.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run(
+      "c2", "ses_test", "compaction", 6, 1005, JSON.stringify({ status: "completed" }),
+    )
+    write.close()
+    const again = await openDB(file)
+    expect(latestCompaction(again!, "ses_test")).toEqual({ seq: 6 })
+    again!.close()
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

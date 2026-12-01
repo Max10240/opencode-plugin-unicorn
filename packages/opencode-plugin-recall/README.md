@@ -1,12 +1,14 @@
 # opencode-plugin-recall
 
-Restores recent conversation context after compaction. Reads the complete, uncompacted transcript from OpenCode's SQLite database, renders a compact low-verbosity summary, and writes it to the session instruction `recall.messages` whenever `session.compaction.ended` fires. Everything stays local; no message content is uploaded.
+Restores the conversation that compaction summarized away. Reads OpenCode's SQLite transcript, renders a compact low-verbosity block, and maintains the session instruction `recall.messages`. Everything stays local; no message content is uploaded.
 
 ## Injection policy
 
-- `recall.messages` is rewritten only after a completed compaction, on the first request that follows it. Ordinary prompts, background pre-compaction summaries and reverts do not rewrite it.
-
-- By default the newest **50 user turns** are injected after compaction. The rendered block is capped at **50,000 characters** (`maxChars`).
+- Only turns **before the newest completed compaction's kept tail** (`metadata.keepID`) are injected. Everything from the kept tail on is still in the agent context verbatim, so it is excluded and never repeated in recall.
+- When a compaction leaves nothing outside its kept tail, the instruction is removed instead of injecting an empty or duplicated block.
+- The newest **50 summarized user turns** are injected, capped at **50,000 characters** (`maxChars`).
+- `recall.messages` is written on the first **primary** request after a newer completed compaction: the continuation step of an automatic compaction, or the next prompt after `/compact`. Later steps of the same turn re-inject the persisted block if the instruction snapshot is stale.
+- Background pre-compaction summaries, title/generate requests and ordinary prompts do not rewrite it. A revert that deletes the compaction clears the stale block on the next primary request. Retries happen on the next primary request if the write or status persistence fails.
 - No history is dropped to avoid duplication with Important memories. The injected text explicitly notes that repeated turns are the same past events, not new work.
 - `strategy: "important"` is an opt-in mode that injects only turns curated into Important memories; the default `"recent"` injects the newest turns regardless of curation.
 - This plugin and `opencode-plugin-memories` are fully independent: each can be enabled or disabled on its own via `enabled: false` or `features.recall` / `features.memories`.
