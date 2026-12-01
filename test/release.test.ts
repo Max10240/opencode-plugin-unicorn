@@ -367,8 +367,36 @@ test("a slow web login does not block local publish", async () => {
       build: false,
     })
     expect(result).toMatchObject({ version: "1.0.12", commit: "abc123" })
-    expect(messages.some((message) => message.includes("publish will request authorization"))).toBe(true)
+    expect(messages.some((message) => message.includes("existing npm credentials are valid"))).toBe(true)
+    expect(calls.some((args) => args[0] === "npm" && args[1] === "whoami")).toBe(true)
     expect(calls.some((args) => args[0] === "npm" && args[1] === "publish" && args[2] === "--workspace")).toBe(true)
+  } finally { await fx.cleanup() }
+})
+
+test("aborts a local release when login failed and no credentials remain", async () => {
+  const fx = await fixture()
+  try {
+    const calls: string[][] = []
+    const run = async (args: string[]) => {
+      calls.push([...args])
+      const command = args.join(" ")
+      if (command.startsWith("npm whoami")) throw new Error("need auth")
+      if (command === "git diff --cached --name-only") return "packages/child/package.json\npackages/unicorn/package.json\n"
+      if (command === "git rev-parse --short HEAD") return "abc123\n"
+      return ""
+    }
+    await expect(release({
+      root: fx.root,
+      args: ["--release-type=local-publish", "--skip-check"],
+      run,
+      fetchImpl: fx.fetchImpl,
+      pack: fx.pack,
+      authRun: async (args: string[]) => { calls.push([...args]); return "" },
+      login: async () => { throw new Error("browser verification window expired") },
+      log: () => {},
+      build: false,
+    })).rejects.toThrow("npm authentication failed")
+    expect(calls.some((args) => args[0] === "npm" && args[1] === "publish")).toBe(false)
   } finally { await fx.cleanup() }
 })
 

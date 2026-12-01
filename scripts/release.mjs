@@ -481,10 +481,19 @@ export async function release({
     authEventFile: process.env.RELEASE_AUTH_EVENT_FILE,
   })
   if (!ci) {
-    // A web login can take longer than npm's short session window. It must not block the release:
-    // npm publish performs its own web authorization, which is what actually grants publish rights.
-    await login({ registry: options.registry, run, authRun, log })
-      .catch((error) => log(`[release] login did not complete; publish will request authorization: ${error instanceof Error ? error.message : String(error)}`))
+    try {
+      await login({ registry: options.registry, run, authRun, log })
+    } catch (error) {
+      // A web login can outlive npm's short session window. Continue only when credentials from an
+      // earlier login are still valid; otherwise abort now instead of building and failing publish.
+      const authenticated = await run(["npm", "whoami", `--registry=${options.registry}`], { capture: true })
+        .then(() => true, () => false)
+      if (!authenticated) {
+        const message = error instanceof Error ? error.message : String(error)
+        throw new Error(`npm authentication failed: ${message}. Run npm login and retry the release.`)
+      }
+      log("[release] login did not complete, but existing npm credentials are valid; continuing")
+    }
   }
 
   if (ci) {
