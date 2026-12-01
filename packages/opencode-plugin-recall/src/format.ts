@@ -4,6 +4,7 @@ import {
   MAX_IMAGE_IDS,
   DEFAULT_MAX_CHARS,
   DEFAULT_LIMIT,
+  type ImageRef,
   type Snapshot,
   type ToolCallSummary,
   type Turn,
@@ -88,17 +89,24 @@ export type RenderOptions = {
   readonly maxChars?: number
   readonly recallToolHint?: boolean
   readonly maxTextChars?: number
+  readonly keptImages?: readonly ImageRef[]
 }
+
+export const RECALL_HEADER = "## Recalled conversation before compaction"
 
 export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): string {
   const offset = Math.max(0, Math.floor(options.offset ?? 0))
   const limit = Math.max(1, Math.floor(options.limit ?? DEFAULT_LIMIT))
   const maxChars = Math.max(1, options.maxChars ?? DEFAULT_MAX_CHARS)
   const selected = snapshot.turns.slice(offset, offset + limit)
+  const kept = options.keptImages?.slice(0, MAX_IMAGE_IDS) ?? []
   const header = [
-    `## Recalled conversation before compaction (${selected.length} of ${snapshot.total} user turns, offset ${offset})`,
+    `${RECALL_HEADER} (${selected.length} of ${snapshot.total} user turns, offset ${offset})`,
     "Image placeholders look like Image-U<seq>.<index>; call recover_image_from_message_by_id({ ids: [...] }) to get temporary file paths.",
     "Turns also curated into Important memories are the same past events, repeated for context — not new work.",
+    ...(kept.length > 0
+      ? [`Images kept verbatim by the compaction are available by ID: ${kept.map((image) => image.id).join(", ")}; call recover_image_from_message_by_id({ ids: [...] }).`]
+      : []),
     ...(options.recallToolHint ? ["Older turns are available through recall_last_messages({ offset, limit })."] : []),
     "",
   ].join("\n")

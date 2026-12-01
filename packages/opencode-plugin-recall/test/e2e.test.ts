@@ -73,7 +73,7 @@ test("restore after one, two, three, and many compactions with small and large p
     await prompt(e2e, baseSession, "RECALL_E2E_BASE")
     const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
     const scenarios: Scenario[] = [
-      { name: "S1", turns: 12, compactions: 1, imageAt: 5 },
+      { name: "S1", turns: 12, compactions: 1, imageAt: 11 },
       { name: "S2", turns: 12, compactions: 2 },
       { name: "S3", turns: 80, compactions: 3, imageAt: 70 },
       { name: "S4", turns: 120, compactions: 5, imageAt: 118 },
@@ -127,7 +127,12 @@ test("restore after one, two, three, and many compactions with small and large p
       const summarized = scenario.turns + Math.max(0, scenario.compactions - 2) - (scenario.compactions === 1 ? 1 : 0)
       expect(anchors.length).toBe(Math.min(50, summarized))
       if (scenario.imageAt !== undefined) {
-        expect(serialized).toContain(`Image-U${scenario.imageAt * 3 + 1}.0`)
+        expect(serialized).toContain(`U${scenario.imageAt * 3 + 1}.0`)
+      }
+      if (scenario.name === "S1") {
+        // The image sits in the kept tail: its text is excluded, but its ID stays recoverable.
+        expect(injected).toContain("Images kept verbatim")
+        expect(injected).not.toContain("USER_S1-011")
       }
     }
 

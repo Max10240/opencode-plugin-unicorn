@@ -25,6 +25,13 @@ function userContent(message: DBMessage): { text: string; images: ImageRef[] } {
   return { text: placeholders.length > 0 ? `${text}\n${placeholders.join(" ")}`.trim() : text, images }
 }
 
+/** Images from the tail a compaction kept verbatim: the context names them but carries no bytes or IDs. */
+export function keptImageRefs(db: DB, sessionID: string, fromSeq: number, beforeSeq: number): ImageRef[] {
+  return readMessages(db, sessionID)
+    .filter((message) => message.type === "user" && message.seq >= fromSeq && message.seq < beforeSeq)
+    .flatMap(imageRefs)
+}
+
 /** Turns are returned newest first so offset 0 is always the most recent conversation. */
 export function buildSnapshot(db: DB, sessionID: string, maxTurns = DEFAULT_MAX_TURNS, beforeSeq?: number): Snapshot {
   // A compaction boundary summarizes everything before its kept tail, so only that range is missing

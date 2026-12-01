@@ -5,6 +5,7 @@ Restores the conversation that compaction summarized away. Reads OpenCode's SQLi
 ## Injection policy
 
 - Only turns **before the newest completed compaction's kept tail** (`metadata.keepID`) are injected. Everything from the kept tail on is still in the agent context verbatim, so it is excluded and never repeated in recall.
+- Images that sit in the kept tail are listed by ID only, so they stay recoverable through `recover_image_from_message_by_id` without repeating their message text.
 - When a compaction leaves nothing outside its kept tail, the instruction is removed instead of injecting an empty or duplicated block.
 - The newest **50 summarized user turns** are injected, capped at **50,000 characters** (`maxChars`).
 - `recall.messages` is written on the first **primary** request after a newer completed compaction: the continuation step of an automatic compaction, or the next prompt after `/compact`. Later steps of the same turn re-inject the persisted block if the instruction snapshot is stale.

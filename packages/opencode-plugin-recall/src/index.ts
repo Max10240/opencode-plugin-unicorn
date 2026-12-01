@@ -3,9 +3,9 @@ import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { latestCompaction, openDB, resolveDBPath, type CompactionBoundary, type DB } from "./db.js"
-import { renderRecall } from "./format.js"
+import { RECALL_HEADER, renderRecall } from "./format.js"
 import { cleanupTempImages, clearImageCache, recoverImage } from "./images.js"
-import { buildSnapshot } from "./reader.js"
+import { buildSnapshot, keptImageRefs } from "./reader.js"
 import { selectInjectedTurns } from "./strategy.js"
 import {
   DEFAULT_INJECT_LIMIT,
@@ -96,12 +96,16 @@ export async function setupRecall(context: Context) {
     if (!connection) return undefined
     const boundary = latestCompaction(connection, sessionID)
     const snapshot = buildSnapshot(connection, sessionID, maxTurns, boundary?.keepSeq ?? boundary?.seq)
+    const keptImages = boundary?.keepSeq !== undefined
+      ? keptImageRefs(connection, sessionID, boundary.keepSeq, boundary.seq)
+      : []
     return renderRecall(snapshot, {
       offset,
       limit: Math.min(MAX_LIMIT, count),
       maxChars: options.maxChars,
       maxTextChars: options.maxTextChars,
       recallToolHint: options.exposeRecallTool === true,
+      keptImages,
     })
   }
 
@@ -112,10 +116,19 @@ export async function setupRecall(context: Context) {
     const snapshot = buildSnapshot(connection, sessionID, maxTurns, boundary.keepSeq ?? boundary.seq)
     const important = await importantSeqs(sessionID)
     const selected = selectInjectedTurns(snapshot, important, strategy, injectLimit)
-    if (selected.length === 0) return undefined
+    const keptImages = boundary.keepSeq !== undefined
+      ? keptImageRefs(connection, sessionID, boundary.keepSeq, boundary.seq)
+      : []
+    if (selected.length === 0 && keptImages.length === 0) return undefined
     return renderRecall(
       { ...snapshot, turns: selected },
-      { limit: injectLimit, maxChars: options.maxChars, maxTextChars: options.maxTextChars, recallToolHint: options.exposeRecallTool === true },
+      {
+        limit: injectLimit,
+        maxChars: options.maxChars,
+        maxTextChars: options.maxTextChars,
+        recallToolHint: options.exposeRecallTool === true,
+        keptImages,
+      },
     )
   }
 
@@ -282,8 +295,9 @@ export async function setupRecall(context: Context) {
       const seq = boundary?.seq ?? 0
       const previous = await readStatus(input.sessionID)
       const parts = input.system as { type: "text"; text: string; metadata?: Record<string, any> }[]
-      const block = /<context key="[^"]*recall\.messages">[\s\S]*?<\/context>/
-      const marker = "## Recalled conversation before compaction"
+      const escapedKey = INSTRUCTION_KEY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      const block = new RegExp(`<context key="[^"]*${escapedKey}">[\\s\\S]*?</context>`)
+      const marker = RECALL_HEADER
       const keyed = (part: { metadata?: Record<string, any> }) => {
         const key = part.metadata?.experimental?.instructions?.key
         return key === INSTRUCTION_KEY || (typeof key === "string" && key.endsWith(`/${INSTRUCTION_KEY}`))
@@ -351,7 +365,10 @@ export async function setupRecall(context: Context) {
           await recordStatus(input.sessionID, "", seq)
           ensureSystem()
         }
-      } else if (seq < (previous?.compactionSeq ?? 0)) {
+      } else if (
+        seq < (previous?.compactionSeq ?? 0) &&
+        owns(context, await context.session.get({ sessionID: input.sessionID }))
+      ) {
         // A revert deleted the compaction this block came from; its turns are gone from the session.
         await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
         statuses.delete(input.sessionID)
