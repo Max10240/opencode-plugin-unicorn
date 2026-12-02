@@ -79,6 +79,17 @@ export async function setupRecall(context: Context) {
     }
   }
 
+  const currentInstructionText = async (sessionID: string): Promise<string | undefined> => {
+    if (typeof context.session.instructions.entry.list !== "function") return undefined
+    try {
+      const entries = await context.session.instructions.entry.list({ sessionID }) as readonly { key: string; value: unknown }[]
+      const value = entries.find((entry) => entry.key === INSTRUCTION_KEY)?.value
+      return typeof value === "string" ? value : value === undefined ? undefined : JSON.stringify(value)
+    } catch {
+      return undefined
+    }
+  }
+
   const importantSeqs = async (sessionID: string): Promise<Set<number>> => {
     if (strategy !== "important" || typeof context.session.instructions.entry.list !== "function") return new Set()
     try {
@@ -356,7 +367,11 @@ export async function setupRecall(context: Context) {
       if (seq > (previous?.compactionSeq ?? 0) && owns(context, await context.session.get({ sessionID: input.sessionID }))) {
         const text = boundary ? await injectedText(input.sessionID, boundary) : undefined
         if (text) {
-          await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
+          // Plugin storage is namespaced by plugin ID, so an upgrade/reload can miss the status even
+          // though the durable instruction entry is current. Compare the entry itself to keep this idempotent.
+          if (await currentInstructionText(input.sessionID) !== text) {
+            await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
+          }
           await recordStatus(input.sessionID, text, seq)
           ensureSystem(text)
         } else {
@@ -375,6 +390,10 @@ export async function setupRecall(context: Context) {
         await context.storage?.remove(statusKey(input.sessionID)).catch(() => undefined)
         ensureSystem()
       } else if (previous?.text) {
+        // Repair an entry removed outside the plugin without rewriting it on every request.
+        if (await currentInstructionText(input.sessionID) !== previous.text) {
+          await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: previous.text })
+        }
         // The instruction state is cached for the execution; make sure every later step of
         // the same agent turn still carries the block from the completed compaction.
         ensureSystem(previous.text)

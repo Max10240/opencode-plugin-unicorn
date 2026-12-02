@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
@@ -389,6 +390,25 @@ test("recall entry changes only after compaction, survives a server restart unch
     // STABILITY_5 is the exchange compaction kept verbatim; the probe is newer work.
     expect(firstBlock).not.toContain("STABILITY_5")
     expect(firstBlock).not.toContain("STABILITY_AFTER_COMPACT")
+
+    // A plugin upgrade/reload can change the plugin-ID namespace used for status storage. The durable
+    // instruction entry survives, so a status miss must not regenerate a different block.
+    const sqlite = new Database(path.join(e2e.root, "opencode.db"))
+    try {
+      const rows = sqlite.prepare("SELECT key FROM kv WHERE key LIKE '%recall:status:%'").all() as Array<{ key: string }>
+      const keys = rows.filter((row) => row.key.endsWith(`:recall:status:${sessionID}`))
+      expect(keys.length).toBeGreaterThan(0)
+      for (const row of keys) sqlite.prepare("DELETE FROM kv WHERE key = ?").run(row.key)
+    } finally {
+      sqlite.close()
+    }
+    await prompt(e2e, sessionID, "STABILITY_AFTER_STATUS_MISS")
+    expect(hash(await read())).toBe(hash(first))
+    const missRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("STABILITY_AFTER_STATUS_MISS"))
+      .at(-1)
+    expect(missRequest).toBeDefined()
+    expect(hash(injectedBlock(missRequest!))).toBe(hash(firstBlock))
 
     for (let index = 0; index < 5; index++) await prompt(e2e, sessionID, `STABILITY_AFTER_${index}`)
     expect(hash(await read())).toBe(hash(first))
