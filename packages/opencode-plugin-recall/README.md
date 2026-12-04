@@ -1,28 +1,58 @@
 # opencode-plugin-recall
 
-Restores the conversation that compaction summarized away. Reads OpenCode's SQLite transcript, renders a compact low-verbosity block, and maintains the session instruction `recall.messages`. Everything stays local; no message content is uploaded.
+Restores the conversation that compaction summarized away. Reads OpenCode's SQLite transcript, maintains the
+session instruction `recall.messages`, and keeps agent replies behind stable IDs instead of copying their tool
+logs into the prompt. Everything stays local; no message content is uploaded.
 
 ## Injection policy
 
-- Only turns **before the newest completed compaction's kept tail** (`metadata.keepID`) are injected. Everything from the kept tail on is still in the agent context verbatim, so it is excluded and never repeated in recall.
-- Images that sit in the kept tail are listed by ID only, so they stay recoverable through `recover_image_from_message_by_id` without repeating their message text.
-- When a compaction leaves nothing outside its kept tail, the instruction is removed instead of injecting an empty or duplicated block.
-- The newest **50 summarized user turns** are injected, capped at **50,000 characters** (`maxChars`).
-- `recall.messages` is written on the first **primary** request after a newer completed compaction: the continuation step of an automatic compaction, or the next prompt after `/compact`. Later steps of the same turn re-inject the persisted block if the instruction snapshot is stale.
-- Background pre-compaction summaries, title/generate requests and ordinary prompts do not rewrite it. A revert that deletes the compaction clears the stale block on the next primary request. Retries happen on the next primary request if the write or status persistence fails.
-- No history is dropped to avoid duplication with Important memories. The injected text explicitly notes that repeated turns are the same past events, not new work.
-- `strategy: "important"` is an opt-in mode that injects only turns curated into Important memories; the default `"recent"` injects the newest turns regardless of curation.
-- This plugin and `opencode-plugin-memories` are fully independent: each can be enabled or disabled on its own via `enabled: false` or `features.recall` / `features.memories`.
+- Only turns **before the newest completed compaction's kept tail** (`metadata.keepID`) are injected. Everything
+  from the kept tail on is still in the agent context verbatim, so it is excluded.
+- **User messages are verbatim.** Agent replies are one reference: `AGENT: A<user-seq>`. This keeps the prompt
+  focused on what the user actually asked for.
+- Read an agent reply with `read_agent_reply_for_recall_message_only({ ids: ["A12"] })`.
+  Read a truncated/omitted user message with `read_user_message_for_recall_message_only({ ids: ["U12"] })`.
+  Recover images with `recover_image_for_recall_message_only({ ids: ["U12.0"] })`.
+- The block is **size-driven**, not capped at 50 turns: `maxChars` defaults to 50,000, `maxInjectTurns` is a
+  500-turn safety cap, and `maxUserChars` limits one user message to 16,000 characters. More than 100 user
+  turns are included when they fit.
+- `recall.messages` is written on the first **primary** request after a newer completed compaction: the
+  continuation step of an automatic compaction, or the next prompt after `/compact`. Later steps of the same
+  turn re-inject the persisted block if the instruction snapshot is stale.
+- Background pre-compaction summaries, title/generate requests and ordinary prompts do not rewrite it. A
+  revert that deletes the compaction clears the stale block. Retries happen on the next primary request if
+  the write or status persistence fails; an unchanged durable entry is never rewritten.
+- `strategy: "important"` injects only turns curated into Important memories; the default `"recent"` injects
+  the newest summarized turns.
+- This plugin and `opencode-plugin-memories` are independent. They share the same `U`/`A` ID design but own
+  per-instruction tool names; either can be enabled alone.
+
+## Agent references and lifecycle
+
+`U<seq>` and `A<seq>` use `session_message.seq`, not a hash or an order counter:
+
+- multiple compactions keep the same IDs for surviving rows;
+- a revert deletes rows, so deleted IDs return `null`;
+- a fork copies rows with the same seq, so copied turns keep the same IDs in the child; the child does not
+  inherit the parent's recall instruction and rebuilds its own on the first primary request;
+- a deleted session removes the instruction, status, and temporary images.
+
+The detail tools query only one turn with bounded queries (`session_message(session_id, seq)` and
+`session_part(message_id, ordinal)`). They do not load the whole transcript. See
+[`docs/agent-reply-references.md`](../../docs/agent-reply-references.md) for the design and SQL shape.
 
 ## Tools and command
 
-- `recover_image_from_message_by_id({ ids: string[] })` — restores images shown as `Image-U<seq>.<index>` into temporary files; returns a JSON object mapping each ID to an absolute path.
-- `recall_last_messages({ offset, limit })` — not exposed to the model by default; enable with `exposeRecallTool: true`.
-- `/recall status` — shows the last injection time, turn count, character/estimated token count and image references.
-
-## When to enable `recall_last_messages`
-
-Leave it disabled for normal sessions: the injection after compaction already restores recent context. Enable it for very long tasks where the model must deliberately page farther back than the injected window, or when the user explicitly asks the agent to re-read earlier turns.
+- `read_agent_reply_for_recall_message_only({ ids: string[] })` — reads the agent reply for
+  `A<seq>` IDs from this session's recall or Important memories instruction; returns assistant text and tool
+  call summaries, not raw tool output.
+- `read_user_message_for_recall_message_only({ ids: string[] })` — reads the full user text and
+  image IDs for `U<seq>` IDs.
+- `recover_image_for_recall_message_only({ ids: string[] })` — restores `Image-U<seq>.<index>`
+  images into temporary files.
+- `recall_last_messages({ offset, limit })` — pages older summarized turns; exposed by default, disable with `exposeRecallTool: false`.
+- `/recall status` — shows the last injection time, turn count, character/estimated token count, and image
+  references.
 
 ## Options
 
@@ -31,11 +61,15 @@ Leave it disabled for normal sessions: the injection after compaction already re
   "plugins": [{
     "package": "@max10240/opencode-plugin-recall",
     "options": {
-      "injectLimit": 50,
+      "agentMode": "reference",   // "reference" | "digest" | "full"
+      "maxInjectTurns": 500,      // safety cap; size is the real budget
+      "maxChars": 50000,
+      "maxUserChars": 16000,
       "strategy": "recent",
-      "exposeRecallTool": false,
-      "maxChars": 50000
+      "exposeRecallTool": true
     }
   }]
 }
 ```
+
+`injectLimit` is kept for old configs but no longer limits injection; use `maxInjectTurns` and `maxChars`.

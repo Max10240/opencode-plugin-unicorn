@@ -5,9 +5,9 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { openDB, readMessages, resolveDBPath, type DB } from "./db.js"
 import { fitBlocks } from "./budget.js"
 import { buildDetail } from "./detail.js"
-import { renderTurn } from "./format.js"
-import { cleanupTempImages, recoverImage } from "./images.js"
-import { buildSnapshot } from "./reader.js"
+import { renderAgentReply, renderTurn, renderUserMessage } from "./format.js"
+import { cleanupTempImages, clearImageCache, recoverImage } from "./images.js"
+import { buildSnapshot, readAgentReply, readUserMessage } from "./reader.js"
 import { MemoriesRpc } from "./rpc.js"
 import {
   readState,
@@ -17,15 +17,33 @@ import {
   type MemoryEntry,
   type MemoryState,
 } from "./store.js"
+import {
+  AGENT_REPLY_TOOL,
+  DEFAULT_AGENT_MODE,
+  DEFAULT_MAX_DETAIL_CHARS,
+  DEFAULT_MAX_USER_CHARS,
+  IMAGE_TOOL,
+  USER_MESSAGE_TOOL,
+  type AgentMode,
+} from "./types.js"
 
 export { MemoriesRpc } from "./rpc.js"
 export { readState, writeState, storageKey } from "./store.js"
 
 const INSTRUCTION_KEY = "memories.important"
-const IMAGE_TOOL = "recover_image_from_message_by_id"
 const DEFAULT_MAX_CHARS = 50_000
 
-type Options = { enabled?: boolean; dbPath?: string; maxTurns?: number; maxChars?: number; maxTextChars?: number; tempTTLms?: number }
+type Options = {
+  enabled?: boolean
+  dbPath?: string
+  maxTurns?: number
+  maxChars?: number
+  maxUserChars?: number
+  maxDetailChars?: number
+  agentMode?: AgentMode
+  maxTextChars?: number
+  tempTTLms?: number
+}
 type RPCInput = {
   sessionID: string
   directory: string
@@ -97,6 +115,9 @@ export async function setupMemories(context: Context) {
   }
   const maxTurns = Math.max(200, Math.floor(options.maxTurns ?? 5_000))
   const maxChars = Math.max(512, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS))
+  const maxUserChars = Math.max(512, Math.floor(options.maxUserChars ?? DEFAULT_MAX_USER_CHARS))
+  const maxDetailChars = Math.max(1_000, Math.floor(options.maxDetailChars ?? DEFAULT_MAX_DETAIL_CHARS))
+  const agentMode: AgentMode = options.agentMode ?? DEFAULT_AGENT_MODE
   const rendered = new Map<string, Rendered>()
   void cleanupTempImages(options)
 
@@ -116,11 +137,22 @@ export async function setupMemories(context: Context) {
         const selected = snapshot.turns.filter((turn) => entry.seqs.includes(turn.seq)).sort((a, b) => a.seq - b.seq)
         if (selected.length === 0) continue
         const tags = entry.tags?.length ? ` [${entry.tags.join(", ")}]` : ""
-        blocks.push(`### Memory ${entry.id}${tags}\n${entry.note ? `${entry.note}\n` : ""}${selected.map((turn) => renderTurn(turn, options.maxTextChars)).join("\n\n")}`)
+        blocks.push(`### Memory ${entry.id}${tags}\n${entry.note ? `${entry.note}\n` : ""}${selected.map((turn) => renderTurn(turn, {
+          maxTextChars: options.maxTextChars,
+          maxUserChars,
+          agentMode,
+        })).join("\n\n")}`)
       }
       return blocks
     }
-    const header = "## Important memories (curated by user)\n\n"
+    const header = [
+      "## Important memories (curated by user)",
+      "",
+      `User messages are verbatim. Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`,
+      `A truncated user message can be read with ${USER_MESSAGE_TOOL}({ ids: ["U12"] }).`,
+      `Image placeholders can be recovered with ${IMAGE_TOOL}({ ids: ["U12.0"] }).`,
+      "",
+    ].join("\n") + "\n"
     const fitted = fitBlocks(build(state.entries), maxChars, header)
     const blocks = fitted.blocks
     const omitted = fitted.omitted
@@ -255,36 +287,101 @@ export async function setupMemories(context: Context) {
     },
   })
 
-  const imageTool = (await context.tool.list()).some((tool) => tool.name === IMAGE_TOOL)
-  const toolRegistration = imageTool
-    ? undefined
-    : await context.tool.transform((editor) => {
-        editor.add({
-          name: IMAGE_TOOL,
-          options: { codemode: false },
-          description: "Restore images referenced as Image-U<seq>.<index> in the conversation into temporary files.",
-          input: {
-            type: "object",
-            properties: { ids: { type: "array", items: { type: "string" } } },
-            required: ["ids"],
-            additionalProperties: false,
+  const tools = await context.tool.list()
+  const hasTool = (name: string) => tools.some((tool) => tool.name === name)
+  const toolRegistration = await context.tool.transform((editor) => {
+    if (!hasTool(IMAGE_TOOL)) editor.add({
+      name: IMAGE_TOOL,
+      options: { codemode: false },
+      description:
+        "Recover an image referenced as Image-U<seq>.<index> in this session's Important memories instruction. Current session only; returns temporary file paths.",
+      input: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string", description: "Image ID in the form U<seq>.<index>." },
+            description: "Image IDs shown in this session's Important memories instruction.",
           },
-          execute: async (rawInput, tool) => {
-            const ids = (rawInput as { ids?: unknown }).ids
-            const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
-            const connection = await database()
-            const result: Record<string, string | null> = {}
-            const details: Record<string, { mime: string; name?: string }> = {}
-            for (const id of list) {
-              const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
-              result[id] = recovered?.path ?? null
-              if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
-            }
-            return { content: JSON.stringify(result), metadata: { images: details } }
+        },
+        required: ["ids"],
+        additionalProperties: false,
+      },
+      execute: async (rawInput, tool) => {
+        const ids = (rawInput as { ids?: unknown })?.ids
+        const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
+        const result: Record<string, string | null> = {}
+        const details: Record<string, { mime: string; name?: string }> = {}
+        const connection = await database()
+        for (const id of list) {
+          const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
+          result[id] = recovered?.path ?? null
+          if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
+        }
+        return { content: JSON.stringify(result), metadata: { images: details } }
+      },
+    })
+    if (!hasTool(AGENT_REPLY_TOOL)) editor.add({
+      name: AGENT_REPLY_TOOL,
+      options: { codemode: false },
+      description:
+        "Read the agent reply referenced by an A<seq> ID in this session's Important memories instruction. Current session only; returns assistant text and tool call summaries.",
+      input: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string", description: "Agent reply ID in the form A<seq>." },
+            description: "A<seq> IDs shown in this session's Important memories instruction.",
           },
-        })
-      })
+        },
+        required: ["ids"],
+        additionalProperties: false,
+      },
+      execute: async (rawInput, tool) => {
+        const ids = (rawInput as { ids?: unknown })?.ids
+        const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
+        const result: Record<string, string | null> = {}
+        const connection = await database()
+        for (const id of list) {
+          const turn = connection ? readAgentReply(connection, tool.sessionID, id) : undefined
+          result[id] = turn ? renderAgentReply(turn, maxDetailChars) : null
+        }
+        return { content: JSON.stringify(result) }
+      },
+    })
+    if (!hasTool(USER_MESSAGE_TOOL)) editor.add({
+      name: USER_MESSAGE_TOOL,
+      options: { codemode: false },
+      description:
+        "Read the full user message referenced by a U<seq> ID in this session's Important memories instruction. Current session only; use when the displayed user text was truncated.",
+      input: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string", description: "User message ID in the form U<seq>." },
+            description: "U<seq> IDs shown in this session's Important memories instruction.",
+          },
+        },
+        required: ["ids"],
+        additionalProperties: false,
+      },
+      execute: async (rawInput, tool) => {
+        const ids = (rawInput as { ids?: unknown })?.ids
+        const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
+        const result: Record<string, string | null> = {}
+        const connection = await database()
+        for (const id of list) {
+          const turn = connection ? readUserMessage(connection, tool.sessionID, id) : undefined
+          result[id] = turn ? renderUserMessage(turn, maxDetailChars) : null
+        }
+        return { content: JSON.stringify(result) }
+      },
+    })
+  })
 
+  // TTL expiry is applied on the next model request even when the panel is closed.
   const contextHook = await context.session.hook("context", async (input) => {
     try {
       const directory = context.location.directory
@@ -314,16 +411,38 @@ export async function setupMemories(context: Context) {
               : (await context.session.get({ sessionID }))?.location?.directory
             if (typeof directory !== "string" || directory !== context.location.directory) continue
             if (event.type === "session.revert.committed") {
-              await instruction(sessionID, directory, await readState(context, directory, sessionID))
+              clearImageCache(sessionID)
+              const state = await readState(context, directory, sessionID)
+              const connection = await database()
+              if (connection) {
+                const alive = new Set(buildSnapshot(connection, sessionID, maxTurns).turns.map((turn) => turn.seq))
+                let changed = false
+                state.entries = state.entries.flatMap((entry) => {
+                  const seqs = entry.seqs.filter((seq) => alive.has(seq))
+                  if (seqs.length === 0) {
+                    changed = true
+                    return []
+                  }
+                  if (seqs.length !== entry.seqs.length) {
+                    changed = true
+                    return [{ ...entry, seqs }]
+                  }
+                  return [entry]
+                })
+                if (changed) await writeState(context, directory, sessionID, state)
+              }
+              await instruction(sessionID, directory, state)
               continue
             }
             if (event.type === "session.forked") {
               // A fork inherits instruction entries; curated memories belong to the parent only.
+              clearImageCache(sessionID)
               await removeState(context, directory, sessionID)
               rendered.delete(storageKey(directory, sessionID))
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               continue
             }
+            clearImageCache(sessionID)
             await removeState(context, directory, sessionID)
             rendered.delete(storageKey(directory, sessionID))
             await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)

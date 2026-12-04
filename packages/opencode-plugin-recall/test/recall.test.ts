@@ -5,9 +5,10 @@ import os from "node:os"
 import path from "node:path"
 import { imageBytes, latestCompaction, openDB, readMessages, resolveDBPath } from "../src/db.js"
 import { aggregateLines, compactArgs, renderRecall, renderTurn, toolSummary, truncate } from "../src/format.js"
-import { parseImageID, recoverImage } from "../src/images.js"
-import { buildSnapshot } from "../src/reader.js"
+import { clearImageCache, parseImageID, recoverImage } from "../src/images.js"
+import { buildSnapshot, readAgentReply, readUserMessage } from "../src/reader.js"
 import { selectInjectedTurns } from "../src/strategy.js"
+import { parseAgentID, parseUserID } from "../src/types.js"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
@@ -177,6 +178,25 @@ test("one user turn keeps every agent reply fragment until the next user message
   }
 })
 
+test("image IDs disappear after their user rows are deleted", async () => {
+  const { root, file } = fixture(3)
+  try {
+    const first = await openDB(file)
+    expect(await recoverImage(first!, "ses_test", "U21.0", { tempDir: path.join(root, "images") })).toBeDefined()
+    first!.close()
+    const write = new Database(file)
+    write.prepare("DELETE FROM session_message WHERE session_id = 'ses_test' AND seq >= 21").run()
+    write.close()
+    clearImageCache("ses_test")
+    const after = await openDB(file)
+    expect(await recoverImage(after!, "ses_test", "U21.0", { tempDir: path.join(root, "images") })).toBeUndefined()
+    after!.close()
+  } finally {
+    clearImageCache("ses_test")
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("image ID parsing rejects malformed and unsafe ids", () => {
   expect(parseImageID("U21.0")).toEqual({ seq: 21, index: 0 })
   expect(parseImageID("U21")).toBeUndefined()
@@ -209,14 +229,14 @@ test("renderRecall honors offset and the character budget, noting omitted turns"
   try {
     const db = await openDB(file)
     const snapshot = buildSnapshot(db!, "ses_test", 200)
-    const first = renderRecall(snapshot, { limit: 5, offset: 0, maxChars: 2_000 })
-    const second = renderRecall(snapshot, { limit: 5, offset: 5, maxChars: 2_000 })
+    const first = renderRecall(snapshot, { limit: 5, offset: 0, maxChars: 5_000 })
+    const second = renderRecall(snapshot, { limit: 5, offset: 5, maxChars: 5_000 })
     expect(first).toContain("offset 0")
     expect(second).toContain("offset 5")
     expect(first.match(/--- \[U\d+\]/g)).toEqual(["--- [U191]", "--- [U181]", "--- [U171]", "--- [U161]", "--- [U151]"])
     expect(second.match(/--- \[U\d+\]/g)).toEqual(["--- [U141]", "--- [U131]", "--- [U121]", "--- [U111]", "--- [U101]"])
-    const capped = renderRecall(snapshot, { limit: 20, maxChars: 400 })
-    expect(capped.length).toBeLessThanOrEqual(400 + 120)
+    const capped = renderRecall(snapshot, { limit: 20, maxChars: 1_200 })
+    expect(capped.length).toBeLessThanOrEqual(1_200 + 160)
     expect(capped).toContain("older turns omitted")
     const shown = (capped.match(/--- \[U\d+\]/g) ?? []).length
     const omitted = Number(capped.match(/\[(\d+) older turns omitted/)?.[1] ?? -1)
@@ -290,6 +310,51 @@ test("pending and completed calls with identical input are not collapsed", () =>
   expect(pending.status).toBe("pending")
   const line = (summary: typeof done) => `  · ${summary.name}(${summary.args})${summary.status && summary.status !== "ok" ? ` [${summary.status}]` : ""}`
   expect(aggregateLines([line(done), line(pending)])).toHaveLength(2)
+})
+
+test("reference mode keeps user text and replaces agent content with a stable ID", () => {
+  const turn = {
+    seq: 12,
+    createdAt: 0,
+    userText: "USER_REFERENCE_KEEP",
+    images: [],
+    assistantText: ["SECRET_AGENT_TEXT"],
+    calls: [{ name: "shell", args: "command=SECRET_TOOL_ARGS", status: "ok" as const }],
+    counts: { commands: 1, edits: 0, reads: 0 },
+  }
+  const rendered = renderTurn(turn, { agentMode: "reference", maxUserChars: 1_000 })
+  expect(rendered).toContain("USER_REFERENCE_KEEP")
+  expect(rendered).toContain("AGENT: A12")
+  expect(rendered).not.toContain("SECRET_AGENT_TEXT")
+  expect(rendered).not.toContain("SECRET_TOOL_ARGS")
+})
+
+test("agent and user IDs read one turn without loading the transcript", async () => {
+  const { root, file } = fixture(3)
+  try {
+    const db = await openDB(file)
+    const agent = readAgentReply(db!, "ses_test", "A1")
+    const user = readUserMessage(db!, "ses_test", "U1")
+    expect(agent?.assistantText).toContain("AGENT-0")
+    expect(agent?.calls[0].name).toBe("shell")
+    expect(user?.userText).toBe("USER-0")
+    expect(readAgentReply(db!, "ses_test", "A2")).toBeUndefined()
+    expect(readUserMessage(db!, "ses_test", "U2")).toBeUndefined()
+    expect(readAgentReply(db!, "ses_test", "A1; DROP TABLE session_message")).toBeUndefined()
+    expect(readAgentReply(db!, "ses_other", "A1")).toBeUndefined()
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("parse IDs accept only positive A/U seqs", () => {
+  expect(parseAgentID("A12")).toBe(12)
+  expect(parseUserID("U12")).toBe(12)
+  expect(parseAgentID("A0")).toBeUndefined()
+  expect(parseUserID("U-1")).toBeUndefined()
+  expect(parseAgentID("A1.0")).toBeUndefined()
+  expect(parseUserID("A1")).toBeUndefined()
 })
 
 test("renderTurn caps long user and agent text", () => {

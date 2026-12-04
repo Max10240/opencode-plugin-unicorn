@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, headers, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 
 setDefaultTimeout(120_000)
 
@@ -66,9 +66,11 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const first = await seed("Memories-A", e2e.workspace, "MEM_A")
     const second = await seed("Memories-B", other, "MEM_B")
 
-    // Every message remains browsable after compaction.
-    await api(e2e, `/api/session/${first}/compact`, {})
-    await api(e2e, `/api/experimental/session/${first}/wait`, {})
+    // Every message remains browsable after repeated compactions.
+    for (let round = 0; round < 3; round++) {
+      await api(e2e, `/api/session/${first}/compact`, {})
+      await api(e2e, `/api/experimental/session/${first}/wait`, {})
+    }
     const listed = await call<{ output: { turns: Array<{ seq: number; text: string }> } }>(e2e, e2e.workspace, "messages", { sessionID: first, directory: e2e.workspace })
     expect(listed.output.turns).toHaveLength(60)
     expect(listed.output.turns.some((turn) => turn.seq === 1 && turn.text === "MEM_A_0")).toBe(true)
@@ -80,6 +82,8 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const preview = await call<{ output: { preview: { text: string; count: number; chars: number } } }>(e2e, e2e.workspace, "preview", { sessionID: first, directory: e2e.workspace })
     expect(preview.output.preview.count).toBe(1)
     expect(preview.output.preview.text).toContain("MEM_A_0")
+    expect(preview.output.preview.text).toContain("AGENT: A1")
+    expect(preview.output.preview.text).not.toContain("MEM_A_AGENT_FIRST_0")
     expect(preview.output.preview.chars).toBeGreaterThan(0)
 
     // A single oversized memory is dropped rather than blowing past the 50k instruction budget.
@@ -108,10 +112,27 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const textB = JSON.stringify(probeB!.messages)
     expect(textA).toContain("Important memories")
     expect(textA).toContain("MEM_A_0")
+    expect(textA).toContain("AGENT: A1")
+    expect(textA).not.toContain("MEM_A_AGENT_FIRST_0")
     expect(textA).not.toContain("folder B")
     expect(textB).toContain("Important memories")
     expect(textB).toContain("folder B")
     expect(textB).not.toContain("MEM_A_0")
+
+    // The shared A<seq> tool reads the full agent reply, including both fragments, after compaction.
+    const detailCallID = "call_memories_agent_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "MEMORIES_TOOL_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: detailCallID, name: "read_agent_reply_for_important_memory_only", arguments: JSON.stringify({ ids: ["A1"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: detailCallID }, response: { content: "MEMORIES_DETAIL_OK" } })
+    await prompt(e2e, first, "MEMORIES_TOOL_PROBE")
+    const detailExport = await api<any>(e2e, `/api/experimental/session/${first}/export`)
+    const detailPart = detailExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === detailCallID)
+    expect(detailPart?.state.status).toBe("completed")
+    const detailText = detailPart.state.content.find((item: any) => item.type === "text").text
+    expect(detailText).toContain("MEM_A_AGENT_FIRST_0")
+    expect(detailText).toContain("MEM_A_AGENT_SECOND_0")
 
     const wrong = await fetch(`${e2e.baseURL}${rpcURL(other, "list")}`, {
       method: "POST",
@@ -186,6 +207,58 @@ test("forked child session does not inherit the parent's curated memories", asyn
     const text = JSON.stringify(probe!.messages)
     expect(text).not.toContain("PARENT_MEMORY_NOTE")
     expect(text).not.toContain("PARENT_ONLY_MARK")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("revert prunes curated turns whose user messages were removed", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+  })
+  try {
+    const baseSession = await createSession(e2e, "Memories-Revert-Base")
+    await prompt(e2e, baseSession, "MEMORIES_REVERT_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_mem_revert", title: "Memories-Revert" },
+      messages: [
+        { ...user, id: "msg_mem_revert_1", time: { created: 1000 }, text: "MEMORY_REVERT_ME" },
+        { ...assistant, id: "msg_mem_revert_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "MEMORY_REVERT_AGENT" }] },
+        { ...user, id: "msg_mem_revert_3", time: { created: 1003 }, text: "MEMORY_REVERT_SURVIVES" },
+        { ...assistant, id: "msg_mem_revert_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "MEMORY_SURVIVES_AGENT" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1, 3], note: "REVERT_MEMORY_NOTE" })
+    const preview = await call<{ output: { preview: { text: string } } }>(e2e, e2e.workspace, "preview", { sessionID, directory: e2e.workspace })
+    expect(preview.output.preview.text).toContain("MEMORY_REVERT_ME")
+    expect(preview.output.preview.text).toContain("AGENT: A1")
+
+    // Revert past the second turn: the entry must stay but drop U3/A3, keeping U1/A1.
+    await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: "msg_mem_revert_3" })
+    await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
+    await waitFor(async () => {
+      const state = await call<{ output: { entries: Array<{ seqs: number[] }> } }>(e2e, e2e.workspace, "list", { sessionID, directory: e2e.workspace })
+      return state.output.entries.length === 1 && state.output.entries[0].seqs.length === 1 && state.output.entries[0].seqs[0] === 1
+    }, "revert did not trim the curated turn list")
+    const partial = await call<{ output: { preview: { text: string } } }>(e2e, e2e.workspace, "preview", { sessionID, directory: e2e.workspace })
+    expect(partial.output.preview.text).toContain("MEMORY_REVERT_ME")
+    expect(partial.output.preview.text).toContain("AGENT: A1")
+    expect(partial.output.preview.text).not.toContain("MEMORY_REVERT_SURVIVES")
+
+    // Revert past the first turn: the memory and instruction are both removed.
+    await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: "msg_mem_revert_1" })
+    await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
+    await waitFor(async () => {
+      const state = await call<{ output: { entries: unknown[] } }>(e2e, e2e.workspace, "list", { sessionID, directory: e2e.workspace })
+      return state.output.entries.length === 0
+    }, "revert did not prune the curated memory")
+    const entries = await api<{ data: Array<{ key: string }> }>(e2e, `/api/experimental/session/${sessionID}/instructions/entries`)
+    expect(entries.data.some((entry) => entry.key === "memories.important")).toBe(false)
   } finally {
     await e2e.close()
   }

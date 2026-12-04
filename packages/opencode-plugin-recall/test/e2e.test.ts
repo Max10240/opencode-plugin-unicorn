@@ -101,8 +101,10 @@ test("restore after one, two, three, and many compactions with small and large p
       const requests = e2e.proxy.requests
       const probe = requests.filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes(marker)).at(-1)
       expect(probe).toBeDefined()
-      expect(probe!.tools).toContain("recover_image_from_message_by_id")
-      expect(probe!.tools).not.toContain("recall_last_messages")
+      expect(probe!.tools).toContain("recover_image_for_recall_message_only")
+      expect(probe!.tools).toContain("read_agent_reply_for_recall_message_only")
+      expect(probe!.tools).toContain("read_user_message_for_recall_message_only")
+      expect(probe!.tools).toContain("recall_last_messages")
       const serialized = JSON.stringify(probe!.messages)
       expect(serialized).toContain("Recalled conversation before compaction")
       // Each seeded turn writes 3 messages (user, assistant, idle); this is the third-newest
@@ -122,11 +124,10 @@ test("restore after one, two, three, and many compactions with small and large p
       if (scenario.compactions === 1) expect(injected).not.toContain(newestSeeded)
       else expect(injected).toContain(newestSeeded)
       const anchors = injected.match(/--- \[U\d+\]/g) ?? []
-      expect(anchors.length).toBeLessThanOrEqual(50)
-      // Only turns the last compaction summarized remain: seeded turns minus the one kept in the tail,
-      // plus the earlier round prompts (the latest round prompt is the kept tail).
+      // The old 50-turn cap is gone: size, not count, drives injection. These short fixtures fit whole.
       const summarized = scenario.turns + Math.max(0, scenario.compactions - 2) - (scenario.compactions === 1 ? 1 : 0)
-      expect(anchors.length).toBe(Math.min(50, summarized))
+      expect(anchors.length).toBe(summarized)
+      expect(injected).toContain("AGENT: A")
       if (scenario.imageAt !== undefined) {
         expect(serialized).toContain(`U${scenario.imageAt * 3 + 1}.0`)
       }
@@ -137,6 +138,29 @@ test("restore after one, two, three, and many compactions with small and large p
       }
     }
 
+    // IDs survive all five compactions; detail tools read the original rows.
+    const multi = "ses_recall_S4"
+    const multiAgentCall = "call_multi_agent_detail"
+    const multiUserCall = "call_multi_user_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "RECALL_MULTI_DETAIL", sequenceIndex: 0 },
+      response: { toolCalls: [
+        { id: multiAgentCall, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) },
+        { id: multiUserCall, name: "read_user_message_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1"] }) },
+      ] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: multiAgentCall }, response: { content: "MULTI_AGENT_OK" } })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: multiUserCall }, response: { content: "MULTI_USER_OK" } })
+    await prompt(e2e, multi, "RECALL_MULTI_DETAIL")
+    const multiExport = await api<any>(e2e, `/api/experimental/session/${multi}/export`)
+    const multiParts = multiExport.data.messages.flatMap((message: any) => message.content ?? [])
+    const multiAgent = multiParts.find((part: any) => part.type === "tool" && part.id === multiAgentCall)
+    const multiUser = multiParts.find((part: any) => part.type === "tool" && part.id === multiUserCall)
+    expect(multiAgent?.state.status).toBe("completed")
+    expect(multiUser?.state.status).toBe("completed")
+    expect(multiAgent.state.content.find((item: any) => item.type === "text").text).toContain("AGENT_S4-000")
+    expect(multiUser.state.content.find((item: any) => item.type === "text").text).toContain("USER_S4-000")
+
     // The image tool writes bytes to disk only when the model asks for them.
     const withImage = scenarios[0]
     const sessionID = `ses_recall_${withImage.name}`
@@ -144,7 +168,7 @@ test("restore after one, two, three, and many compactions with small and large p
     const callID = `call_recall_${crypto.randomUUID()}`
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "RECALL_RECOVER_IMAGE", sequenceIndex: 0 },
-      response: { toolCalls: [{ id: callID, name: "recover_image_from_message_by_id", arguments: JSON.stringify({ ids: [id] }) }] },
+      response: { toolCalls: [{ id: callID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: [id] }) }] },
     })
     e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "RECALL_RECOVER_OK" } })
     await prompt(e2e, sessionID, "RECALL_RECOVER_IMAGE")
@@ -173,7 +197,23 @@ test("exposeRecallTool advertises the paging tool to the model", async () => {
       .at(-1)
     expect(probe).toBeDefined()
     expect(probe!.tools).toContain("recall_last_messages")
-    expect(probe!.tools).toContain("recover_image_from_message_by_id")
+    expect(probe!.tools).toContain("recover_image_for_recall_message_only")
+    expect(probe!.tools).toContain("read_agent_reply_for_recall_message_only")
+    expect(probe!.tools).toContain("read_user_message_for_recall_message_only")
+
+    const pageCall = "call_recall_page"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "RECALL_PAGE_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: pageCall, name: "recall_last_messages", arguments: JSON.stringify({ offset: 0, limit: 1 }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: pageCall }, response: { content: "RECALL_PAGE_OK" } })
+    await prompt(e2e, sessionID, "RECALL_PAGE_PROBE")
+    const pageExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const pageTool = pageExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === pageCall)
+    expect(pageTool?.state.status).toBe("completed")
+    const page = pageTool.state.content.find((item: any) => item.type === "text").text
+    expect(page).toContain("RECALL_PAGE_PROBE")
+    expect(page).toContain("AGENT: A")
   } finally {
     await e2e.close()
   }
@@ -209,9 +249,26 @@ test("single oversized user message cannot blow past the injected budget", async
     expect(injected.length).toBeLessThanOrEqual(50_000 + 500)
     expect(injected).toContain("…")
     expect(injected).toContain("LONG_USER_")
+    expect(injected).toContain("AGENT: A1")
+    expect(injected).toContain("full text: read_user_message_for_recall_message_only")
+    expect(injected).not.toContain("LONG_AGENT_")
     expect(injected).not.toContain("LONG_TAIL_MARK")
     expect(injected).not.toContain("LONG_TAIL_REPLY")
     expect(injected).not.toContain("LONG_PROBE")
+
+    const callID = "call_long_user_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "LONG_DETAIL_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "read_user_message_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "LONG_DETAIL_OK" } })
+    await prompt(e2e, sessionID, "LONG_DETAIL_PROBE")
+    const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const tool = exported.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
+    expect(tool?.state.status).toBe("completed")
+    const full = tool.state.content.find((item: any) => item.type === "text").text
+    expect(full).toContain("LONG_USER_")
+    expect(full.length).toBeGreaterThan(50_000)
   } finally {
     await e2e.close()
   }
@@ -295,7 +352,8 @@ test("real compaction boundary recalls the summarized turns, not the kept tail",
     const injected = injectedBlock(probe!)
     // Only what the summary replaced is missing from the context; the kept tail is already there.
     expect(injected).toContain("PRE_COMPACT_MARK")
-    expect(injected).toContain("PRE_COMPACT_REPLY")
+    expect(injected).toContain("AGENT: A1")
+    expect(injected).not.toContain("PRE_COMPACT_REPLY")
     expect(injected).not.toContain("KEPT_TAIL_MARK")
     expect(injected).not.toContain("KEPT_TAIL_REPLY")
     expect(injected).not.toContain("COMPACT_PROBE")
@@ -468,6 +526,167 @@ test("automatic compaction between tool steps carries recall into the continuati
     expect(exported.data.messages.filter((message) => message.type === "compaction")).toMatchObject([
       { status: "completed", reason: "auto" },
     ])
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("agent and user detail tools read only the referenced A/U IDs", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Detail-Base")
+    await prompt(e2e, baseSession, "DETAIL_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_detail", title: "Recall-Detail" },
+      messages: [
+        { ...user, id: "msg_detail_1", time: { created: 1000 }, text: "DETAIL_USER_1" },
+        { ...assistant, id: "msg_detail_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "DETAIL_AGENT_1" }] },
+        { ...user, id: "msg_detail_3", time: { created: 1003 }, text: "DETAIL_USER_2" },
+        { ...assistant, id: "msg_detail_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "DETAIL_AGENT_2" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    const callID = "call_recall_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "DETAIL_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [
+        { id: "call_recall_agent_detail", name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) },
+        { id: "call_recall_user_detail", name: "read_user_message_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1"] }) },
+      ] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_recall_agent_detail" }, response: { content: "AGENT_DETAIL_OK" } })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_recall_user_detail" }, response: { content: "USER_DETAIL_OK" } })
+    await prompt(e2e, sessionID, "DETAIL_PROBE")
+    const probe = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("DETAIL_PROBE"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    expect(injectedBlock(probe!)).toContain("AGENT: A1")
+    const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const parts = exported.data.messages.flatMap((message: any) => message.content ?? [])
+    const agent = parts.find((part: any) => part.type === "tool" && part.id === "call_recall_agent_detail")
+    const userDetail = parts.find((part: any) => part.type === "tool" && part.id === "call_recall_user_detail")
+    expect(agent?.state.status).toBe("completed")
+    expect(userDetail?.state.status).toBe("completed")
+    const agentText = agent.state.content.find((item: any) => item.type === "text").text
+    const userText = userDetail.state.content.find((item: any) => item.type === "text").text
+    expect(agentText).toContain("DETAIL_AGENT_1")
+    expect(agentText).not.toContain("DETAIL_USER_1")
+    expect(userText).toContain("DETAIL_USER_1")
+    expect(userText).not.toContain("DETAIL_AGENT_1")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("fork keeps stable A IDs and gives the child its own recall", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Fork-Base")
+    await prompt(e2e, baseSession, "FORK_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_fork_parent", title: "Recall-Fork-Parent" },
+      messages: [
+        { ...user, id: "msg_fork_user_1", time: { created: 1000 }, text: "FORK_USER_1", files: [{ data: PNG, mime: "image/png", name: "fork.png", source: { type: "inline" } }] },
+        { ...assistant, id: "msg_fork_agent_1", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "FORK_AGENT_1" }] },
+        { ...user, id: "msg_fork_user_2", time: { created: 1003 }, text: "FORK_USER_2" },
+        { ...assistant, id: "msg_fork_agent_2", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "FORK_AGENT_2" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const parent = imported.data.id
+    await compact(e2e, parent)
+    await prompt(e2e, parent, "FORK_PARENT_AFTER")
+    const parentExport = await api<any>(e2e, `/api/experimental/session/${parent}/export`)
+    const after = parentExport.data.messages.find((message: any) => message.type === "user" && message.text === "FORK_PARENT_AFTER")
+    expect(after?.id).toBeString()
+    const parentRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("FORK_PARENT_AFTER"))
+      .at(-1)
+    expect(injectedBlock(parentRequest!)).toContain("FORK_USER_1")
+    expect(injectedBlock(parentRequest!)).toContain("AGENT: A1")
+
+    const forked = await api<any>(e2e, `/api/session/${parent}/fork`, { before: after.id })
+    const child = forked.data.id
+    const callID = "call_fork_agent"
+    const imageCallID = "call_fork_image"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "FORK_CHILD_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [
+        { id: callID, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) },
+        { id: imageCallID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1.0"] }) },
+      ] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "FORK_CHILD_TOOL_OK" } })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: imageCallID }, response: { content: "FORK_IMAGE_OK" } })
+    await prompt(e2e, child, "FORK_CHILD_PROBE")
+    const childRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("FORK_CHILD_PROBE"))
+      .at(-1)
+    expect(childRequest).toBeDefined()
+    const childBlock = injectedBlock(childRequest!)
+    expect(childBlock).toContain("FORK_USER_1")
+    expect(childBlock).toContain("AGENT: A1")
+    expect(childBlock).not.toContain("FORK_PARENT_AFTER")
+    expect(childBlock).not.toContain("FORK_USER_2")
+    expect(childBlock).toContain("Image-U1.0")
+    const childExport = await api<any>(e2e, `/api/experimental/session/${child}/export`)
+    const childTool = childExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
+    const childImage = childExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === imageCallID)
+    expect(childTool?.state.status).toBe("completed")
+    expect(childImage?.state.status).toBe("completed")
+    expect(childTool.state.content.find((item: any) => item.type === "text").text).toContain("FORK_AGENT_1")
+    const paths = JSON.parse(childImage.state.content.find((item: any) => item.type === "text").text)
+    expect(typeof paths["U1.0"]).toBe("string")
+    expect(Buffer.from(fs.readFileSync(paths["U1.0"])).toString("base64")).toBe(PNG)
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("deleted A IDs return null instead of reading a stale reply", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Deleted-Base")
+    await prompt(e2e, baseSession, "DELETED_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_deleted", title: "Recall-Deleted" },
+      messages: [
+        { ...user, id: "msg_deleted_1", time: { created: 1000 }, text: "DELETED_USER" },
+        { ...assistant, id: "msg_deleted_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "DELETED_AGENT" }] },
+        { ...user, id: "msg_deleted_3", time: { created: 1003 }, text: "DELETED_TAIL" },
+        { ...assistant, id: "msg_deleted_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "DELETED_TAIL_AGENT" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "DELETED_BEFORE")
+    await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: "msg_deleted_1" })
+    await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
+    const callID = "call_deleted_agent"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "DELETED_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "DELETED_TOOL_OK" } })
+    await prompt(e2e, sessionID, "DELETED_PROBE")
+    const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const tool = exported.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
+    expect(tool?.state.status).toBe("completed")
+    expect(JSON.parse(tool.state.content.find((item: any) => item.type === "text").text)).toEqual({ A1: null })
+    expect(JSON.stringify(tool.state.content)).not.toContain("DELETED_AGENT")
   } finally {
     await e2e.close()
   }

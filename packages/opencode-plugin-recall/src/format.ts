@@ -1,9 +1,17 @@
 import {
+  AGENT_REPLY_TOOL,
   DEFAULT_ARG_CHARS,
-  DEFAULT_MAX_TEXT_CHARS,
-  MAX_IMAGE_IDS,
   DEFAULT_MAX_CHARS,
+  DEFAULT_MAX_DETAIL_CHARS,
+  DEFAULT_MAX_TEXT_CHARS,
+  DEFAULT_MAX_USER_CHARS,
   DEFAULT_LIMIT,
+  IMAGE_TOOL,
+  MAX_IMAGE_IDS,
+  USER_MESSAGE_TOOL,
+  agentID,
+  userID,
+  type AgentMode,
   type ImageRef,
   type Snapshot,
   type ToolCallSummary,
@@ -59,21 +67,47 @@ export function aggregateLines(lines: readonly string[]): string[] {
   return [...counts].map(([line, count]) => count > 1 ? `${line} x${count}` : line)
 }
 
-export function renderTurn(turn: Turn, maxTextChars = DEFAULT_MAX_TEXT_CHARS): string {
+export type TurnRenderOptions = {
+  readonly maxTextChars?: number
+  readonly maxUserChars?: number
+  readonly agentMode?: AgentMode
+  readonly agentDigestChars?: number
+}
+
+export function renderTurn(turn: Turn, input: number | TurnRenderOptions = {}): string {
+  const options = typeof input === "number" ? { maxTextChars: input } : input
+  const mode = options.agentMode ?? "full"
+  const maxTextChars = options.maxTextChars ?? DEFAULT_MAX_TEXT_CHARS
+  const maxUserChars = options.maxUserChars ?? DEFAULT_MAX_USER_CHARS
   const lines: string[] = []
   const date = new Date(turn.createdAt).toISOString()
-  lines.push(`--- [U${turn.seq}] ${date} ---`)
+  lines.push(`--- [${userID(turn.seq)}] ${date} ---`)
   lines.push("USER:")
-  lines.push(truncate(turn.userText.trim() || "(empty)", maxTextChars))
+  const rawUser = turn.userText.trim() || "(empty)"
+  const userLimit = mode === "full" ? maxTextChars : maxUserChars
+  lines.push(truncate(rawUser, userLimit))
+  if (Array.from(rawUser).length > userLimit) {
+    lines.push(`[user message truncated; full text: ${USER_MESSAGE_TOOL}({ ids: ["${userID(turn.seq)}"] })]`)
+  }
   if (turn.images.length > 0) {
     const ids = turn.images.map((image) => image.id)
     const shown = ids.slice(0, MAX_IMAGE_IDS)
     const extra = ids.length - shown.length
     lines.push(`Image IDs: ${shown.join(", ")}${extra > 0 ? ` (+${extra} more)` : ""}`)
   }
-  lines.push("AGENT:")
+  if (mode === "reference") {
+    lines.push(`AGENT: ${agentID(turn.seq)}`)
+    return lines.join("\n")
+  }
   const { commands, edits, reads } = turn.counts
   const counts = [`${commands} commands`, `${edits} edits`, `${reads} reads`].filter((part) => !part.startsWith("0 "))
+  if (mode === "digest") {
+    const text = turn.assistantText.join(" ").trim()
+    const digest = text ? ` · ${truncate(text, options.agentDigestChars ?? 160)}` : " · no text reply"
+    lines.push(`AGENT: ${agentID(turn.seq)} · ${counts.length > 0 ? counts.join(", ") : "0 tools"}${digest}`)
+    return lines.join("\n")
+  }
+  lines.push("AGENT:")
   lines.push(`+ ${counts.length > 0 ? counts.join(", ") : "0 tools"}`)
   const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`))
   lines.push(...calls)
@@ -83,12 +117,32 @@ export function renderTurn(turn: Turn, maxTextChars = DEFAULT_MAX_TEXT_CHARS): s
   return lines.join("\n")
 }
 
+export function renderAgentReply(turn: Turn, maxChars = DEFAULT_MAX_DETAIL_CHARS): string {
+  const lines = [`${agentID(turn.seq)} · ${turn.assistantText.length} text fragment(s) · ${turn.calls.length} tool call(s)`]
+  for (const text of turn.assistantText) if (text.trim()) lines.push(text.trim())
+  const calls = turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`)
+  lines.push(...calls)
+  const text = lines.join("\n")
+  return text.length > maxChars ? `${truncate(text, maxChars)}\n[truncated]` : text
+}
+
+export function renderUserMessage(turn: Turn, maxChars = DEFAULT_MAX_DETAIL_CHARS): string {
+  const lines = [`${userID(turn.seq)}`]
+  lines.push(turn.userText.trim() || "(empty)")
+  if (turn.images.length > 0) lines.push(`Image IDs: ${turn.images.map((image) => image.id).join(", ")}`)
+  const text = lines.join("\n")
+  return text.length > maxChars ? `${truncate(text, maxChars)}\n[truncated]` : text
+}
+
 export type RenderOptions = {
   readonly offset?: number
   readonly limit?: number
   readonly maxChars?: number
   readonly recallToolHint?: boolean
   readonly maxTextChars?: number
+  readonly maxUserChars?: number
+  readonly agentMode?: AgentMode
+  readonly agentDigestChars?: number
   readonly keptImages?: readonly ImageRef[]
 }
 
@@ -100,26 +154,45 @@ export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): s
   const maxChars = Math.max(1, options.maxChars ?? DEFAULT_MAX_CHARS)
   const selected = snapshot.turns.slice(offset, offset + limit)
   const kept = options.keptImages?.slice(0, MAX_IMAGE_IDS) ?? []
-  const header = [
-    `${RECALL_HEADER} (${selected.length} of ${snapshot.total} user turns, offset ${offset})`,
-    "Image placeholders look like Image-U<seq>.<index>; call recover_image_from_message_by_id({ ids: [...] }) to get temporary file paths.",
+  const buildHeader = (shown: number) => [
+    `${RECALL_HEADER} (${shown} of ${snapshot.total} user turns, offset ${offset})`,
+    `User messages are verbatim and authoritative. Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`,
+    `A truncated or omitted user message can be read with ${USER_MESSAGE_TOOL}({ ids: ["U12"] }).`,
+    `Image placeholders look like Image-U<seq>.<index>; call ${IMAGE_TOOL}({ ids: [...] }) for temporary file paths.`,
     "Turns also curated into Important memories are the same past events, repeated for context — not new work.",
     ...(kept.length > 0
-      ? [`Images kept verbatim by the compaction are available by ID: ${kept.map((image) => image.id).join(", ")}; call recover_image_from_message_by_id({ ids: [...] }).`]
+      ? [`Images kept verbatim by the compaction are available by ID: ${kept.map((image) => image.id).join(", ")}; call ${IMAGE_TOOL}({ ids: [...] }).`]
       : []),
     ...(options.recallToolHint ? ["Older turns are available through recall_last_messages({ offset, limit })."] : []),
     "",
   ].join("\n")
+  const render = (turn: Turn) => `${renderTurn(turn, {
+    maxTextChars: options.maxTextChars,
+    maxUserChars: options.maxUserChars,
+    agentMode: options.agentMode,
+    agentDigestChars: options.agentDigestChars,
+  })}\n\n`
   const blocks: string[] = []
-  let used = header.length
+  let used = buildHeader(selected.length).length
   for (const turn of selected) {
-    const block = `${renderTurn(turn, options.maxTextChars)}\n\n`
-    if (used + block.length + 120 > maxChars) break
+    let block = render(turn)
+    if (used + block.length + 160 > maxChars) {
+      if (blocks.length > 0) break
+      const remaining = maxChars - used - 400
+      if (remaining < 200) break
+      block = `${renderTurn(turn, {
+        maxTextChars: options.maxTextChars,
+        maxUserChars: remaining,
+        agentMode: options.agentMode,
+        agentDigestChars: options.agentDigestChars,
+      })}\n\n`
+      if (used + block.length + 160 > maxChars) break
+    }
     blocks.push(block)
     used += block.length
   }
   const shown = blocks.length
   const omitted = selected.length - shown
-  const footer = omitted > 0 ? `\n[${omitted} older turns omitted to stay within the context budget.]\n` : ""
-  return `${header}${blocks.join("")}${footer}`
+  const footer = omitted > 0 ? `\n[${omitted} older turns omitted to stay within the context budget; use the tools above to read them.]\n` : ""
+  return `${buildHeader(shown)}${blocks.join("")}${footer}`
 }

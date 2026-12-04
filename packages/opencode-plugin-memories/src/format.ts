@@ -1,9 +1,17 @@
 import {
+  AGENT_REPLY_TOOL,
   DEFAULT_ARG_CHARS,
-  DEFAULT_MAX_TEXT_CHARS,
-  MAX_IMAGE_IDS,
   DEFAULT_MAX_CHARS,
+  DEFAULT_MAX_DETAIL_CHARS,
+  DEFAULT_MAX_TEXT_CHARS,
+  DEFAULT_MAX_USER_CHARS,
   DEFAULT_LIMIT,
+  IMAGE_TOOL,
+  MAX_IMAGE_IDS,
+  USER_MESSAGE_TOOL,
+  agentID,
+  userID,
+  type AgentMode,
   type Snapshot,
   type ToolCallSummary,
   type Turn,
@@ -58,21 +66,47 @@ export function aggregateLines(lines: readonly string[]): string[] {
   return [...counts].map(([line, count]) => count > 1 ? `${line} x${count}` : line)
 }
 
-export function renderTurn(turn: Turn, maxTextChars = DEFAULT_MAX_TEXT_CHARS): string {
+export type TurnRenderOptions = {
+  readonly maxTextChars?: number
+  readonly maxUserChars?: number
+  readonly agentMode?: AgentMode
+  readonly agentDigestChars?: number
+}
+
+export function renderTurn(turn: Turn, input: number | TurnRenderOptions = {}): string {
+  const options = typeof input === "number" ? { maxTextChars: input } : input
+  const mode = options.agentMode ?? "full"
+  const maxTextChars = options.maxTextChars ?? DEFAULT_MAX_TEXT_CHARS
+  const maxUserChars = options.maxUserChars ?? DEFAULT_MAX_USER_CHARS
   const lines: string[] = []
   const date = new Date(turn.createdAt).toISOString()
-  lines.push(`--- [U${turn.seq}] ${date} ---`)
+  lines.push(`--- [${userID(turn.seq)}] ${date} ---`)
   lines.push("USER:")
-  lines.push(truncate(turn.userText.trim() || "(empty)", maxTextChars))
+  const rawUser = turn.userText.trim() || "(empty)"
+  const userLimit = mode === "full" ? maxTextChars : maxUserChars
+  lines.push(truncate(rawUser, userLimit))
+  if (Array.from(rawUser).length > userLimit) {
+    lines.push(`[user message truncated; full text: ${USER_MESSAGE_TOOL}({ ids: ["${userID(turn.seq)}"] })]`)
+  }
   if (turn.images.length > 0) {
     const ids = turn.images.map((image) => image.id)
     const shown = ids.slice(0, MAX_IMAGE_IDS)
     const extra = ids.length - shown.length
     lines.push(`Image IDs: ${shown.join(", ")}${extra > 0 ? ` (+${extra} more)` : ""}`)
   }
-  lines.push("AGENT:")
+  if (mode === "reference") {
+    lines.push(`AGENT: ${agentID(turn.seq)}`)
+    return lines.join("\n")
+  }
   const { commands, edits, reads } = turn.counts
   const counts = [`${commands} commands`, `${edits} edits`, `${reads} reads`].filter((part) => !part.startsWith("0 "))
+  if (mode === "digest") {
+    const text = turn.assistantText.join(" ").trim()
+    const digest = text ? ` · ${truncate(text, options.agentDigestChars ?? 160)}` : " · no text reply"
+    lines.push(`AGENT: ${agentID(turn.seq)} · ${counts.length > 0 ? counts.join(", ") : "0 tools"}${digest}`)
+    return lines.join("\n")
+  }
+  lines.push("AGENT:")
   lines.push(`+ ${counts.length > 0 ? counts.join(", ") : "0 tools"}`)
   const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`))
   lines.push(...calls)
@@ -80,6 +114,23 @@ export function renderTurn(turn: Turn, maxTextChars = DEFAULT_MAX_TEXT_CHARS): s
     if (text.trim()) lines.push(truncate(text.trim(), maxTextChars))
   }
   return lines.join("\n")
+}
+
+export function renderAgentReply(turn: Turn, maxChars = DEFAULT_MAX_DETAIL_CHARS): string {
+  const lines = [`${agentID(turn.seq)} · ${turn.assistantText.length} text fragment(s) · ${turn.calls.length} tool call(s)`]
+  for (const text of turn.assistantText) if (text.trim()) lines.push(text.trim())
+  const calls = turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`)
+  lines.push(...calls)
+  const text = lines.join("\n")
+  return text.length > maxChars ? `${truncate(text, maxChars)}\n[truncated]` : text
+}
+
+export function renderUserMessage(turn: Turn, maxChars = DEFAULT_MAX_DETAIL_CHARS): string {
+  const lines = [`${userID(turn.seq)}`]
+  lines.push(turn.userText.trim() || "(empty)")
+  if (turn.images.length > 0) lines.push(`Image IDs: ${turn.images.map((image) => image.id).join(", ")}`)
+  const text = lines.join("\n")
+  return text.length > maxChars ? `${truncate(text, maxChars)}\n[truncated]` : text
 }
 
 export type RenderOptions = {
@@ -96,7 +147,9 @@ export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): s
   const selected = snapshot.turns.slice(offset, offset + limit)
   const header = [
     `## Recalled conversation before compaction (${selected.length} of ${snapshot.total} user turns, offset ${offset})`,
-    "Image placeholders look like Image-U<seq>.<index>; call recover_image_from_message_by_id({ ids: [...] }) to get temporary file paths.",
+    `Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`,
+    `A truncated or omitted user message can be read with ${USER_MESSAGE_TOOL}({ ids: ["U12"] }).`,
+    `Image placeholders look like Image-U<seq>.<index>; call ${IMAGE_TOOL}({ ids: [...] }).`,
     "",
   ].join("\n")
   const blocks: string[] = []

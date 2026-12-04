@@ -60,6 +60,13 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
     await tui.waitFor("Important memories Saved", "ctrl+a did not save the selection")
     expect(await count()).toBe(1)
     await tui.waitUntil(() => tui.pane().includes("memories 1"), "footer did not show the memory count", 10_000)
+    // The instruction preview keeps the user text but references the agent reply by ID.
+    tui.send(["C-g"])
+    await tui.waitFor("Instruction preview", "ctrl+g did not open the preview", 10_000)
+    await tui.waitUntil(() => tui.pane().includes("AGENT: A"), "preview did not contain an A ID", 10_000)
+    expect(tui.pane()).toContain("MEMORIES_TUI_SECOND")
+    tui.send(["Escape"])
+    await tui.waitFor("Important memories Saved", "escape did not return to Saved", 10_000)
 
     // TTL is keyboard accessible: Ctrl+Y focuses the input, typing sets minutes, Ctrl+Y applies.
     tui.send(["C-y"])
