@@ -27,7 +27,7 @@ Identifiers and persisted references must stay stable across compaction and fork
 
 ### Plugin independence and Unicorn integration
 
-- Every plugin must be independently installable and usable, and must not require another optional plugin to run. When plugins cooperate, include fallbacks for the other plugin being absent.
+- Every plugin must remain independently usable and must not require another plugin to run. When plugins cooperate, include fallbacks for the other plugin being absent.
 - Every plugin must also integrate with `plugin-unicorn` (`packages/opencode-plugin-unicorn`) and expose its own option so it can be enabled or disabled independently.
 - Switches follow the existing `features` pattern. Disabling one plugin must not affect another. Plugins with server and TUI entries must honor the corresponding switch on both sides.
 
