@@ -1,113 +1,89 @@
 # Project Rules
 
-## OpenCode Source Reference
+## Development Guide
 
-Before consulting OpenCode source, update the checkout at `/Users/max/daily/opencode` to the latest version and use that tree to confirm APIs and runtime behavior.
+Read this section before changing code. It defines the baseline every plugin and behavior change must satisfy.
 
-## Check Commands
+### Concurrent environments
 
-- `bun run check:quick`: fast local feedback (build, typecheck, unit/render). Never use it as a release gate.
-- `bun run check`: everyday gate. Runs unit, render, and packaged tests; reuses only build, typecheck, and
-  packed-tarball artifacts. The slow real-server/TUI suites are excluded here and run in `bun run test:e2e`.
-- `bun run test:e2e`: the real-server/TUI suites (multi-session, hooks, restart, TUI keys). Run this before
-  handoff or when changing plugin activation, hooks, RPC, persistence, or TUI behavior.
-- `bun run test:e2e:changed`: same suites, but only those owned by packages with changed files. Run it after
-  every code change; it is the smallest gate that still exercises real OpenCode for the change you made.
-- `bun run check:release`: complete uncached release gate. Runs every stage, including E2E, without cache reuse and
-  serializes phases. Releases call this command.
-- `bun run test*`: scoped test commands, not complete checks.
-- Test results are never cached or skipped. No check or release stage runs `npm install`.
+- Users may run several OpenCode instances in different folders, including separate repositories and worktrees, and each folder may have several sessions active.
+- Scope persisted state, watchers, queues, caches, RPC handling, and message delivery to the owning instance, folder, and session. Never rely on process-wide globals or an ambient "current session".
+- Assume other instances and sessions read and write concurrently, and that servers and plugins restart. Do not duplicate, drop, or cross-deliver work.
+- Tests must prove isolation: state written in one session or folder must be absent in sibling sessions and folders.
 
-## E2E Is Mandatory For Every Change
+### Lifecycle coverage
 
-- Every behavior change needs E2E against a real OpenCode server; a mocked context alone is not E2E. Pure refactors are
-  the only exception and must be stated in the handoff.
-- Assert behavior, not incidental text: exact counts, absence, persisted state (RPC/export/DB), tool-call arguments.
-  A toast check or `includes` alone cannot catch duplicate sends, cross-session leaks, or stale queues.
-- Use `test/fixtures/conversation.ts` (`seedConversation` + `presets`) for history-dependent behavior (length,
-  compaction, tool aggregation, images, scrolling). Seed a fresh session per case; never share mutable state.
-- Test interaction sequences, not just one-shot renders, and assert isolation for shared state with absence checks on
-  sibling sessions and sibling folders.
-- Tests must never use sleeps or retries to handle async behavior; wait on deterministic observable state instead, and
-  resolve ambiguous flows at their root cause rather than papering over them.
-- Run `bun run test:e2e:changed` before handoff; if it selects no suite for your change, add one.
+At minimum, every plugin must handle and test these scenarios; every behavior change must preserve them:
 
-## Local Shadow Snapshot
+- long multi-turn conversations, including more turns than one injection or one UI page;
+- repeated compaction, including several compactions in one session and the first request immediately after each compaction;
+- fork, including parent/child isolation and identifiers or copied records that remain readable in the child;
+- session deletion, including removal of persisted state, caches, watchers, and queued messages;
+- revert of a specific message, including references to removed rows;
+- revert across a compaction boundary, including restoring pre-compaction history without stale injected instructions;
+- plugin or server restart, including persisted state and unfinished background work.
 
-- Do not run `bun run shadow:update` or `bun run shadow:clean` unless the user explicitly asks. Both change or remove the
-  snapshot loaded by the live global OpenCode instance.
-- `bun run shadow:status` and `bun run shadow:verify` are read-only checks.
+Identifiers and persisted references must stay stable across compaction and fork, must not resolve after revert or deletion, and must reject cross-session use. Add E2E for the affected scenarios; one happy-path chat is not enough.
 
-## Plugin Independence and Unicorn Integration
+### Plugin independence and Unicorn integration
 
-- Every plugin must remain independently usable and must not require another plugin to run. When plugins cooperate,
-  include fallbacks for the other plugin being absent.
-- Every plugin must also integrate with `plugin-unicorn` (`packages/opencode-plugin-unicorn`) and expose its own
-  option so it can be enabled or disabled independently.
-- Switches follow the existing `features` pattern. Disabling one plugin must not affect another. Plugins with server
-  and TUI entries must honor the corresponding switch on both sides.
+- Every plugin must be independently installable and usable, and must not require another optional plugin to run. When plugins cooperate, include fallbacks for the other plugin being absent.
+- Every plugin must also integrate with `plugin-unicorn` (`packages/opencode-plugin-unicorn`) and expose its own option so it can be enabled or disabled independently.
+- Switches follow the existing `features` pattern. Disabling one plugin must not affect another. Plugins with server and TUI entries must honor the corresponding switch on both sides.
 
-## Multiple Concurrent Working Sessions
-
-Plugins must assume users may have several OpenCode instances working in different folders at the same time, so scope
-persisted state, event watchers, and message delivery to the owning instance and session instead of relying on
-process-wide globals.
-
-## TUI Input Panels
+### TUI input panels
 
 - A panel with any text input must not bind printable single-character shortcuts, regardless of focus.
 - Use Ctrl/Alt combinations for actions; keep arrows, Tab, Enter, F1, and Escape for navigation.
 - The selected row stays highlighted while an input is focused, and input focus uses a distinct focused background.
-- 列表滚动时，滚动条必须跟随当前选中行自动滚动；用户用方向键上下移动时，选中行始终保持在可视区域内。
-- Destructive actions use a second press to confirm, and tmux E2E tests must prove that typing action letters does not
-  trigger them while the Ctrl combination does.
+- When the list scrolls, the scrollbar follows the selected row; arrow navigation keeps the selected row inside the visible area.
+- Destructive actions require a second press to confirm. tmux E2E must prove that typing action letters does not trigger them while the Ctrl combination does.
 
-## Tool Descriptions
+### Tool descriptions
 
 - Tool descriptions must be concise and direct, describing only the purpose and necessary usage limits.
 - Parameter meanings and constraints belong in the parameter descriptions, not repeated in the tool description.
-- Do not include unrelated implementation details, internal APIs, transport flows, development history, design
-  decisions, or rejected alternatives.
+- Do not include unrelated implementation details, internal APIs, transport flows, development history, design decisions, or rejected alternatives.
 
-## Plugin Version Consistency
+### OpenCode source reference
 
-- All plugin packages in this repository share one version and are released together.
-- New plugins must adopt the current shared version rather than starting at `1.0.0`.
+Before consulting OpenCode source, update the checkout at `/Users/max/daily/opencode` to the latest version and use that tree to confirm APIs and runtime behavior.
 
-## New Packages and Trusted Publishing
+## Testing and Gates
 
-- npm trusted publishing (OIDC) can only publish packages that already exist on the registry.
-- A release containing a new package must bootstrap its first version with local npm auth (or an `NPM_TOKEN`) before
-  CI can publish later versions.
-- `release-execute` preflights trusted publishing and fails with the new package names and bootstrap instructions; do
-  not treat npm's generic `ENEEDAUTH` as a missing token without checking for new packages.
+- `bun run check:quick`: fast local feedback (build, typecheck, unit/render). Never use it as a release gate.
+- `bun run check`: everyday gate. Runs unit, render, and packaged tests; reuses only build, typecheck, and packed-tarball artifacts. The slow real-server/TUI suites are excluded here and run in `bun run test:e2e`.
+- `bun run test:e2e`: the real-server/TUI suites (multi-session, hooks, restart, TUI keys). Run this before handoff or when changing plugin activation, hooks, RPC, persistence, or TUI behavior.
+- `bun run test:e2e:changed`: same suites, but only those owned by packages with changed files. Run it after every code change; it is the smallest gate that still exercises real OpenCode for the change you made.
+- `bun run check:release`: complete uncached release gate. Runs every stage, including E2E, without cache reuse and serializes phases. Releases call this command.
+- `bun run test*`: scoped test commands, not complete checks.
+- Test results are never cached or skipped. No check or release stage runs `npm install`.
+- Every behavior change needs E2E against a real OpenCode server; a mocked context alone is not E2E. Pure refactors are the only exception and must be stated in the handoff.
+- Assert behavior, not incidental text: exact counts, absence, persisted state (RPC/export/DB), tool-call arguments. A toast check or `includes` alone cannot catch duplicate sends, cross-session leaks, or stale queues.
+- Use `test/fixtures/conversation.ts` (`seedConversation` + `presets`) for history-dependent behavior (length, compaction, tool aggregation, images, scrolling). Seed a fresh session per case; never share mutable state.
+- Test interaction sequences, not just one-shot renders, and assert isolation for shared state with absence checks on sibling sessions and sibling folders.
+- Tests must never use sleeps or retries to handle async behavior; wait on deterministic observable state instead, and resolve ambiguous flows at their root cause rather than papering over them.
+- Run `bun run test:e2e:changed` before handoff; if it selects no suite for your change, add one.
 
-## Publishing
+## Local Shadow Snapshot
 
+- Do not run `bun run shadow:update` or `bun run shadow:clean` unless the user explicitly asks. Both change or remove the snapshot loaded by the live global OpenCode instance.
+- `bun run shadow:status` and `bun run shadow:verify` are read-only checks.
+
+## Release
+
+- All plugin packages in this repository share one version and are released together. New plugins must adopt the current shared version rather than starting at `1.0.0`.
 - The only entry point is `npm run release -- --release-type=<type> [--version=<spec>]`.
-- `--release-type` must be one of `local-publish`, `local-stage`, `ci-publish`, or `ci-stage`.
-- `--version` defaults to `patch` and also accepts `minor`, `major`, or an exact version.
-- The script validates arguments, requires a clean worktree, runs the full check, bumps all packages together, and
-  then publishes or triggers CI. `local-publish` commits the package version changes after npm reports success;
-  `ci-*` commits and pushes them. `--skip-check` omits `check:release` for local releases only, for retrying a failed
-  auth flow that already passed the gate; CI releases always run the full check.
+  - `--release-type` must be one of `local-publish`, `local-stage`, `ci-publish`, or `ci-stage`.
+  - `--version` defaults to `patch` and also accepts `minor`, `major`, or an exact version.
+- The script validates arguments, requires a clean worktree, runs the full check, and bumps all packages together before publishing or triggering CI.
+- `local-publish` commits the package version changes after npm reports success; `ci-*` commits and pushes them. `--skip-check` omits `check:release` for local releases only, for retrying a failed auth flow that already passed the gate; CI releases always run the full check.
 - The target version must be strictly greater than every package's registry `latest`.
-- CI release reruns are idempotent: `release-execute` may run for a version that is already `latest`, and packages that
-  already exist with matching integrity are skipped. Use `workflow_dispatch` on `main` to rerun a release after a
-  transient registry timeout.
+- CI release reruns are idempotent: `release-execute` may run for a version that is already `latest`, and packages that already exist with matching integrity are skipped. Use `workflow_dispatch` on `main` to rerun a release after a transient registry timeout.
 - Do not call `npm publish` directly. Never commit `~/.npmrc` or any npm token.
-- Local release types (`local-publish`, `local-stage`) run the real release in a detached process. When npm needs
-  browser authorization, the foreground command prints the URL and a `--resume <session-id>` command, then exits.
-- The agent must run the printed resume command immediately after the first command finishes, without waiting for a
-  user reply. The resume command is blocking: it prints any further auth URLs and continues waiting until
-  authorization and the release finish. Do not rerun `--resume` for each URL.
-- The resumable flow uses `expect` to give npm a pseudo-terminal so it emits web-auth URLs. Approve a publish
-  authorization link immediately: npm expires `/auth/cli/<id>` in about a minute, while the login link lasts longer.
-- Packages publish in workspace dependency levels, one `npm publish --workspace` batch per level. The next level starts
-  after the previous `npm publish` command succeeds; it does not wait for registry propagation. Unicorn is therefore
-  published after the dependency packages, without the long visibility wait. `local-publish` also skips the final
-  registry verification. This keeps auth challenges to one per level instead of one per package.
-- During a release, session inputs and output are kept under
-  `/tmp/opencode-plugin-unicorn-release-<uid>/<session-id>/` (`session.json`, `output.log`, `auth-events.jsonl`,
-  `done.json`). A successful session is removed immediately after the final result; a failed session is kept for
-  debugging.
+- npm trusted publishing (OIDC) can only publish packages that already exist on the registry. A release containing a new package must bootstrap its first version with local npm auth (or an `NPM_TOKEN`) before CI can publish later versions.
+- `release-execute` preflights trusted publishing and fails with the new package names and bootstrap instructions; do not treat npm's generic `ENEEDAUTH` as a missing token without checking for new packages.
+- Local release types run the real release in a detached process. When npm needs browser authorization, the foreground command prints the URL and a `--resume <session-id>` command, then exits. Run the resume command immediately after the first command finishes, without waiting for a user reply. It blocks, prints any further auth URLs, and continues waiting until authorization and the release finish. Do not rerun `--resume` for each URL.
+- Approve a publish authorization link immediately: npm expires `/auth/cli/<id>` in about a minute, while the login link lasts longer.
+- Packages publish in workspace dependency levels, one `npm publish --workspace` batch per level; the next level starts after the previous `npm publish` succeeds. Unicorn is published after the dependency packages. `local-publish` also skips the final registry verification.
+- During a release, session inputs and output are kept under `/tmp/opencode-plugin-unicorn-release-<uid>/<session-id>/`. A successful session is removed immediately after the final result; a failed session is kept for debugging.
