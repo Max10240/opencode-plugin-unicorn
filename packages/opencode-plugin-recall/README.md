@@ -73,3 +73,6 @@ The detail tools query only one turn with bounded queries (`session_message(sess
 ```
 
 `injectLimit` is kept for old configs but no longer limits injection; use `maxInjectTurns` and `maxChars`.
+
+Instructions written by an older release (full agent text / old image tool name) are migrated once on the first
+primary request after upgrade; the status stores the new format version.

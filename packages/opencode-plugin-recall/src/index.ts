@@ -17,6 +17,7 @@ import {
   DEFAULT_LIMIT,
   IMAGE_TOOL,
   INSTRUCTION_KEY,
+  RECALL_FORMAT,
   MAX_LIMIT,
   USER_MESSAGE_TOOL,
   type AgentMode,
@@ -162,6 +163,7 @@ export async function setupRecall(context: Context) {
     const status: RecallStatus = {
       sessionID,
       updatedAt: Date.now(),
+      format: RECALL_FORMAT,
       compactionSeq,
       turns: (text.match(/--- \[U\d+\]/g) ?? []).length,
       chars: text.length,
@@ -469,6 +471,21 @@ export async function setupRecall(context: Context) {
         await context.storage?.remove(statusKey(input.sessionID)).catch(() => undefined)
         clearImageCache(input.sessionID)
         ensureSystem()
+      } else if (previous && previous.format !== RECALL_FORMAT && owns(context, await context.session.get({ sessionID: input.sessionID }))) {
+        // Migrate instructions written by an older release (including old tool names and full agent text).
+        const text = boundary ? await injectedText(input.sessionID, boundary) : undefined
+        if (text) {
+          if (await currentInstructionText(input.sessionID) !== text) {
+            await context.session.instructions.entry.put({ sessionID: input.sessionID, key: INSTRUCTION_KEY, value: text })
+          }
+          await recordStatus(input.sessionID, text, seq)
+          ensureSystem(text)
+        } else {
+          await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+          statuses.delete(input.sessionID)
+          await context.storage?.remove(statusKey(input.sessionID)).catch(() => undefined)
+          ensureSystem()
+        }
       } else if (previous?.text) {
         // Repair an entry removed outside the plugin without rewriting it on every request.
         if (await currentInstructionText(input.sessionID) !== previous.text) {

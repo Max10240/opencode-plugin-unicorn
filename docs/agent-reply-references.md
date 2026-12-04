@@ -1,50 +1,51 @@
-# Agent reply references in recall and Important memories
+# recall 与 Important memories 中的 Agent 回复引用
 
-## Decisions
+## 决策
 
-- **A turn-level ID, not an assistant-message ID.** A user turn owns every assistant fragment until the next
-  user message. `U<user-seq>` identifies the user turn; `A<user-seq>` identifies its complete agent reply.
-  This is compact, matches the existing turn grouping, and avoids one ID per fragment/tool round.
-- **Database seq is the ID source.** `session_message.seq` is stable for the lifetime of a row. No hash,
-  no order counter, no extra storage. Revert deletes rows, so deleted IDs return `null`. Fork copies rows
-  with the same seq, so copied turns keep the same ID in the child.
-- **User text is authoritative and stays verbatim.** The recall block renders the full user message up to
-  `maxUserChars` (default 16,000). Agent text and tool lists are replaced by `AGENT: A<seq>`.
-- **Agent content is loaded lazily.** `read_agent_reply_for_recall_message_only (recall) / read_agent_reply_for_important_memory_only (Important memories)` reads one turn
-  with bounded queries and returns assistant text plus tool-call summaries. Raw tool output is not returned.
-- **Truncated or omitted user text is loaded lazily.** `read_user_message_for_recall_message_only` (recall) or
-  `read_user_message_for_important_memory_only` (Important memories) reads the full user text and image IDs by `U<seq>`.
-- **Tool names are intentionally explicit.** The names say which instruction owns the ID and that the tool is
-  limited to the current session. They are expected to be ugly but hard to misuse.
-- **Size drives injection, not a 50-turn cap.** `maxChars` (default 50,000) is the real budget.
-  `maxInjectTurns` (default 500) is only a safety cap; more than 100 user turns are allowed when they fit.
-  `injectLimit` is kept for old configs but no longer limits injection.
-- **Agent mode is configurable.** `agentMode: "reference"` (default), `"digest"` (short assistant digest),
-  or `"full"` (legacy). Recall and Important memories use the same ID design, with per-instruction tool names.
-- **Per-instruction tool names.** Recall and Important memories use the same U/A IDs but different explicit tool
-  names. Each plugin owns its tools, so enabling both never creates duplicate registrations and the model can tell
-  which instruction an ID came from.
+- **使用回合级 ID，而不是 assistant 消息 ID。** 一条 user message 拥有它之后、下一条 user message 之前的
+  全部 assistant 片段。`U<user-seq>` 标识用户回合，`A<user-seq>` 标识该回合的完整 Agent 回复。ID 短、
+  与现有回合分组一致，也避免每个片段/工具轮次一个 ID。
+- **ID 来源是数据库 seq。** `session_message.seq` 在行存在期间稳定。不用 hash、不用顺序计数器、不增加存储。
+  revert 删除行后，被删除的 ID 返回 `null`；fork 复制行时保留 seq，因此子会话中复制回合的 ID 不变。
+- **用户原文是权威内容，必须保留。** recall 块按 `maxUserChars`（默认 16,000）渲染用户消息原文；Agent
+  文本和工具列表替换为 `AGENT: A<seq>`。
+- **Agent 内容按需读取。** `read_agent_reply_for_recall_message_only`（recall）或
+  `read_agent_reply_for_important_memory_only`（Important memories）用有界查询读取一个回合，返回 assistant
+  文本和工具调用摘要，不返回原始工具输出。
+- **被截断或省略的用户原文也按需读取。** `read_user_message_for_recall_message_only` 按 `U<seq>` 读取完整
+  用户文本和图片 ID。
+- **工具名刻意写得非常明确。** 名称直接说明 ID 属于哪个 instruction，并且只适用于当前会话。名字可以丑陋，
+  但要尽可能避免误调。
+- **注入由体积驱动，不再固定 50 回合。** `maxChars`（默认 50,000）是真正的预算；`maxInjectTurns`
+  （默认 500）只是安全上限。能放下时允许超过 100 个用户回合。`injectLimit` 仅为兼容旧配置保留，不再限制注入。
+- **Agent 模式可配置。** `agentMode: "reference"`（默认）、`"digest"`（短摘要）或 `"full"`（旧行为）。
+  recall 和 Important memories 使用相同的 ID 设计，但各自有独立的工具名。
+- **每个 instruction 使用独立工具名。** recall 与 Important memories 的 U/A ID 相同，但显式工具名不同；
+  两个插件各自拥有工具，同时启用也不会重复注册，模型也能判断 ID 来自哪份 instruction。
+- **升级迁移。** 旧版本写下的 instruction（完整 Agent 文本/旧图片工具名）会在升级后的第一个 primary 请求
+  重建一次；recall status 中记录 `format` 版本。
 
-## Lifecycle
+## 生命周期
 
-| Event | Recall | Important memories |
+| 事件 | Recall | Important memories |
 | --- | --- | --- |
-| New compaction | Rewrites the block using only turns before `keepID`; IDs unchanged | Nothing to do; curated turns keep their IDs |
-| Multiple compactions | Each block uses the newest boundary; old IDs remain valid in the DB | Instruction survives; IDs remain valid |
-| Revert deletes a turn | Recall instruction is cleared/rebuilt; deleted `A`/`U` IDs return `null` | Entries are pruned to surviving user seqs; the instruction is rebuilt/removed |
-| Fork | Child gets no inherited instruction; its first primary request rebuilds from the child's DB. Copied rows keep their seq, so IDs match the child's copy | Child state and instruction are removed; parent memory is not inherited |
-| Session deleted | Instruction, status, and temp images are removed | State and instruction are removed |
+| 新压缩 | 只用 `keepID` 之前的回合重写块；ID 不变 | 无需操作；已收录回合的 ID 不变 |
+| 多次压缩 | 每轮使用最新边界；旧 ID 在 DB 中仍然有效 | instruction 保留；ID 仍然有效 |
+| revert 删除回合 | recall instruction 清空/重建；被删除的 `A`/`U` ID 返回 `null` | 条目裁剪到仍存在的 user seq；instruction 重建或移除 |
+| fork | 子会话不继承 instruction；首次 primary 请求按子会话 DB 重建。复制行保留 seq，因此 ID 与子会话副本一致 | 子会话状态和 instruction 移除；不继承父会话记忆 |
+| 删除会话 | instruction、status 和临时图片清理 | 状态和 instruction 清理 |
+| 旧格式升级 | 首次 primary 请求重建一次；status 的 `format` 前进 | 下一次 context 请求发现旧条目时重建一次 |
 
-## Query shape
+## 查询方式
 
-The detail tools never read the whole transcript. For `A<seq>`:
+明细工具不会读取整份 transcript。对于 `A<seq>`：
 
-1. Find the user row at `seq` (`session_id`, `seq`, `type = 'user'`).
-2. Find the next user seq (`ORDER BY seq LIMIT 1`).
-3. Read messages in `(seq, nextUserSeq)` and their parts by `message_id IN (...)`.
+1. 找到 `seq` 处的 user 行（`session_id`、`seq`、`type = 'user'`）。
+2. 找到下一条 user 的 seq（`ORDER BY seq LIMIT 1`）。
+3. 读取 `(seq, nextUserSeq)` 范围内的消息，并按 `message_id IN (...)` 读取 parts。
 
-`session_message(session_id, seq)` and `session_part(message_id, ordinal)` indexes keep this bounded to one
-turn. The SQL equivalent is:
+`session_message(session_id, seq)` 和 `session_part(message_id, ordinal)` 索引把查询限制在一个回合。
+等价 SQL：
 
 ```sql
 SELECT m.id, m.seq, m.type, m.data, m.time_created,
@@ -57,23 +58,23 @@ WHERE m.session_id = :sessionID
 ORDER BY m.seq, p.ordinal;
 ```
 
-The tools are preferred over putting SQL in the injected block: they validate the session, parse the stored
-JSON/parts consistently, cap output, and avoid exposing DB paths/schema on every request.
+优先使用工具，而不是把 SQL 写进注入块：工具会校验会话、统一解析存储的 JSON/parts、限制输出，并避免在
+每个请求里暴露 DB 路径和 schema。
 
-## Budget policy
+## 预算策略
 
-- User text is the priority. Agent references are tiny.
-- `maxUserChars` caps one message; a truncation note points at `read_user_message_for_recall_message_only (recall) / read_user_message_for_important_memory_only (Important memories)`.
-- The renderer fills `maxChars` newest-first. `maxInjectTurns` is a safety cap, not a product limit.
-- Omitted older turns remain in the DB. The user-message tool reads a known `U` ID; `recall_last_messages`
-  pages the summarized prefix; it is exposed by default so omitted user turns remain reachable.
+- 用户原文优先，Agent 引用只占很小空间。
+- `maxUserChars` 限制单条用户消息；被截断时提示用 `read_user_message_for_recall_message_only` 读取。
+- 渲染器按从新到旧填满 `maxChars`。`maxInjectTurns` 是安全上限，不是产品限制。
+- 被省略的更早回合仍在 DB 中。已知 `U` ID 时用用户消息工具读取；`recall_last_messages` 默认暴露，
+  用于分页读取摘要前缀。
 
-## Tool names
+## 工具名
 
-- Recall: `read_agent_reply_for_recall_message_only`, `read_user_message_for_recall_message_only`,
-  `recover_image_for_recall_message_only`.
-- Important memories: `read_agent_reply_for_important_memory_only`, `read_user_message_for_important_memory_only`,
-  `recover_image_for_important_memory_only`.
+- Recall：`read_agent_reply_for_recall_message_only`、`read_user_message_for_recall_message_only`、
+  `recover_image_for_recall_message_only`。
+- Important memories：`read_agent_reply_for_important_memory_only`、
+  `read_user_message_for_important_memory_only`、`recover_image_for_important_memory_only`。
 
-All tools are current-session-only and accept only IDs shown in the current recall or Important memories
-instruction. The old generic `recover_image_from_message_by_id` name is removed.
+所有工具都只作用于当前会话，只接受当前 recall 或 Important memories instruction 中出现的 ID。旧的通用
+`recover_image_from_message_by_id` 名称已移除。

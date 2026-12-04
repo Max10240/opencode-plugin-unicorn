@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
@@ -297,5 +298,66 @@ test("two OpenCode instances with different databases do not share memories", as
   } finally {
     await first.close()
     await second.close()
+  }
+})
+
+test("memories instruction format is migrated once after upgrade", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+  })
+  try {
+    const baseSession = await createSession(e2e, "Memories-Migrate-Base")
+    await prompt(e2e, baseSession, "MEMORIES_MIGRATE_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_mem_migrate", title: "Memories-Migrate" },
+      messages: [
+        { ...user, id: "msg_mem_migrate_1", time: { created: 1000 }, text: "MEMORY_MIGRATE_USER" },
+        { ...assistant, id: "msg_mem_migrate_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "MEMORY_MIGRATE_AGENT" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1], note: "MIGRATE_NOTE" })
+    const entriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
+    const readEntry = async () => {
+      const result = await api<{ data: Array<{ key: string; value?: unknown }> }>(e2e, entriesPath)
+      return result.data.find((entry) => entry.key === "memories.important")?.value
+    }
+    expect(String(await readEntry())).toContain("AGENT: A1")
+    const sqlite = new Database(path.join(e2e.root, "opencode.db"))
+    try {
+      sqlite.prepare("UPDATE instruction_entry SET value = ? WHERE session_id = ? AND key = 'memories.important'").run(
+        JSON.stringify("## Important memories (curated by user)\nOLD_MEMORY_FORMAT\nAGENT: old-full-text"),
+        sessionID,
+      )
+    } finally {
+      sqlite.close()
+    }
+    await e2e.restart()
+    await prompt(e2e, sessionID, "MEMORIES_MIGRATE_PROBE")
+    const migrated = String(await readEntry())
+    expect(migrated).toContain("AGENT: A1")
+    expect(migrated).toContain("read_agent_reply_for_important_memory_only")
+    expect(migrated).not.toContain("OLD_MEMORY_FORMAT")
+    const hash = new Bun.CryptoHasher("sha256").update(migrated).digest("hex")
+    await prompt(e2e, sessionID, "MEMORIES_MIGRATE_AFTER")
+    expect(new Bun.CryptoHasher("sha256").update(String(await readEntry())).digest("hex")).toBe(hash)
+
+    // A missing entry with live curated state is rebuilt on the next request.
+    const remove = new Database(path.join(e2e.root, "opencode.db"))
+    try {
+      remove.prepare("DELETE FROM instruction_entry WHERE session_id = ? AND key = 'memories.important'").run(sessionID)
+    } finally {
+      remove.close()
+    }
+    await prompt(e2e, sessionID, "MEMORIES_MISSING_PROBE")
+    const rebuilt = String(await readEntry())
+    expect(rebuilt).toContain("AGENT: A1")
+    expect(rebuilt).toContain("read_agent_reply_for_important_memory_only")
+  } finally {
+    await e2e.close()
   }
 })

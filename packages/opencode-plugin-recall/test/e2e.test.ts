@@ -691,3 +691,78 @@ test("deleted A IDs return null instead of reading a stale reply", async () => {
     await e2e.close()
   }
 })
+
+test("recall migrates old instruction format exactly once", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Migrate-Base")
+    await prompt(e2e, baseSession, "MIGRATE_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_migrate", title: "Recall-Migrate" },
+      messages: [
+        { ...user, id: "msg_migrate_1", time: { created: 1000 }, text: "MIGRATE_USER_1" },
+        { ...assistant, id: "msg_migrate_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "MIGRATE_AGENT_1" }] },
+        { ...user, id: "msg_migrate_3", time: { created: 1003 }, text: "MIGRATE_USER_2" },
+        { ...assistant, id: "msg_migrate_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "MIGRATE_AGENT_2" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "MIGRATE_BEFORE")
+    const entriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
+    const readEntry = async () => {
+      const result = await api<{ data: Array<{ key: string; value?: unknown }> }>(e2e, entriesPath)
+      return result.data.find((entry) => entry.key === "recall.messages")?.value
+    }
+    const migrated = await readEntry()
+    expect(typeof migrated).toBe("string")
+    // Simulate a 1.0.47 entry and a status written before format/text existed.
+    const sqlite = new Database(path.join(e2e.root, "opencode.db"))
+    try {
+      sqlite.prepare("UPDATE instruction_entry SET value = ? WHERE session_id = ? AND key = 'recall.messages'").run(
+        JSON.stringify("## Recalled conversation before compaction (old)\nOLD_RECALL_FORMAT\nAGENT: old-full-text"),
+        sessionID,
+      )
+      const rows = sqlite.prepare("SELECT key, value FROM kv WHERE key LIKE '%:recall:status:%'").all() as Array<{ key: string; value: string }>
+      const row = rows.find((item) => item.key.endsWith(`:recall:status:${sessionID}`))
+      expect(row).toBeDefined()
+      const old = JSON.parse(row!.value) as Record<string, unknown>
+      delete old.text
+      delete old.format
+      sqlite.prepare("UPDATE kv SET value = ? WHERE key = ?").run(JSON.stringify(old), row!.key)
+    } finally {
+      sqlite.close()
+    }
+    // A real upgrade starts a fresh plugin process with an empty in-memory status cache.
+    await e2e.restart()
+
+    await prompt(e2e, sessionID, "MIGRATE_PROBE")
+    const request = e2e.proxy.requests
+      .filter((item) => item.kind === "primary" && JSON.stringify(item.messages).includes("MIGRATE_PROBE"))
+      .at(-1)
+    expect(request).toBeDefined()
+    const block = injectedBlock(request!)
+    expect(block).toContain("AGENT: A1")
+    expect(block).toContain("read_agent_reply_for_recall_message_only")
+    expect(block).not.toContain("OLD_RECALL_FORMAT")
+    const after = await readEntry()
+    expect(String(after)).toContain("read_agent_reply_for_recall_message_only")
+    const firstHash = new Bun.CryptoHasher("sha256").update(JSON.stringify(after)).digest("hex")
+    const sqliteAfter = new Database(path.join(e2e.root, "opencode.db"))
+    try {
+      const rows = sqliteAfter.prepare("SELECT value FROM kv WHERE key LIKE '%:recall:status:%'").all() as Array<{ value: string }>
+      const status = rows.map((item) => JSON.parse(item.value) as Record<string, unknown>).find((item) => item.sessionID === sessionID)
+      expect(status?.format).toBe(2)
+    } finally {
+      sqliteAfter.close()
+    }
+    await prompt(e2e, sessionID, "MIGRATE_AFTER")
+    expect(new Bun.CryptoHasher("sha256").update(JSON.stringify(await readEntry())).digest("hex")).toBe(firstHash)
+  } finally {
+    await e2e.close()
+  }
+})

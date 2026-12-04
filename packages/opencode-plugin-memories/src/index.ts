@@ -391,7 +391,21 @@ export async function setupMemories(context: Context) {
         ? (raw as MemoryState).entries.length
         : 0
       const state = await readState(context, directory, input.sessionID)
-      if (rawCount !== state.entries.length) await instruction(input.sessionID, directory, state)
+      let stale = false
+      if (typeof context.session.instructions.entry.list === "function") {
+        try {
+          const entries = await context.session.instructions.entry.list({ sessionID: input.sessionID }) as readonly { key: string; value: unknown }[]
+          const value = entries.find((entry) => entry.key === INSTRUCTION_KEY)?.value
+          // An old-format instruction, a missing entry with live state, or an entry without state is fixed once.
+          stale = state.entries.length === 0
+            ? value !== undefined
+            : value === undefined || typeof value !== "string" || !value.includes(AGENT_REPLY_TOOL)
+        } catch {
+          // A failed read is handled as stale and rebuilt below.
+          stale = true
+        }
+      }
+      if (rawCount !== state.entries.length || stale) await instruction(input.sessionID, directory, state)
     } catch {
       // TTL refresh is best-effort.
     }

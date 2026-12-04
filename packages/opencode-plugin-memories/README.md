@@ -47,6 +47,7 @@ See [the shared design note](../../docs/agent-reply-references.md) for ID, rever
 - A revert trims curated turn sequences to surviving user messages; an entry with no surviving turns is
   removed, and the instruction is rebuilt or removed.
 - A fork removes the child's curated state and instruction; parent memories are not inherited.
+- An instruction written by an older release is rebuilt once when the next primary request sees a stale format.
 - This plugin works independently of `opencode-plugin-recall`; either can be enabled on its own.
 
 ## Options

@@ -61,3 +61,5 @@
 ```
 
 `injectLimit` 仍接受旧配置，但不再限制注入；请使用 `maxInjectTurns` 和 `maxChars`。
+
+旧版本写下的 instruction（完整 Agent 文本/旧图片工具名）会在升级后的第一个 primary 请求迁移一次，status 中记录新格式版本。

@@ -1,4 +1,5 @@
 export const INSTRUCTION_KEY = "recall.messages"
+export const RECALL_FORMAT = 2
 export const DEFAULT_LIMIT = 50
 /** @deprecated Injection is size-driven; this is kept for old configs and paging. */
 export const DEFAULT_INJECT_LIMIT = 100
@@ -111,6 +112,8 @@ export type RecallOptions = {
 export type RecallStatus = {
   readonly sessionID: string
   readonly updatedAt: number
+  /** Instruction format; old statuses without this field are migrated on the next primary request. */
+  readonly format?: number
   readonly compactionSeq: number
   readonly text?: string
   readonly turns: number
