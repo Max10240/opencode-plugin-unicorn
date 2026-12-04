@@ -27,7 +27,9 @@ bar shows `⏸ N delayed · paused` (or the short reason) with a warning-colored
 `after a failure`, `after a restart`, and `after delivery failures` when the queue paused itself, or
 `no reason recorded` for an older paused state without a reason. When delivery failed, the last error is shown in both
 the panel and the pending bar. The panel also lists the background jobs the queue is waiting for. Clearing the queue
-or deleting its last message releases an automatic pause; an explicit manual pause is preserved.
+or deleting its last message releases an automatic pause; an explicit manual pause is preserved. An automatic pause
+only protects a non-empty queue: on an empty queue it is cleared on restart, plugin reload, the next idle boundary, or
+when a new message is enqueued. Only the `ctrl+p` manual pause survives an empty queue.
 
 A delayed message is delivered as a normal user prompt, so it appears in the transcript like an official queued
 message. The queue is stored per session and survives hot reloads and server restarts. After a restart, only sessions

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
@@ -73,6 +74,36 @@ async function userTexts(e2e: Awaited<ReturnType<typeof createE2E>>, sessionID: 
         ? message.content.filter((part: Record<string, any>) => part.type === "text").map((part: any) => part.text as string)
         : []
     })
+}
+
+/** Reads the plugin's persisted queue for a session straight from the E2E database. */
+function storedQueue(e2e: Awaited<ReturnType<typeof createE2E>>, sessionID: string) {
+  const db = new Database(path.join(e2e.root, "opencode.db"), { readonly: true })
+  try {
+    db.exec("PRAGMA busy_timeout=5000")
+    const suffix = `state:${sessionID}`
+    const row = db
+      .query("SELECT key, value FROM kv WHERE substr(key, -length(?)) = ? ORDER BY time_updated DESC LIMIT 1")
+      .get(suffix, suffix) as { key: string; value: string } | null
+    return row === null ? undefined : { key: row.key, value: JSON.parse(row.value) as Record<string, unknown> }
+  } finally {
+    db.close()
+  }
+}
+
+/** Replaces the plugin's persisted queue for a session, as an older version might have left it. */
+function storeQueue(e2e: Awaited<ReturnType<typeof createE2E>>, key: string, value: Record<string, unknown>) {
+  const db = new Database(path.join(e2e.root, "opencode.db"))
+  try {
+    db.exec("PRAGMA busy_timeout=5000")
+    const now = Date.now()
+    db.query(
+      "INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, time_updated = excluded.time_updated",
+    ).run(key, JSON.stringify(value), now, now)
+  } finally {
+    db.close()
+  }
 }
 
 /** Keeps a turn busy with a shell tool that waits for a marker file, then returns a release fn. */
@@ -323,6 +354,48 @@ test("a fresh session is not paused after a server restart and delivers a new me
     await waitFor(
       async () => (await userTexts(e2e, sessionID)).includes("E2E_DQ_EMPTY_DELIVERED"),
       "message queued after restart did not deliver",
+      20_000,
+    )
+    expect((await rpc<Status>(e2e, "status", { sessionID })).paused).toBe(false)
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("an empty automatic pause left by an older version does not block a new message after restart", async () => {
+  const e2e = await createE2E()
+  try {
+    const sessionID = await createSession(e2e, "Delayed-Queue-Stale-Pause")
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_DQ_STALE_BEGIN", sequenceIndex: 0 },
+      response: { content: "STALE_BEGIN_OK" },
+    })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_DQ_STALE_DELIVERED", sequenceIndex: 0 },
+      response: { content: "STALE_DELIVERED_OK" },
+    })
+    await prompt(e2e, sessionID, "E2E_DQ_STALE_BEGIN")
+    await waitFor(async () => (await rpc<Status>(e2e, "status", { sessionID })).observed, "idle hook never ran")
+    await waitFor(async () => storedQueue(e2e, sessionID) !== undefined, "queue state was never persisted")
+    const stored = storedQueue(e2e, sessionID)
+    if (stored === undefined) throw new Error("queue state was never persisted")
+
+    // Older versions could persist an automatic pause after its queue had already emptied.
+    await e2e.restart(async () => {
+      storeQueue(e2e, stored.key, { ...stored.value, paused: true, pauseReason: "interrupted", items: [] })
+    })
+    await waitFor(async () => {
+      try {
+        return !(await rpc<Status>(e2e, "status", { sessionID })).paused
+      } catch {
+        return false
+      }
+    }, "stale empty automatic pause survived the restart", 20_000)
+
+    await rpc<Status>(e2e, "enqueue", { sessionID, text: "E2E_DQ_STALE_DELIVERED" })
+    await waitFor(
+      async () => (await userTexts(e2e, sessionID)).includes("E2E_DQ_STALE_DELIVERED"),
+      "message queued after the stale pause did not deliver",
       20_000,
     )
     expect((await rpc<Status>(e2e, "status", { sessionID })).paused).toBe(false)

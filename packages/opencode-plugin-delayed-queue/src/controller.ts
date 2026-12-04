@@ -177,10 +177,10 @@ export class DelayedQueueController {
     // not auto-deliver into a fresh process. An empty queue has nothing to protect and must stay
     // usable, so a message queued after the restart is delivered normally. This decision is per
     // session; other sessions are unaffected by this one's stored state.
-    // Older versions paused every session on restart, leaving empty queues stuck with a stale
-    // "restart" pause. Drop that automatic pause during migration, but keep an explicit one.
-    const staleRestartPause = restarted && !hasWaiting && stored.pauseReason === "restart"
-    const paused = restarted ? !staleRestartPause && (hasWaiting || stored.paused) : stored.paused
+    // Automatic pauses also have nothing to protect once the queue is empty. Older versions and
+    // interrupted deliveries could persist one with no items, so drop every automatic pause on an
+    // empty queue regardless of boot. Only an explicit user pause intentionally survives.
+    const paused = hasWaiting ? restarted || stored.paused : stored.paused && stored.pauseReason === "manual"
     const pauseReason = paused ? (restarted && hasWaiting ? "restart" : stored.pauseReason) : undefined
     this.states.set(sessionID, {
       sessionID,
@@ -221,6 +221,9 @@ export class DelayedQueueController {
       const state = this.state(sessionID)
       const value = text.trim()
       if (!value) return this.snapshot(state)
+      // A message queued after an automatic pause emptied the queue must not inherit that pause:
+      // the interruption or delivery failure it guarded against happened before this message.
+      if (state.items.length === 0) this.releaseEmptyQueuePause(state)
       const command = expanded ? undefined : parseCommand(value, this.ownCommands)
       state.items.push({
         id: messageID(this.now()),
@@ -243,11 +246,12 @@ export class DelayedQueueController {
   async syncJobs(sessionID: string, jobs: readonly DelayedQueueJob[]): Promise<DelayedQueueStatus> {
     return this.withLock(sessionID, async () => {
       const state = this.state(sessionID)
+      const released = this.releaseEmptyQueuePause(state)
       const first = !state.observed
       state.observed = true
       state.updatedAt = this.now()
       await this.replaceJobs(sessionID, jobs)
-      if (first) await this.changed(state)
+      if (first || released) await this.changed(state)
       else this.emitIfChanged(state)
       await this.kickLocked(state)
       return this.snapshot(state)
@@ -286,11 +290,7 @@ export class DelayedQueueController {
   async pause(sessionID: string, reason: PauseReason): Promise<DelayedQueueStatus> {
     return this.withLock(sessionID, async () => {
       const state = this.state(sessionID)
-      state.paused = true
-      state.pauseReason = reason
-      state.resumePending = false
-      state.updatedAt = this.now()
-      this.cancelRecheck(sessionID)
+      this.pauseState(state, reason)
       await this.changed(state)
       return this.snapshot(state)
     })
@@ -348,6 +348,7 @@ export class DelayedQueueController {
   async onIdle(sessionID: string, background: readonly DelayedQueueBackground[]): Promise<void> {
     await this.withLock(sessionID, async () => {
       const state = this.state(sessionID)
+      this.releaseEmptyQueuePause(state)
       state.observed = true
       state.background = background.map((work) => ({ ...work }))
       state.updatedAt = this.now()
@@ -403,6 +404,9 @@ export class DelayedQueueController {
       await this.pauseIfWaiting(sessionID, "interrupted")
       return
     }
+    // Keep waiting messages parked while the process goes down. This reason also arrives from
+    // interrupts that do not restart the process, so an automatic pause left on an empty queue
+    // is released by hydrate, syncJobs, onIdle, and enqueue instead of being preserved.
     if (reason === "shutdown") await this.pauseIfWaiting(sessionID, "restart")
   }
 
@@ -411,9 +415,22 @@ export class DelayedQueueController {
   }
 
   private async pauseIfWaiting(sessionID: string, reason: PauseReason): Promise<void> {
-    const state = this.states.get(sessionID)
-    if (!state || state.items.length === 0) return
-    await this.pause(sessionID, reason)
+    await this.withLock(sessionID, async () => {
+      // Re-check under the lock: a delivery or removal may drain the queue between the event
+      // and this pause. That race must not persist a pause with no messages left to protect.
+      const state = this.states.get(sessionID)
+      if (!state || state.items.length === 0) return
+      this.pauseState(state, reason)
+      await this.changed(state)
+    })
+  }
+
+  private pauseState(state: State, reason: PauseReason): void {
+    state.paused = true
+    state.pauseReason = reason
+    state.resumePending = false
+    state.updatedAt = this.now()
+    this.cancelRecheck(state.sessionID)
   }
 
   async onExecutionStarted(sessionID: string): Promise<void> {
@@ -444,14 +461,15 @@ export class DelayedQueueController {
   }
 
   /** An automatic pause has nothing left to protect once the queue is empty; an explicit pause stays. */
-  private releaseEmptyQueuePause(state: State): void {
-    if (!state.paused || state.items.length > 0 || state.pauseReason === "manual") return
+  private releaseEmptyQueuePause(state: State): boolean {
+    if (!state.paused || state.items.length > 0 || state.pauseReason === "manual") return false
     state.paused = false
     state.pauseReason = undefined
     state.resumePending = false
     state.failures = 0
     state.lastError = undefined
     state.updatedAt = this.now()
+    return true
   }
 
   onJob(info: DelayedQueueJob): void {
@@ -682,6 +700,9 @@ export class DelayedQueueController {
         state.paused = true
         state.pauseReason = "delivery"
       }
+      // An admitted delivery that fails on the client side is already claimed above. If that
+      // was the last item, an automatic pause must not outlive the queue it was protecting.
+      this.releaseEmptyQueuePause(state)
       await this.changed(state)
     } finally {
       state.delivering = false

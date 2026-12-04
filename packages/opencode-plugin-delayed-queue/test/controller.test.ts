@@ -15,6 +15,7 @@ const RECHECK = 1_000
 function fixture(
   options: {
     failDeliveries?: number
+    admitFailures?: number
     waitKinds?: readonly (typeof WAIT_KINDS)[number][]
     ownCommands?: readonly string[]
   } = {},
@@ -29,6 +30,7 @@ function fixture(
   const statuses: DelayedQueueStatus[] = []
   const errors: unknown[] = []
   let failures = options.failDeliveries ?? 0
+  let admits = options.admitFailures ?? 0
 
   const controller = new DelayedQueueController({
     boot: "boot-a",
@@ -54,6 +56,10 @@ function fixture(
     deliver: async (sessionID, item) => {
       if (failures > 0) {
         failures -= 1
+        if (admits > 0) {
+          admits -= 1
+          controller.onPromptAdmitted(sessionID, item.id)
+        }
         throw new Error("delivery failed")
       }
       delivered.push({ sessionID, text: item.text, id: item.id, item })
@@ -337,11 +343,11 @@ test("restart pause is scoped to the session that had messages waiting", async (
   expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["old"])
 })
 
-test("clears a stale restart pause on an empty hydrated session", async () => {
+test("clears a stale automatic pause on an empty hydrated session from the same process", async () => {
   const fx = fixture()
   fx.controller.hydrate("s1", {
     version: 1,
-    boot: "boot-old",
+    boot: "boot-a",
     paused: true,
     pauseReason: "restart",
     items: [],
@@ -349,6 +355,100 @@ test("clears a stale restart pause on an empty hydrated session", async () => {
   })
   expect(fx.controller.status("s1").paused).toBe(false)
   await fx.controller.enqueue("s1", "fresh", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["fresh"])
+})
+
+test("clears every automatic pause on an empty hydrated queue but keeps a manual pause", async () => {
+  const fx = fixture()
+  for (const reason of ["restart", "interrupted", "failed", "delivery"] as const) {
+    fx.controller.hydrate(reason, {
+      version: 1,
+      boot: "boot-old",
+      paused: true,
+      pauseReason: reason,
+      items: [],
+      updatedAt: START,
+    })
+    expect(fx.controller.status(reason)).toMatchObject({ paused: false, items: [] })
+  }
+  fx.controller.hydrate("manual", {
+    version: 1,
+    boot: "boot-old",
+    paused: true,
+    pauseReason: "manual",
+    items: [],
+    updatedAt: START,
+  })
+  expect(fx.controller.status("manual")).toMatchObject({ paused: true, pauseReason: "manual", items: [] })
+})
+
+test("a new message does not join an empty automatic pause", async () => {
+  const fx = fixture()
+  await fx.controller.pause("s1", "restart")
+  expect(fx.controller.status("s1")).toMatchObject({ paused: true, items: [] })
+  await fx.controller.enqueue("s1", "fresh", [])
+  expect(fx.controller.status("s1")).toMatchObject({ paused: false, items: [] })
+  expect(fx.delivered.map((item) => item.text)).toEqual(["fresh"])
+})
+
+test("a new message joins an explicit empty manual pause", async () => {
+  const fx = fixture()
+  await fx.controller.pause("s1", "manual")
+  await fx.controller.enqueue("s1", "later", [])
+  expect(fx.controller.status("s1")).toMatchObject({
+    paused: true,
+    pauseReason: "manual",
+    items: [{ text: "later" }],
+  })
+  expect(fx.delivered).toEqual([])
+})
+
+test("syncJobs clears and persists an empty automatic pause", async () => {
+  const fx = fixture()
+  await fx.controller.pause("s1", "restart")
+  await fx.controller.syncJobs("s1", [])
+  expect(fx.controller.status("s1")).toMatchObject({ paused: false, items: [] })
+  expect(fx.saved.at(-1)).toMatchObject({ paused: false, items: [] })
+})
+
+test("a shutdown interrupt pauses a waiting queue but never creates one on an empty queue", async () => {
+  const fx = fixture()
+  await fx.controller.onExecutionInterrupted("s1", "shutdown")
+  expect(fx.controller.status("s1").paused).toBe(false)
+
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "later", [])
+  await fx.controller.onExecutionInterrupted("s1", "shutdown")
+  expect(fx.controller.status("s1")).toMatchObject({
+    paused: true,
+    pauseReason: "restart",
+    items: [{ text: "later" }],
+  })
+})
+
+test("an interrupt racing a removal never leaves an empty pause", async () => {
+  const fx = fixture()
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "later", [])
+  // Queue the removal first, then interrupt before its lock run executes. The interrupt must
+  // re-check inside the same lock instead of pausing the queue the removal just emptied.
+  const removing = fx.controller.remove("s1", [status.items[0]!.id])
+  const interrupting = fx.controller.onExecutionFailed("s1")
+  await Promise.all([removing, interrupting])
+  expect(fx.controller.status("s1")).toMatchObject({ paused: false, items: [] })
+})
+
+test("an admitted delivery that errors does not leave an empty automatic pause", async () => {
+  const fx = fixture({ failDeliveries: 1, admitFailures: 1 })
+  fx.busy.add("s1")
+  const status = await fx.controller.enqueue("s1", "later", [])
+  await fx.controller.pause("s1", "restart")
+  await fx.controller.deliverNow("s1", status.items[0]!.id)
+  expect(fx.controller.status("s1")).toMatchObject({ paused: false, items: [] })
+  await fx.controller.enqueue("s1", "fresh", [])
+  expect(fx.delivered).toEqual([])
+  fx.busy.delete("s1")
+  await fx.controller.onIdle("s1", [])
   expect(fx.delivered.map((item) => item.text)).toEqual(["fresh"])
 })
 

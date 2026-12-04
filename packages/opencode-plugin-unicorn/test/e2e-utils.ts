@@ -38,7 +38,7 @@ export type OpenCodeE2E = {
   readonly baseURL: string
   readonly proxy: MockProvider
   readonly close: () => Promise<void>
-  readonly restart: () => Promise<void>
+  readonly restart: (beforeRestart?: () => Promise<void>) => Promise<void>
   readonly model: () => Promise<Record<string, any>>
   readonly waitForModelContext: (context: number) => Promise<Record<string, any>>
   readonly runLargePrompt: () => Promise<{
@@ -274,8 +274,9 @@ export async function createOpenCodeE2E(
     return response?.ok === true
   }, "OpenCode server did not start")
 
-  const restart = async () => {
+  const restart = async (beforeRestart?: () => Promise<void>) => {
     await stopServer()
+    await beforeRestart?.()
     server = startServer()
     stdout = new Response(server.stdout).text()
     stderr = new Response(server.stderr).text()

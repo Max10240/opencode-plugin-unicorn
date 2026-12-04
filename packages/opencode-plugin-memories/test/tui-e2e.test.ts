@@ -128,7 +128,7 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       await openMemories(tui)
       await tui.waitFor("SCROLL_MARK_59", "messages did not load into the panel", 10_000)
       expect(tui.pane()).not.toMatch(/memories \d+/)
-      expect(tui.pane()).toContain("shell x3")
+      expect(tui.pane()).toContain("3 commands")
 
       // Route through a view that unmounts the search input, then return to Saved.
       tui.send(["C-g"])
