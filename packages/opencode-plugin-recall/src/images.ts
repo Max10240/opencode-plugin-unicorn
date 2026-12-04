@@ -6,23 +6,24 @@ import { imageBytes, imageRefs, readMessages } from "./db.js"
 import type { DB } from "./db.js"
 import { DEFAULT_TEMP_TTL_MS, type DBMessage, type RecallOptions } from "./types.js"
 
-const cache = new Map<string, { at: number; messages: DBMessage[] }>()
-const CACHE_MS = 2_000
-
 export type RecoveredImage = { path: string; mime: string; name?: string }
-
-function cachedMessages(db: DB, sessionID: string): DBMessage[] {
-  const hit = cache.get(sessionID)
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.messages
-  const messages = readMessages(db, sessionID)
-  cache.set(sessionID, { at: Date.now(), messages })
-  return messages
-}
 
 export function parseImageID(id: string): { seq: number; index: number } | undefined {
   const match = /^U(\d+)\.(\d+)$/.exec(id)
   if (!match) return undefined
-  return { seq: Number(match[1]), index: Number(match[2]) }
+  const seq = Number(match[1])
+  const index = Number(match[2])
+  if (!Number.isSafeInteger(seq) || seq < 1 || !Number.isSafeInteger(index) || index < 0) return undefined
+  return { seq, index }
+}
+
+export function imageTempRoot(options: RecallOptions = {}): string {
+  return options.tempDir ?? path.join(os.tmpdir(), "opencode-recall-images")
+}
+
+export function sessionImageTempDir(sessionID: string, options: RecallOptions = {}): string {
+  const safeSession = sessionID.replace(/[^a-zA-Z0-9._-]/g, "_")
+  return path.join(imageTempRoot(options), safeSession)
 }
 
 const extensions: Record<string, string> = {
@@ -41,10 +42,8 @@ function extension(mime: string): string {
 }
 
 export function imageTempPath(sessionID: string, id: string, mime: string, options: RecallOptions = {}): string {
-  const root = options.tempDir ?? path.join(os.tmpdir(), "opencode-recall-images")
-  const safeSession = sessionID.replace(/[^a-zA-Z0-9._-]/g, "_")
   const safeID = id.replace(/[^a-zA-Z0-9._-]/g, "_")
-  return path.join(root, safeSession, `${safeID}${extension(mime)}`)
+  return path.join(sessionImageTempDir(sessionID, options), `${safeID}${extension(mime)}`)
 }
 
 export async function recoverImage(
@@ -55,7 +54,9 @@ export async function recoverImage(
 ): Promise<RecoveredImage | undefined> {
   const parsed = parseImageID(id)
   if (!parsed) return undefined
-  const message = cachedMessages(db, sessionID).find((item) => item.type === "user" && item.seq === parsed.seq)
+  // One user row only: an image ID must never require loading the whole transcript.
+  const message = readMessages(db, sessionID, parsed.seq - 1, parsed.seq + 1)
+    .find((item: DBMessage) => item.type === "user" && item.seq === parsed.seq)
   if (!message) return undefined
   const ref = imageRefs(message)[parsed.index]
   if (!ref) return undefined
@@ -69,7 +70,7 @@ export async function recoverImage(
 
 /** Removes temporary images older than the TTL. Called on setup and on demand. */
 export async function cleanupTempImages(options: RecallOptions = {}, now = Date.now()): Promise<number> {
-  const root = options.tempDir ?? path.join(os.tmpdir(), "opencode-recall-images")
+  const root = imageTempRoot(options)
   const ttl = options.tempTTLms ?? DEFAULT_TEMP_TTL_MS
   let removed = 0
   try {
@@ -96,9 +97,4 @@ export async function cleanupTempImages(options: RecallOptions = {}, now = Date.
     // No temp directory yet.
   }
   return removed
-}
-
-export function clearImageCache(sessionID?: string) {
-  if (sessionID) cache.delete(sessionID)
-  else cache.clear()
 }

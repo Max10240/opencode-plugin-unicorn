@@ -5,8 +5,9 @@ import os from "node:os"
 import path from "node:path"
 import { imageBytes, latestCompaction, openDB, readMessages, resolveDBPath } from "../src/db.js"
 import { aggregateLines, compactArgs, renderRecall, renderTurn, toolSummary, truncate } from "../src/format.js"
-import { clearImageCache, parseImageID, recoverImage } from "../src/images.js"
-import { buildSnapshot, readAgentReply, readUserMessage } from "../src/reader.js"
+import { exposedIDs } from "../src/ids.js"
+import { parseImageID, recoverImage } from "../src/images.js"
+import { buildSnapshot, readAgentReply, readUserMessage, userSeqByMessageID } from "../src/reader.js"
 import { selectInjectedTurns } from "../src/strategy.js"
 import { parseAgentID, parseUserID } from "../src/types.js"
 
@@ -187,12 +188,10 @@ test("image IDs disappear after their user rows are deleted", async () => {
     const write = new Database(file)
     write.prepare("DELETE FROM session_message WHERE session_id = 'ses_test' AND seq >= 21").run()
     write.close()
-    clearImageCache("ses_test")
     const after = await openDB(file)
     expect(await recoverImage(after!, "ses_test", "U21.0", { tempDir: path.join(root, "images") })).toBeUndefined()
     after!.close()
   } finally {
-    clearImageCache("ses_test")
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
@@ -348,6 +347,39 @@ test("agent and user IDs read one turn without loading the transcript", async ()
   }
 })
 
+test("stored user message IDs map to seqs within their session", async () => {
+  const { root, file } = fixture(3)
+  try {
+    const db = await openDB(file)
+    expect(userSeqByMessageID(db!, "ses_test", "msg_1")).toBe(1)
+    expect(userSeqByMessageID(db!, "ses_test", "msg_21")).toBe(21)
+    expect(userSeqByMessageID(db!, "ses_test", "missing")).toBeUndefined()
+    expect(userSeqByMessageID(db!, "ses_other", "msg_1")).toBeUndefined()
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("exposed IDs ignore header examples and include rendered turns and images", () => {
+  const text = [
+    "## Recalled conversation before compaction",
+    'read one with read_agent_reply_for_recall_message_only({ ids: ["A12"] }).',
+    'A truncated user message can be read with read_user_message_for_recall_message_only({ ids: ["U12"] }).',
+    "--- [U3] 2026-12-04T10:00:00.000Z ---",
+    "USER:",
+    "hello",
+    "AGENT: A3",
+    "Image IDs: U3.0, U3.1",
+    "--- [U1] 2026-12-04T09:00:00.000Z ---",
+    "USER:",
+    "older",
+    "AGENT: A1 · 2 tools · done",
+    "",
+  ].join("\n")
+  expect([...exposedIDs(text)].sort()).toEqual(["A1", "A3", "U1", "U3", "U3.0", "U3.1"])
+})
+
 test("parse IDs accept only positive A/U seqs", () => {
   expect(parseAgentID("A12")).toBe(12)
   expect(parseUserID("U12")).toBe(12)
@@ -366,7 +398,7 @@ test("renderTurn caps long user and agent text", () => {
     calls: [],
     counts: { commands: 0, edits: 0, reads: 0 },
   }
-  const rendered = renderTurn(turn, 100)
+  const rendered = renderTurn(turn, { agentMode: "full", maxTextChars: 100, maxUserChars: 100 })
   expect(rendered.length).toBeLessThan(1_000)
   expect(rendered).toContain("…")
 })

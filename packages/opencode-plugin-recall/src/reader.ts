@@ -123,3 +123,13 @@ export function buildSnapshot(db: DB, sessionID: string, maxTurns = DEFAULT_MAX_
 export function findUserMessage(db: DB, sessionID: string, seq: number): DBMessage | undefined {
   return readMessages(db, sessionID, seq - 1, seq + 1).find((message) => message.type === "user" && message.seq === seq)
 }
+
+/** Map a stored user message ID from the context hook back to its stable seq. */
+export function userSeqByMessageID(db: DB, sessionID: string, messageID: string): number | undefined {
+  const row = db.query(
+    "SELECT seq FROM session_message WHERE session_id = ? AND id = ? AND type = 'user' LIMIT 1",
+    sessionID,
+    messageID,
+  )[0]
+  return row ? Number(row.seq) : undefined
+}

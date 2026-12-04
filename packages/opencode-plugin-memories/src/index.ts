@@ -1,12 +1,12 @@
 import fs from "node:fs/promises"
-import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { openDB, readMessages, resolveDBPath, type DB } from "./db.js"
 import { fitBlocks } from "./budget.js"
 import { buildDetail } from "./detail.js"
 import { renderAgentReply, renderTurn, renderUserMessage } from "./format.js"
-import { cleanupTempImages, clearImageCache, recoverImage } from "./images.js"
+import { exposedIDs } from "./ids.js"
+import { cleanupTempImages, recoverImage, sessionImageTempDir } from "./images.js"
 import { buildSnapshot, readAgentReply, readUserMessage } from "./reader.js"
 import { MemoriesRpc } from "./rpc.js"
 import {
@@ -167,6 +167,17 @@ export async function setupMemories(context: Context) {
     rendered.set(key, { text, at: Date.now() })
   }
 
+  const allowedIDs = async (sessionID: string): Promise<Set<string>> => {
+    if (typeof context.session.instructions.entry.list !== "function") return new Set()
+    try {
+      const entries = await context.session.instructions.entry.list({ sessionID }) as readonly { key: string; value: unknown }[]
+      const value = entries.find((entry) => entry.key === INSTRUCTION_KEY)?.value
+      return typeof value === "string" ? exposedIDs(value) : new Set()
+    } catch {
+      return new Set()
+    }
+  }
+
   const rpc = await context.rpc.register(MemoriesRpc, {
     list: async (raw, request) => {
       const input = raw as RPCInput
@@ -294,7 +305,7 @@ export async function setupMemories(context: Context) {
       name: IMAGE_TOOL,
       options: { codemode: false },
       description:
-        "Recover an image referenced as Image-U<seq>.<index> in this session's Important memories instruction. Current session only; returns temporary file paths.",
+        "Recover images shown by ID in this session's Important memories instruction. Current session only; returns temporary file paths.",
       input: {
         type: "object",
         properties: {
@@ -313,8 +324,11 @@ export async function setupMemories(context: Context) {
         const result: Record<string, string | null> = {}
         const details: Record<string, { mime: string; name?: string }> = {}
         const connection = await database()
+        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
+          const recovered = connection && allowed.has(id)
+            ? await recoverImage(connection, tool.sessionID, id, options)
+            : undefined
           result[id] = recovered?.path ?? null
           if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
         }
@@ -325,14 +339,14 @@ export async function setupMemories(context: Context) {
       name: AGENT_REPLY_TOOL,
       options: { codemode: false },
       description:
-        "Read the agent reply referenced by an A<seq> ID in this session's Important memories instruction. Current session only; returns assistant text and tool call summaries.",
+        "Read agent replies shown by ID in this session's Important memories instruction. Current session only; returns assistant text and tool call summaries.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "Agent reply ID in the form A<seq>." },
-            description: "A<seq> IDs shown in this session's Important memories instruction.",
+            description: "Agent reply IDs shown in this session's Important memories instruction.",
           },
         },
         required: ["ids"],
@@ -343,8 +357,9 @@ export async function setupMemories(context: Context) {
         const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
         const result: Record<string, string | null> = {}
         const connection = await database()
+        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const turn = connection ? readAgentReply(connection, tool.sessionID, id) : undefined
+          const turn = connection && allowed.has(id) ? readAgentReply(connection, tool.sessionID, id) : undefined
           result[id] = turn ? renderAgentReply(turn, maxDetailChars) : null
         }
         return { content: JSON.stringify(result) }
@@ -354,14 +369,14 @@ export async function setupMemories(context: Context) {
       name: USER_MESSAGE_TOOL,
       options: { codemode: false },
       description:
-        "Read the full user message referenced by a U<seq> ID in this session's Important memories instruction. Current session only; use when the displayed user text was truncated.",
+        "Read full user messages shown by ID in this session's Important memories instruction. Current session only; use when the displayed text was truncated.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "User message ID in the form U<seq>." },
-            description: "U<seq> IDs shown in this session's Important memories instruction.",
+            description: "User message IDs shown in this session's Important memories instruction.",
           },
         },
         required: ["ids"],
@@ -372,8 +387,9 @@ export async function setupMemories(context: Context) {
         const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
         const result: Record<string, string | null> = {}
         const connection = await database()
+        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const turn = connection ? readUserMessage(connection, tool.sessionID, id) : undefined
+          const turn = connection && allowed.has(id) ? readUserMessage(connection, tool.sessionID, id) : undefined
           result[id] = turn ? renderUserMessage(turn, maxDetailChars) : null
         }
         return { content: JSON.stringify(result) }
@@ -405,7 +421,11 @@ export async function setupMemories(context: Context) {
           stale = true
         }
       }
-      if (rawCount !== state.entries.length || stale) await instruction(input.sessionID, directory, state)
+      const expired = rawCount !== state.entries.length
+      // Persist the TTL-pruned state, otherwise every later request sees the same stale count
+      // and rebuilds the whole instruction again.
+      if (expired) await writeState(context, directory, input.sessionID, state)
+      if (expired || stale) await instruction(input.sessionID, directory, state)
     } catch {
       // TTL refresh is best-effort.
     }
@@ -425,7 +445,7 @@ export async function setupMemories(context: Context) {
               : (await context.session.get({ sessionID }))?.location?.directory
             if (typeof directory !== "string" || directory !== context.location.directory) continue
             if (event.type === "session.revert.committed") {
-              clearImageCache(sessionID)
+              await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
               const state = await readState(context, directory, sessionID)
               const connection = await database()
               if (connection) {
@@ -450,16 +470,19 @@ export async function setupMemories(context: Context) {
             }
             if (event.type === "session.forked") {
               // A fork inherits instruction entries; curated memories belong to the parent only.
-              clearImageCache(sessionID)
+              await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
               await removeState(context, directory, sessionID)
               rendered.delete(storageKey(directory, sessionID))
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               continue
             }
-            clearImageCache(sessionID)
+            await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
             await removeState(context, directory, sessionID)
             rendered.delete(storageKey(directory, sessionID))
-            await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+            // The session row is already gone when the event is delivered; its instruction entry
+            // is removed by the session foreign-key cascade. Calling entry.remove would fail the
+            // session ownership check and block the cleanup that follows.
+            continue
           } catch {
             // Session may already be gone.
           }

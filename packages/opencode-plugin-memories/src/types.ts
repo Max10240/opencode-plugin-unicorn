@@ -10,7 +10,7 @@ export const DEFAULT_MAX_DETAIL_CHARS = 64_000
 export const MAX_IMAGE_IDS = 20
 export const DEFAULT_TEMP_TTL_MS = 86_400_000
 
-/** Shared with recall: IDs and tool names must match so one tool serves both instructions. */
+/** Shared with recall: IDs use the same U/A design, but each instruction owns explicit tool names. */
 export const AGENT_REPLY_TOOL = "read_agent_reply_for_important_memory_only"
 export const USER_MESSAGE_TOOL = "read_user_message_for_important_memory_only"
 export const IMAGE_TOOL = "recover_image_for_important_memory_only"

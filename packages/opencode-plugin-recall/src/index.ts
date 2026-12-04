@@ -1,11 +1,11 @@
 import fs from "node:fs/promises"
-import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { latestCompaction, openDB, resolveDBPath, type CompactionBoundary, type DB } from "./db.js"
 import { RECALL_HEADER, renderAgentReply, renderRecall, renderUserMessage } from "./format.js"
-import { cleanupTempImages, clearImageCache, recoverImage } from "./images.js"
-import { buildSnapshot, keptImageRefs, readAgentReply, readUserMessage } from "./reader.js"
+import { exposedIDs } from "./ids.js"
+import { cleanupTempImages, recoverImage, sessionImageTempDir } from "./images.js"
+import { buildSnapshot, keptImageRefs, readAgentReply, readUserMessage, userSeqByMessageID } from "./reader.js"
 import { selectInjectedTurns } from "./strategy.js"
 import {
   AGENT_REPLY_TOOL,
@@ -100,13 +100,28 @@ export async function setupRecall(context: Context) {
     }
   }
 
+  // IDs returned by recall_last_messages are shown to the model even when they are outside
+  // the injected block, so the detail tools may read them too.
+  const pagedIDs = new Map<string, Set<string>>()
+  const rememberIDs = (sessionID: string, text: string) => {
+    const set = pagedIDs.get(sessionID) ?? new Set<string>()
+    for (const id of exposedIDs(text)) set.add(id)
+    pagedIDs.set(sessionID, set)
+  }
+  const allowedIDs = async (sessionID: string): Promise<Set<string>> => {
+    const allowed = new Set(pagedIDs.get(sessionID) ?? [])
+    const text = await currentInstructionText(sessionID)
+    if (text) for (const id of exposedIDs(text)) allowed.add(id)
+    return allowed
+  }
+
   const importantSeqs = async (sessionID: string): Promise<Set<number>> => {
     if (strategy !== "important" || typeof context.session.instructions.entry.list !== "function") return new Set()
     try {
       const entries = await context.session.instructions.entry.list({ sessionID }) as readonly { key: string; value: unknown }[]
       const value = entries.find((entry) => entry.key === MEMORIES_INSTRUCTION_KEY)?.value
       const text = typeof value === "string" ? value : JSON.stringify(value ?? "")
-      return new Set([...text.matchAll(/\[U(\d+)\]/g)].map((match) => Number(match[1])))
+      return new Set([...text.matchAll(/^--- \[U(\d+)\] \d{4}-\d{2}-\d{2}T/gm)].map((match) => Number(match[1])))
     } catch {
       return new Set()
     }
@@ -165,10 +180,15 @@ export async function setupRecall(context: Context) {
       updatedAt: Date.now(),
       format: RECALL_FORMAT,
       compactionSeq,
-      turns: (text.match(/--- \[U\d+\]/g) ?? []).length,
+      turns: (text.match(/^--- \[U\d+\]/gm) ?? []).length,
       chars: text.length,
       estimatedTokens: Math.ceil(text.length / 4),
-      images: new Set([...text.matchAll(/(?:Image-)?U(\d+)\.(\d+)/g)].map((match) => `${match[1]}.${match[2]}`)).size,
+      images: new Set([
+        ...[...text.matchAll(/^Image IDs:\s*(.+)$/gm)]
+          .flatMap((line) => [...line[1].matchAll(/U(\d+)\.(\d+)/g)].map((match) => `${match[1]}.${match[2]}`)),
+        ...[...text.matchAll(/^Images kept verbatim.*available by ID:\s*(.+)$/gm)]
+          .flatMap((line) => [...line[1].matchAll(/U(\d+)\.(\d+)/g)].map((match) => `${match[1]}.${match[2]}`)),
+      ]).size,
       strategy,
       text,
     }
@@ -187,14 +207,14 @@ export async function setupRecall(context: Context) {
       name: IMAGE_TOOL,
       options: { codemode: false },
       description:
-        "Recover an image referenced as Image-U<seq>.<index> in this session's recall message. Current session only; returns temporary file paths.",
+        "Recover images shown by ID in this session's recall message or a paged recall result. Current session only; returns temporary file paths.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "Image ID in the form U<seq>.<index>." },
-            description: "Image IDs shown in the current session's recall message.",
+            description: "Image IDs shown in this session's recall message or a paged result.",
           },
         },
         required: ["ids"],
@@ -206,8 +226,11 @@ export async function setupRecall(context: Context) {
         const result: Record<string, string | null> = {}
         const details: Record<string, { mime: string; name?: string }> = {}
         const connection = await database()
+        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
+          const recovered = connection && allowed.has(id)
+            ? await recoverImage(connection, tool.sessionID, id, options)
+            : undefined
           result[id] = recovered?.path ?? null
           if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
         }
@@ -218,14 +241,14 @@ export async function setupRecall(context: Context) {
       name: AGENT_REPLY_TOOL,
       options: { codemode: false },
       description:
-        "Read the agent reply referenced by an A<seq> ID in this session's recall message. Current session only; returns assistant text and tool call summaries.",
+        "Read agent replies shown by ID in this session's recall message or a paged recall result. Current session only; returns assistant text and tool call summaries.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "Agent reply ID in the form A<seq>." },
-            description: "A<seq> IDs shown in the current session's recall message.",
+            description: "Agent reply IDs shown in this session's recall message or a paged result.",
           },
         },
         required: ["ids"],
@@ -236,8 +259,9 @@ export async function setupRecall(context: Context) {
         const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
         const result: Record<string, string | null> = {}
         const connection = await database()
+        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const turn = connection ? readAgentReply(connection, tool.sessionID, id) : undefined
+          const turn = connection && allowed.has(id) ? readAgentReply(connection, tool.sessionID, id) : undefined
           result[id] = turn ? renderAgentReply(turn, maxDetailChars) : null
         }
         return { content: JSON.stringify(result) }
@@ -247,14 +271,14 @@ export async function setupRecall(context: Context) {
       name: USER_MESSAGE_TOOL,
       options: { codemode: false },
       description:
-        "Read the full user message referenced by a U<seq> ID in this session's recall message. Current session only; use when the displayed user text was truncated or omitted.",
+        "Read full user messages shown by ID in this session's recall message or a paged recall result. Current session only; use when the displayed text was truncated or omitted.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "User message ID in the form U<seq>." },
-            description: "U<seq> IDs shown in the current session's recall message.",
+            description: "User message IDs shown in this session's recall message or a paged result.",
           },
         },
         required: ["ids"],
@@ -265,8 +289,9 @@ export async function setupRecall(context: Context) {
         const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
         const result: Record<string, string | null> = {}
         const connection = await database()
+        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const turn = connection ? readUserMessage(connection, tool.sessionID, id) : undefined
+          const turn = connection && allowed.has(id) ? readUserMessage(connection, tool.sessionID, id) : undefined
           result[id] = turn ? renderUserMessage(turn, maxDetailChars) : null
         }
         return { content: JSON.stringify(result) }
@@ -276,7 +301,7 @@ export async function setupRecall(context: Context) {
       editor.add({
         name: RECALL_TOOL,
         options: { codemode: false },
-        description: "Return the recent pre-compaction conversation. offset counts user turns from the newest.",
+        description: "Return the recent pre-compaction conversation.",
         input: {
           type: "object",
           properties: {
@@ -288,6 +313,7 @@ export async function setupRecall(context: Context) {
         execute: async (rawInput, tool) => {
           const input = rawInput as { offset?: number; limit?: number }
           const text = await recall(tool.sessionID, input.offset ?? 0, input.limit ?? limit)
+          if (text) rememberIDs(tool.sessionID, text)
           return { content: text ?? "No recalled conversation available." }
         },
       })
@@ -344,26 +370,32 @@ export async function setupRecall(context: Context) {
             const eventDirectory = (event as { location?: { directory?: string } }).location?.directory
             if (event.type === "session.deleted") {
               if (eventDirectory && eventDirectory !== context.location.directory) continue
-              await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+              // The session row is already gone when the event is delivered; instruction rows are
+              // removed by their session foreign-key cascade. Calling entry.remove here would fail
+              // the session ownership check and block the remaining cleanup.
               statuses.delete(sessionID)
+              pagedIDs.delete(sessionID)
               await context.storage?.remove(statusKey(sessionID)).catch(() => undefined)
-              clearImageCache(sessionID)
-              const root = options.tempDir ?? path.join(requireTemp(), "opencode-recall-images")
-              await fs.rm(path.join(root, sessionID.replace(/[^a-zA-Z0-9._-]/g, "_")), { recursive: true, force: true }).catch(() => undefined)
+              await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
               continue
             }
             if (!owns(context, await context.session.get({ sessionID }))) continue
             if (event.type === "session.revert.committed") {
-              // Revert deletes image rows; never serve them from the short-lived image cache.
-              clearImageCache(sessionID)
+              // Revert deletes image rows; remove cached files with them.
+              pagedIDs.delete(sessionID)
+              await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
               continue
             }
             if (event.type === "session.forked") {
               // A fork inherits instruction entries; the child must not inherit the parent's recall.
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+              // Recall's optional important strategy reads this entry; remove an inherited copy even
+              // when the memories plugin is absent.
+              await context.session.instructions.entry.remove({ sessionID, key: MEMORIES_INSTRUCTION_KEY }).catch(() => undefined)
               statuses.delete(sessionID)
+              pagedIDs.delete(sessionID)
               await context.storage?.remove(statusKey(sessionID)).catch(() => undefined)
-              clearImageCache(sessionID)
+              await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
             }
           } catch {
             // A session may disappear between the event and the read.
@@ -458,6 +490,7 @@ export async function setupRecall(context: Context) {
         } else {
           // The compaction kept everything it covers, so there is nothing the context is missing.
           await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+          pagedIDs.delete(input.sessionID)
           await recordStatus(input.sessionID, "", seq)
           ensureSystem()
         }
@@ -468,8 +501,9 @@ export async function setupRecall(context: Context) {
         // A revert deleted the compaction this block came from; its turns are gone from the session.
         await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
         statuses.delete(input.sessionID)
+        pagedIDs.delete(input.sessionID)
         await context.storage?.remove(statusKey(input.sessionID)).catch(() => undefined)
-        clearImageCache(input.sessionID)
+        await fs.rm(sessionImageTempDir(input.sessionID, options), { recursive: true, force: true }).catch(() => undefined)
         ensureSystem()
       } else if (previous && previous.format !== RECALL_FORMAT && owns(context, await context.session.get({ sessionID: input.sessionID }))) {
         // Migrate instructions written by an older release (including old tool names and full agent text).
@@ -483,6 +517,7 @@ export async function setupRecall(context: Context) {
         } else {
           await context.session.instructions.entry.remove({ sessionID: input.sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
           statuses.delete(input.sessionID)
+          pagedIDs.delete(input.sessionID)
           await context.storage?.remove(statusKey(input.sessionID)).catch(() => undefined)
           ensureSystem()
         }
@@ -499,25 +534,28 @@ export async function setupRecall(context: Context) {
       // Keep the request working if the check fails.
     }
     try {
-      const snapshot = buildSnapshot(connection, input.sessionID, DEFAULT_MAX_TURNS)
-      const byText = new Map<string, (typeof snapshot.turns)[number]>()
-      for (const turn of snapshot.turns) byText.set(turn.userText.split("\nImage-U")[0]?.trim() ?? turn.userText, turn)
-      for (const message of input.messages) {
-        if (message.role !== "user" || !Array.isArray(message.content)) continue
-        const parts = message.content as unknown as { type?: string; text?: string }[]
-        const hasMedia = parts.some((part) => part.type === "media")
-        if (!hasMedia) continue
-        const text = parts
-          .filter((part) => part.type === "text" && typeof part.text === "string")
-          .map((part) => part.text ?? "")
-          .join("\n")
-          .trim()
-        const turn = byText.get(text)
-        if (turn?.images.length) {
+      const mediaMessages = input.messages.filter((message) => {
+        if (message.role !== "user" || !Array.isArray(message.content)) return false
+        return (message.content as { type?: string }[]).some((part) => part.type === "media")
+      })
+      // Most requests carry no media: do not read the transcript unless a message needs image IDs.
+      if (mediaMessages.length > 0) {
+        for (const message of mediaMessages) {
+          const id = (message as { id?: string }).id
+          if (!id) continue
+          const seq = userSeqByMessageID(connection, input.sessionID, id)
+          if (seq === undefined) continue
+          const turn = readUserMessage(connection, input.sessionID, `U${seq}`)
+          if (!turn?.images.length) continue
+          const parts = message.content as unknown as { type?: string; text?: string }[]
+          const ids = turn.images.map((image) => image.id)
+          const annotation = `Image IDs: ${ids.join(", ")}`
           ;(message as unknown as { content: unknown[] }).content = [
             ...parts,
-            { type: "text", text: `Image IDs: ${turn.images.map((image) => image.id).join(", ")}` },
+            { type: "text", text: annotation },
           ]
+          // The current user message now shows these IDs to the model; the image tool may read them.
+          rememberIDs(input.sessionID, annotation)
         }
       }
     } catch {
@@ -530,14 +568,9 @@ export async function setupRecall(context: Context) {
     hook.dispose()
     toolRegistration.dispose()
     commandRegistration?.dispose()
-    clearImageCache()
     void watcher
     db?.close()
   }
-}
-
-function requireTemp(): string {
-  return process.env.TMPDIR ?? process.env.TEMP ?? "/tmp"
 }
 
 export default Plugin.define({ id: "max10240.recall", setup: setupRecall })

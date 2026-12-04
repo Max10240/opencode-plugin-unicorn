@@ -42,8 +42,9 @@ Agent 文本；只有注入的 instruction 使用引用。ID、revert、fork 行
 
 - instruction 上限 `maxChars`（默认 50,000）；单条用户消息 `maxUserChars`（默认 16,000）；超限先丢弃最旧记忆。
 - TTL 到期后会移除记忆，并在下一次请求刷新 instruction。
-- revert 会把收录的 seq 裁剪到仍存在的用户消息；没有存活回合的条目会被删除，instruction 重建或移除。
-- fork 会移除子会话的记忆状态和 instruction，不继承父会话。
+- revert 会把收录的 seq 裁剪到仍存在的用户消息；没有存活回合的条目会被删除，instruction 重建或移除，
+  并清理该会话的缓存图片。
+- fork 会移除子会话的记忆状态和 instruction，不继承父会话；删除会话会清理状态、instruction 和缓存图片。
 - 旧版本写下的 instruction 会在下一次 primary 请求发现格式过期时重建一次。
 - 本插件与 `opencode-plugin-recall` 独立，可单独启用。
 

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { DBMessage } from "../src/types.js"
 import { fitBlocks } from "../src/budget.js"
 import { buildDetail } from "../src/detail.js"
+import { exposedIDs } from "../src/ids.js"
 import { readState, removeState, storageKey, writeState, type MemoryState } from "../src/store.js"
 
 function message(type: string, seq: number, text: string, parts: DBMessage["parts"][number][] = []): DBMessage {
@@ -24,6 +25,23 @@ test("detail groups every agent fragment in the turn, including replies after ba
   expect(detail).toContain("second fragment")
   expect(detail).toContain("third fragment")
   expect(detail).not.toContain("other turn")
+})
+
+test("exposed IDs ignore header examples and include curated turns and images", () => {
+  const text = [
+    "## Important memories (curated by user)",
+    'read one with read_agent_reply_for_important_memory_only({ ids: ["A12"] }).',
+    'A truncated user message can be read with read_user_message_for_important_memory_only({ ids: ["U12"] }).',
+    "Image placeholders can be recovered with recover_image_for_important_memory_only({ ids: [\"U12.0\"] }).",
+    "### Memory m1",
+    "--- [U2] 2026-12-04T10:00:00.000Z ---",
+    "USER:",
+    "hello",
+    "AGENT: A2",
+    "Image IDs: U2.0",
+    "",
+  ].join("\n")
+  expect([...exposedIDs(text)].sort()).toEqual(["A2", "U2", "U2.0"])
 })
 
 test("storage keys are isolated by directory and session", () => {

@@ -27,7 +27,7 @@
 - revert 删除行，删除的 ID 查询返回 `null`；
 - fork 复制行时保留 seq，子会话复制回合的 ID 不变；子会话不继承父会话的 recall instruction，首次 primary
   请求会按子会话 DB 重建；
-- 删除会话会清理 instruction、status 和临时图片。
+- 删除会话会清理 instruction、status 和临时图片；revert 和 fork 也会清理该会话的缓存图片文件。
 
 明细工具按单个回合做有界查询（`session_message(session_id, seq)`、`session_part(message_id, ordinal)`），
 不会读取整份 transcript。设计说明见
@@ -35,9 +35,10 @@
 
 ## 工具与命令
 
-- `read_agent_reply_for_recall_message_only({ ids })`：读取当前会话 recall/Important memories
-  中 `A<seq>` 对应的 Agent 文本和工具调用摘要，不返回原始工具输出。
-- `read_user_message_for_recall_message_only({ ids })`：读取 `U<seq>` 的完整用户原文和图片 ID。
+- `read_agent_reply_for_recall_message_only({ ids })`：读取当前会话 recall message 或分页结果中
+  `A<seq>` 对应的 Agent 文本和工具调用摘要，不返回原始工具输出。
+- `read_user_message_for_recall_message_only({ ids })`：读取 recall message 或分页结果中 `U<seq>`
+  的完整用户原文和图片 ID。
 - `recover_image_for_recall_message_only({ ids })`：把 `Image-U<seq>.<index>` 图片写到临时文件。
 - `recall_last_messages({ offset, limit })`：分页读取更早的摘要回合；默认暴露，可用 `exposeRecallTool: false` 关闭。
 - `/recall status`：查看最近注入时间、回合数、字符/token 估算和图片引用数。

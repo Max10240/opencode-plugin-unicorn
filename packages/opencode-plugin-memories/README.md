@@ -45,8 +45,9 @@ See [the shared design note](../../docs/agent-reply-references.md) for ID, rever
   message, and the oldest memories are dropped first.
 - TTL expiry removes the memory and refreshes the instruction on the next request.
 - A revert trims curated turn sequences to surviving user messages; an entry with no surviving turns is
-  removed, and the instruction is rebuilt or removed.
-- A fork removes the child's curated state and instruction; parent memories are not inherited.
+  removed, and the instruction is rebuilt or removed. Cached extracted images for the session are cleared.
+- A fork removes the child's curated state and instruction; parent memories are not inherited. Session
+  deletion removes the state, instruction, and cached images.
 - An instruction written by an older release is rebuilt once when the next primary request sees a stale format.
 - This plugin works independently of `opencode-plugin-recall`; either can be enabled on its own.
 

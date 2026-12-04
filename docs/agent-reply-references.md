@@ -31,9 +31,9 @@
 | --- | --- | --- |
 | 新压缩 | 只用 `keepID` 之前的回合重写块；ID 不变 | 无需操作；已收录回合的 ID 不变 |
 | 多次压缩 | 每轮使用最新边界；旧 ID 在 DB 中仍然有效 | instruction 保留；ID 仍然有效 |
-| revert 删除回合 | recall instruction 清空/重建；被删除的 `A`/`U` ID 返回 `null` | 条目裁剪到仍存在的 user seq；instruction 重建或移除 |
-| fork | 子会话不继承 instruction；首次 primary 请求按子会话 DB 重建。复制行保留 seq，因此 ID 与子会话副本一致 | 子会话状态和 instruction 移除；不继承父会话记忆 |
-| 删除会话 | instruction、status 和临时图片清理 | 状态和 instruction 清理 |
+| revert 删除回合 | recall instruction 清空/重建，缓存图片清理；被删除的 `A`/`U` ID 返回 `null` | 条目裁剪到仍存在的 user seq；instruction 重建或移除，缓存图片清理 |
+| fork | 子会话不继承 instruction；首次 primary 请求按子会话 DB 重建。复制行保留 seq，因此 ID 与子会话副本一致 | 子会话状态和 instruction 移除，缓存图片清理；不继承父会话记忆 |
+| 删除会话 | instruction、status 和临时图片清理 | 状态、instruction 和临时图片清理 |
 | 旧格式升级 | 首次 primary 请求重建一次；status 的 `format` 前进 | 下一次 context 请求发现旧条目时重建一次 |
 
 ## 查询方式
@@ -76,5 +76,5 @@ ORDER BY m.seq, p.ordinal;
 - Important memories：`read_agent_reply_for_important_memory_only`、
   `read_user_message_for_important_memory_only`、`recover_image_for_important_memory_only`。
 
-所有工具都只作用于当前会话，只接受当前 recall 或 Important memories instruction 中出现的 ID。旧的通用
-`recover_image_from_message_by_id` 名称已移除。
+所有工具都只作用于当前会话，只接受当前 recall / Important memories instruction 或
+`recall_last_messages` 分页结果中出现的 ID。旧的通用 `recover_image_from_message_by_id` 名称已移除。

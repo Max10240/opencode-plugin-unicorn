@@ -84,7 +84,8 @@ export function renderTurn(turn: Turn, input: number | TurnRenderOptions = {}): 
   lines.push(`--- [${userID(turn.seq)}] ${date} ---`)
   lines.push("USER:")
   const rawUser = turn.userText.trim() || "(empty)"
-  const userLimit = mode === "full" ? maxTextChars : maxUserChars
+  // User text is authoritative in every mode; maxTextChars only caps agent text.
+  const userLimit = maxUserChars
   lines.push(truncate(rawUser, userLimit))
   if (Array.from(rawUser).length > userLimit) {
     lines.push(`[user message truncated; full text: ${USER_MESSAGE_TOOL}({ ids: ["${userID(turn.seq)}"] })]`)
@@ -107,7 +108,7 @@ export function renderTurn(turn: Turn, input: number | TurnRenderOptions = {}): 
     lines.push(`AGENT: ${agentID(turn.seq)} · ${counts.length > 0 ? counts.join(", ") : "0 tools"}${digest}`)
     return lines.join("\n")
   }
-  lines.push("AGENT:")
+  lines.push(`AGENT: ${agentID(turn.seq)}`)
   lines.push(`+ ${counts.length > 0 ? counts.join(", ") : "0 tools"}`)
   const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`))
   lines.push(...calls)

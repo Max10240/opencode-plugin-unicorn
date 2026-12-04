@@ -25,6 +25,39 @@ test("TUI assembly honors both the Unicorn feature gate and show-img's own neste
   }
 })
 
+test("memories TUI honors its independent feature gate", async () => {
+  for (const enabled of [false, true]) {
+    let slots = 0
+    const context = {
+      options: {
+        features: {
+          recommendedOpencodeConfig: false,
+          sendMessageAcrossSessions: false,
+          imageGen: false,
+          notepad: false,
+          showImg: false,
+          opencodeGoUsage: false,
+          promptSearch: false,
+          sensitiveEncrypt: false,
+          sensitiveProtection: false,
+          sessionSearch: false,
+          nonBlocking: false,
+          infiniteLoop: false,
+          delayedQueue: false,
+          retry: false,
+          memories: enabled,
+        },
+      },
+      ui: { slot: () => { slots++; return () => { slots-- } } },
+      keymap: { layer: () => {} },
+    } as unknown as Context
+    const cleanup = await unicorn.setup(context)
+    expect(slots).toBe(enabled ? 1 : 0)
+    if (cleanup) await cleanup()
+    expect(slots).toBe(0)
+  }
+})
+
 test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate", async () => {
   for (const enabled of [false, true]) {
     let layers = 0
