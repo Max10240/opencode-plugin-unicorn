@@ -315,6 +315,44 @@ test("local publish verifies dependency levels and commits package versions", as
   } finally { await fx.cleanup() }
 })
 
+test("local publish builds and packs before the first auth prompt", async () => {
+  const fx = await fixture()
+  try {
+    const order: string[] = []
+    const run = async (args: string[]) => {
+      order.push(args.join(" "))
+      return ""
+    }
+    const pack = async (_root: string, item: { manifest: { name: string } }) => {
+      order.push(`pack ${item.manifest.name}`)
+      return {
+        file: `/tmp/${item.manifest.name.replace(/[@/]/g, "-")}.tgz`,
+        filename: `${item.manifest.name.replace(/[@/]/g, "-")}.tgz`,
+        integrity: `sha512-${item.manifest.name}`,
+      }
+    }
+    const login = async () => { order.push("login") }
+    const result = await release({
+      root: fx.root,
+      args: ["--release-type=local-publish"],
+      run,
+      fetchImpl: fx.fetchImpl,
+      pack,
+      login,
+      authRun: async (args: string[]) => { order.push(`auth ${args[1]}`); return "" },
+      build: true,
+      log: () => {},
+    })
+    expect(result).toMatchObject({ releaseType: "local-publish", version: "1.0.12" })
+    const loginIndex = order.indexOf("login")
+    expect(loginIndex).toBeGreaterThan(0)
+    expect(order.slice(0, loginIndex)).toContain("bun run build")
+    expect(order.slice(0, loginIndex).filter((entry) => entry.startsWith("pack "))).toHaveLength(2)
+    expect(order.slice(loginIndex + 1)).toContain("auth publish")
+    expect(order.slice(loginIndex + 1).some((entry) => entry.startsWith("pack "))).toBe(false)
+  } finally { await fx.cleanup() }
+})
+
 test("local publish --skip-check omits only check:release and still publishes", async () => {
   const fx = await fixture()
   try {

@@ -364,7 +364,6 @@ export async function watchSession(session, {
   relayOutput = false,
   pollMs = 200,
   signal,
-  continueOnAuth = false,
 } = {}) {
   const state = session
   state.status = "running"
@@ -408,7 +407,7 @@ export async function watchSession(session, {
     if (pending) {
       trackOutput()
       const expiresAt = typeof pending.expiresAt === "string" ? pending.expiresAt : undefined
-      write(continueOnAuth ? authWaitingInstruction(pending.url, expiresAt) : authInstruction(pending.url, buildResumeCommand(state.args, state.id), expiresAt))
+      write(authInstruction(pending.url, buildResumeCommand(state.args, state.id), expiresAt))
       state.reportedChallenges = [
         ...(Array.isArray(state.reportedChallenges) ? state.reportedChallenges : []),
         pending.challenge,
@@ -417,8 +416,7 @@ export async function watchSession(session, {
       state.status = "waiting-auth"
       state.updatedAt = timestamp()
       try { writeJsonAtomic(session.statePath, state) } catch {}
-      if (!continueOnAuth) return { type: "auth", url: pending.url, challenge: pending.challenge, state }
-      lastStateWrite = 0
+      return { type: "auth", url: pending.url, challenge: pending.challenge, state }
     }
 
     trackOutput()
@@ -449,12 +447,7 @@ export async function watchSession(session, {
 
 export function authInstruction(url, resumeCommand, expiresAt) {
   const expiry = expiresAt === undefined ? "" : `\n[release] This link expires at ${expiresAt}.\n`
-  return `\n${url}\n${expiry}\n[release] Next step: run this resume command immediately. It blocks until browser authorization and the release finish; no reply is needed.\n\n${resumeCommand}\n\n`
-}
-
-export function authWaitingInstruction(url, expiresAt) {
-  const expiry = expiresAt === undefined ? "" : `[release] This link expires at ${expiresAt}.\n`
-  return `\n${url}\n\n${expiry}[release] Waiting for browser authorization. This command continues automatically; if another URL appears, open it and keep waiting.\n\n`
+  return `\n${url}\n${expiry}\n[release] Next step: run this resume command immediately. It stops again at the next authorization link or when the release finishes.\n\n${resumeCommand}\n\n`
 }
 
 export function authExpiredInstruction(url, reason) {

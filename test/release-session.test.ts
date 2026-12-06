@@ -6,7 +6,6 @@ import path from "node:path"
 import {
   authExpiredInstruction,
   authInstruction,
-  authWaitingInstruction,
   buildResumeCommand,
   createSession,
   loadSession,
@@ -17,25 +16,13 @@ import {
   watchSession,
 } from "../scripts/release-session.mjs"
 
-async function waitFor(check: () => boolean, message: string, timeout = 2_000) {
-  const deadline = Date.now() + timeout
-  while (Date.now() < deadline) {
-    if (check()) return
-    await new Promise<void>((resolve) => setTimeout(resolve, 0))
-  }
-  throw new Error(message)
-}
-
-test("instructs the agent to run the blocking resume command immediately", () => {
+test("instructs the agent to run the resume command at every auth link", () => {
   const command = "npm run release -- --release-type=local-publish --resume 123e4567-e89b-42d3-a456-426614174000"
   const instruction = authInstruction("https://www.npmjs.com/auth/cli/one", command)
   expect(instruction).toContain("run this resume command immediately")
-  expect(instruction).toContain("no reply is needed")
+  expect(instruction).toContain("stops again at the next authorization link")
   expect(instruction).toContain(command)
   expect(instruction).not.toContain("Please run")
-  const waiting = authWaitingInstruction("https://www.npmjs.com/auth/cli/two")
-  expect(waiting).toContain("continues automatically")
-  expect(waiting).not.toContain("--resume")
   const expired = authExpiredInstruction("https://www.npmjs.com/auth/cli/three", "expired")
   expect(expired).toContain("Authentication failed")
   expect(expired).toContain("Rerun the release command")
@@ -72,7 +59,7 @@ test("treats expired and approved links as closed", () => {
   }
 })
 
-test("blocks across auth links while resuming until the detached release completes", async () => {
+test("stops at every auth link while resuming until the detached release completes", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "release-session-"))
   const sessionRoot = path.join(root, "sessions")
   await mkdir(sessionRoot, { recursive: true })
@@ -108,23 +95,17 @@ test("blocks across auth links while resuming until the detached release complet
     expect(output).toContain("fake release starting")
     expect(output).toContain("--resume")
     expect(output).toContain("run this resume command immediately")
-
-    let settled = false
-    const donePromise = watchSession(session, { write, relayOutput: true, pollMs: 20, continueOnAuth: true }).then((value) => {
-      settled = true
-      return value
-    })
-    await new Promise<void>((resolve) => setTimeout(resolve, 0))
-    expect(settled).toBe(false)
+    expect(output).not.toContain("continues automatically")
 
     await writeFile(path.join(session.directory, "authorized-one"), "")
-    await waitFor(() => output.includes("https://www.npmjs.com/auth/cli/two"), "second auth URL was not printed")
-    expect(output).toContain("continues automatically")
+    const second = await watchSession(session, { write, relayOutput: true, pollMs: 20 })
+    expect(second).toMatchObject({ type: "auth", url: "https://www.npmjs.com/auth/cli/two" })
+    expect(output).toContain("https://www.npmjs.com/auth/cli/two")
+    expect(output).toContain("run this resume command immediately")
     expect(output).not.toContain("Please run")
-    expect(settled).toBe(false)
 
     await writeFile(path.join(session.directory, "authorized-two"), "")
-    const done = await donePromise
+    const done = await watchSession(session, { write, relayOutput: true, pollMs: 20 })
     expect(done).toMatchObject({ type: "done", code: 0, result: { ok: true } })
     expect(loadSession(session.id, { root: sessionRoot })).toMatchObject({
       status: "completed",
