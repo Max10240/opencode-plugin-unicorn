@@ -1,8 +1,44 @@
 # opencode-plugin-memories
 
-Curate important messages from the current session into a dedicated session instruction named `Important memories`. Memories are **session-scoped only** — project-wide and global conventions belong in `AGENTS.md` rule files, not here. All data stays local.
+Curate important user turns from the current session into a dedicated session instruction named
+`Important memories`. Memories are **session-scoped only** — project-wide and global conventions belong in
+`AGENTS.md` rule files, not here. All data stays local.
 
-Open the panel with `Ctrl+Shift+M` (or `/memories`). Browse every user message in the session, including messages from before compactions. A turn owns **all** agent replies until the next user message, even fragments produced after background-work notifications.
+Open the panel with `Ctrl+Shift+M` (or `/memories`). Browse every user message in the session, including
+messages from before compactions. **One memory is exactly one user turn**, and it owns all agent replies until
+the next user message, even fragments produced after background-work notifications.
+
+## Injected format
+
+- The user message is stored verbatim; the agent text is kept and adjacent tool calls are collapsed to
+  `[N tool calls]`. The injected instruction never contains tool arguments or outputs.
+- The `memories.important` instruction targets **64K characters (65,536 characters)**. If the full agent text
+  does not fit, **every** agent reply is replaced by its stable `AGENT: A<seq>` reference; user text is never
+  truncated or dropped. In that reference mode the instruction says how to read the full reply.
+  In normal mode it does not mention the detail tool.
+- A memory is never dropped because it is too large. If user text alone exceeds 64K characters, the instruction
+  stays above the target and the panel/footer show the actual character count.
+- Read full details by `A<seq>` ID with
+  `read_agent_reply_for_important_memory_only({ ids: ["A12"] })`. The tool returns full JSON: assistant text
+  events and raw tool input/output/status. OpenCode may save an oversized tool result to a file according to
+  its own output limits; the plugin itself does not truncate.
+- Read a user message by `U<seq>` ID with
+  `read_user_message_for_important_memory_only({ ids: ["U12"] })`. The tool returns full JSON text and file metadata.
+- Recover images by `U<seq>.<index>` ID with `recover_image_for_important_memory_only({ ids: ["U12.0"] })`.
+
+The same `U`/`A` ID design is shared with `opencode-plugin-recall`; each plugin has its own explicit tool names. Both can run alone.
+See [the shared design note](../../docs/agent-reply-references.md) for ID, revert, and fork behavior.
+
+## Panel and footer
+
+- One memory is one user turn, so the memory count is also the number of selected turns.
+- The panel shows the memory count and instruction character count in the header and preview.
+- The TUI footer shows both plugins and is always present for an active session:
+  `memories 3 · 12000 chars   recall 18 turns · 31000 chars`.
+  When a side is empty it says `none`: `memories none   recall none`.
+- The search box filters the current view: user text in Messages, `U<seq>` in Saved.
+- Counts are exact integers; no decimal or token estimate is shown.
+- The preview view shows the exact injected `memories.important` text and the same numbers.
 
 ## Panel shortcuts
 
@@ -10,14 +46,34 @@ Open the panel with `Ctrl+Shift+M` (or `/memories`). Browse every user message i
 | --- | --- |
 | `Ctrl+X` | Toggle the focused user message |
 | `Ctrl+B` / `Ctrl+U` | Select all visible / clear selection |
-| `Ctrl+A` | Save selected turns with the current note and tags |
-| `Ctrl+E` / `Ctrl+T` | Apply note / tags to the focused memory |
+| `Ctrl+A` | Save selected turns |
 | `Ctrl+D` | Delete memory (press twice to confirm) |
-| `Ctrl+F` | Show only messages with images |
-| `Ctrl+G` | Show the exact instruction preview (text, chars, tokens, last update) |
-| `Ctrl+Y` | Set memory TTL in minutes (press twice: focus, then apply) |
+| `Ctrl+G` | Show the exact instruction preview (text, usage, last update) |
 | `Ctrl+R` | Refresh |
-| `Enter` / `Tab` | Full detail / switch view |
-| `F1` / `Esc` | Help / close or return from detail |
+| `Tab` | Switch between messages and saved memories |
+| `F1` / `Esc` | Help / close |
 
-Each memory accepts comma-separated tags and an optional TTL. The rendered instruction is capped at `maxChars` (default 50,000); the oldest memories are dropped first and the preview reports the omission. This plugin works independently of `opencode-plugin-recall` — either can be enabled or disabled on its own.
+## Lifecycle
+
+- The full instruction targets 64K characters; when needed, only agent text is replaced by `A<seq>` references.
+  Memories and user text are never dropped.
+- A revert removes a memory whose user turn no longer exists and rebuilds the instruction. Cached extracted
+  images for the session are cleared.
+- A fork removes the child's curated state and instruction; parent memories are not inherited. Session
+  deletion removes the state, instruction, and cached images.
+- An instruction written by an older release is rebuilt once when the next request sees a stale format.
+- This plugin works independently of `opencode-plugin-recall`; either can be enabled on its own.
+
+## Options
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@max10240/opencode-plugin-memories",
+    "options": {
+      "maxChars": 65536,
+      "keybind": "ctrl+shift+m"
+    }
+  }]
+}
+```

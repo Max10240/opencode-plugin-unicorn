@@ -1,29 +1,32 @@
 import { expect, test } from "bun:test"
-import type { DBMessage } from "../src/types.js"
-import { fitBlocks } from "../src/budget.js"
-import { buildDetail } from "../src/detail.js"
+import type { Turn } from "../src/types.js"
+import { countMemoryBlocks, instructionNeedsRebuild, renderTurn } from "../src/format.js"
 import { readState, removeState, storageKey, writeState, type MemoryState } from "../src/store.js"
 
-function message(type: string, seq: number, text: string, parts: DBMessage["parts"][number][] = []): DBMessage {
-  return { id: `msg_${seq}`, seq, type, createdAt: seq, data: { text }, parts }
-}
-
-test("detail groups every agent fragment in the turn, including replies after background notifications", () => {
-  const messages: DBMessage[] = [
-    message("user", 1, "first question"),
-    message("assistant", 2, "", [{ type: "text", text: "first fragment" }]),
-    message("idle", 3, ""),
-    message("synthetic", 4, "shell finished notification"),
-    message("assistant", 5, "", [{ type: "text", text: "second fragment" }, { type: "text", text: "third fragment" }]),
-    message("user", 6, "second question"),
-    message("assistant", 7, "", [{ type: "text", text: "other turn" }]),
-  ]
-  const detail = buildDetail(messages, [1], "important")
-  expect(detail).toContain("important")
-  expect(detail).toContain("first fragment")
-  expect(detail).toContain("second fragment")
-  expect(detail).toContain("third fragment")
-  expect(detail).not.toContain("other turn")
+test("injected turn keeps agent text and hides tool arguments and output", () => {
+  const turn: Turn = {
+    seq: 12,
+    createdAt: 0,
+    userText: "USER_TEXT",
+    images: [],
+    events: [
+      { type: "text", text: "AGENT_BEFORE" },
+      { type: "tools", calls: [
+        { name: "shell", state: { status: "completed", input: { command: "SECRET_INPUT" }, content: [{ type: "text", text: "SECRET_OUTPUT" }] } },
+        { name: "read", state: { status: "completed", input: { path: "/secret" } } },
+      ] },
+      { type: "text", text: "AGENT_AFTER" },
+    ],
+  }
+  const rendered = renderTurn(turn)
+  expect(rendered).toContain("USER_TEXT")
+  expect(rendered).toContain("AGENT: A12")
+  expect(rendered).toContain("AGENT_BEFORE")
+  expect(rendered).toContain("AGENT_AFTER")
+  expect(rendered).toContain("[2 tool calls]")
+  expect(rendered).not.toContain("SECRET_INPUT")
+  expect(rendered).not.toContain("SECRET_OUTPUT")
+  expect(rendered).not.toContain("shell")
 })
 
 test("storage keys are isolated by directory and session", () => {
@@ -59,7 +62,7 @@ test("state round-trips through a fake storage and delete removes only one sessi
       remove: async (key: string) => { values.delete(key) },
     },
   }
-  const state: MemoryState = { entries: [{ id: "m1", seqs: [1, 5], note: "note", createdAt: 10, updatedAt: 11 }] }
+  const state: MemoryState = { entries: [{ id: "m1", seqs: [1], createdAt: 10, updatedAt: 11 }] }
   const first = storageKey("/a", "ses_1")
   const second = storageKey("/b", "ses_1")
   await writeState(context as never, "/a", "ses_1", state)
@@ -72,7 +75,7 @@ test("state round-trips through a fake storage and delete removes only one sessi
   expect(values.has(second)).toBe(true)
 })
 
-test("expired entries are filtered when reading state", async () => {
+test("old multi-turn entries split into one memory per turn", async () => {
   const values = new Map<string, unknown>()
   const context = {
     storage: {
@@ -81,34 +84,63 @@ test("expired entries are filtered when reading state", async () => {
       remove: async (key: string) => { values.delete(key) },
     },
   }
-  const state: MemoryState = { entries: [
-    { id: "live", seqs: [1], createdAt: 1, updatedAt: 1, expiresAt: Date.now() + 60_000 },
-    { id: "dead", seqs: [2], createdAt: 1, updatedAt: 1, expiresAt: Date.now() - 1 },
-  ] }
-  await writeState(context as never, "/a", "ses_1", state)
-  expect((await readState(context as never, "/a", "ses_1")).entries.map((entry) => entry.id)).toEqual(["live"])
+  values.set(storageKey("/a", "ses_1"), {
+    entries: [{ id: "old", seqs: [1, 5], createdAt: 10, updatedAt: 11 }],
+  })
+  const entries = (await readState(context as never, "/a", "ses_1")).entries
+  expect(entries.map((entry) => entry.seqs)).toEqual([[1], [5]])
+  expect(entries[0].id).toBe("old")
+  expect(entries[1].id).not.toBe("old")
 })
 
-test("budget drops oldest memory blocks first", () => {
-  const blocks = ["### Memory a\nold", "### Memory b\nnew"]
-  const result = fitBlocks(blocks, 140, "## Important memories\n\n")
-  expect(result.blocks).toEqual(["### Memory b\nnew"])
-  expect(result.omitted).toBe(1)
+test("memory block count ignores the same heading inside user text", () => {
+  const text = [
+    "## Important memories (curated by user)",
+    "### Memory first",
+    "--- [U1] 2026-01-01T00:00:00.000Z ---",
+    "USER:",
+    "### Memory notes pasted by the user",
+    "ordinary text",
+    "AGENT: A1",
+    "### Memory second",
+    "--- [U5] 2026-01-01T00:00:00.000Z ---",
+    "USER:",
+    "third",
+  ].join("\n")
+  expect(countMemoryBlocks(text)).toBe(2)
 })
 
-test("detail aggregates identical tool calls with the same arguments", () => {
-  const tool = {
-    type: "tool",
-    id: "call_same",
-    name: "shell",
-    state: { status: "completed", input: { command: "bun run check" }, content: [{ type: "text", text: "ok" }] },
+test("instructions from older releases are rebuilt, current ones are kept", () => {
+  const current = "## Important memories (curated by user)\n\nImage placeholders can be recovered with recover_image_for_important_memory_only({ ids: [\"U12.0\"] }).\n"
+  const reference = `${current}Agent replies are referenced by A<seq>; read one with read_agent_reply_for_important_memory_only({ ids: ["A12"] }).\n`
+  expect(instructionNeedsRebuild(current)).toBe(false)
+  expect(instructionNeedsRebuild(reference)).toBe(false)
+  // The format written before the current normal/reference split.
+  expect(instructionNeedsRebuild(
+    "## Important memories (curated by user)\nUser messages are verbatim. Agent replies are referenced by A<seq>;\nA truncated user message can be read with read_user_message_for_important_memory_only.\nImage placeholders can be recovered with recover_image_for_important_memory_only.",
+  )).toBe(true)
+  expect(instructionNeedsRebuild("## Important memories (curated by user)\nOLD")).toBe(true)
+  expect(instructionNeedsRebuild("## Important memories\nRead full details with read_agent_reply_for_important_memory_only.\nImage placeholders can be recovered with x.")).toBe(true)
+  expect(instructionNeedsRebuild("Agent replies keep their text; tool calls are collapsed to counts.\nImage placeholders can be recovered with x.")).toBe(true)
+  expect(instructionNeedsRebuild(undefined)).toBe(true)
+  expect(instructionNeedsRebuild(42)).toBe(true)
+})
+
+test("reference mode keeps user text and replaces every agent reply with A<seq>", () => {
+  const turn: Turn = {
+    seq: 12,
+    createdAt: 0,
+    userText: "USER_TEXT",
+    images: [],
+    events: [
+      { type: "text", text: "AGENT_TEXT" },
+      { type: "tools", calls: [{ name: "shell", state: { status: "completed", input: { command: "SECRET" } } }] },
+    ],
   }
-  const messages = [
-    message("user", 1, "question"),
-    message("assistant", 2, "", [tool, tool, { ...tool }]),
-    message("user", 4, "next"),
-  ]
-  const detail = buildDetail(messages, [1])
-  expect(detail).toContain("x3")
-  expect(detail.match(/shell\(command=bun run check\) x3/g)).toHaveLength(1)
+  const rendered = renderTurn(turn, { agent: "reference" })
+  expect(rendered).toContain("USER_TEXT")
+  expect(rendered).toContain("AGENT: A12")
+  expect(rendered).not.toContain("AGENT_TEXT")
+  expect(rendered).not.toContain("SECRET")
+  expect(rendered).not.toContain("tool call")
 })

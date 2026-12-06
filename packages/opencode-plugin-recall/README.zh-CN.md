@@ -1,24 +1,44 @@
 # opencode-plugin-recall
 
-恢复被压缩摘要掉的那部分会话上下文。插件只读 OpenCode 的 SQLite 数据库，渲染低 verbosity 摘要，并维护 Session Instruction `recall.messages`。所有内容仅本地处理，不上传。
+恢复被压缩摘要掉的会话上下文。插件只读 OpenCode 的 SQLite transcript，维护 Session Instruction
+`recall.messages`，保留用户原文，用稳定 ID 引用 Agent 回复。所有内容仅本地处理。
 
 ## 注入策略
 
-- 只注入**最新一次完成的压缩所保留的尾部之前**的回合（`metadata.keepID` 之前）。从保留尾部开始的内容在 agent 上下文中原样存在，因此不会进入 recall、也不会重复。
-- 位于保留尾部中的图片只列出 ID，可通过 `recover_image_from_message_by_id` 恢复，不重复其消息文本。
-- 压缩没有留下任何摘要前缀时，移除该指令，而不是注入空块或重复内容。
-- 注入最近 **50 个被摘要的用户回合**；整块文本上限 **50,000 字符**（`maxChars`）。
-- 只有在新一次压缩完成后的第一个 **primary** 请求写入：自动压缩后的继续步骤，或 `/compact` 后的下一次提示。同一回合的后续步骤若拿到的是旧指令快照，会用已持久化文本补回该块。
-- 后台预压缩摘要、title/generate 请求和普通对话不会重写它。删除压缩点的 revert 会在下一次 primary 请求清空旧块；写入或状态持久化失败时，下一次 primary 请求重试。
-- 不会因为与 Important memories 重复而丢弃任何历史；注入文本会明确说明重复出现的回合是同一批历史事件，不是新工作。
-- `strategy: "important"` 是可选模式，只注入已收录到 Important memories 的回合；默认 `"recent"` 注入最新回合，不看是否收录。
-- 本插件与 `opencode-plugin-memories` 完全独立：可通过 `enabled: false` 或 `features.recall` / `features.memories` 单独启停。
+- 只注入**最新一次 completed compaction 的保留尾部之前**的回合（`metadata.keepID` 之前）。
+- **用户消息保留原文**；每个回合渲染成用户原文加 `AGENT: A<seq>`。Agent 文案、工具调用、工具名、参数和
+  输出都不注入。
+- Agent 完整明细：`read_agent_reply_for_recall_message_only({ ids: ["A12"] })`，返回 JSON（Agent 文本和
+  原始工具 input/output/status）。用户完整原文：`read_user_message_for_recall_message_only({ ids: ["U12"] })`，
+  返回 JSON（完整文本和文件元数据）。图片：`recover_image_for_recall_message_only({ ids: ["U12.0"] })`。
+- 注入由**体积**驱动：`maxChars` 默认 64K 字符（65,536）。从最近到更早放**完整回合**；最新回合即使单独超过预算也
+  完整保留，更老的回合整条省略。用户原文不截断。
+- `recall.messages` 只在新一次 completed compaction 后的第一个 primary 请求写入；同一回合后续步骤只补同一份
+  文本。普通对话、后台预压缩、title/generate 不写。revert 删除压缩点时清空；entry 未变化时不会重复写。
+- 本插件与 `opencode-plugin-memories` 独立；两者共享同一套 `U`/`A` ID 和显式工具名，可单独启停。
 
-## 工具与命令
+## ID 与生命周期
 
-- `recover_image_from_message_by_id({ ids: string[] })`：把 `Image-U<seq>.<index>` 图片写到临时目录，返回 ID 到绝对路径的 JSON 映射。
-- `recall_last_messages({ offset, limit })`：默认不暴露给模型；`exposeRecallTool: true` 可开启。
-- `/recall status`：查看最近注入时间、回合数、字符/估算 token 数与图片引用数。
+`U<seq>` / `A<seq>` 直接使用 `session_message.seq`：
+
+- 多次压缩后，仍存在的行 ID 不变；
+- revert 删除行，删除的 ID 查询返回 `null`；
+- fork 复制行时保留 seq，子会话复制回合的 ID 不变；子会话不继承父会话的 recall instruction，首次 primary
+  请求会按子会话 DB 重建；
+- 删除会话会清理 instruction、status 和临时图片；revert 和 fork 也会清理该会话的缓存图片文件。
+
+明细工具按单个回合做有界查询（`session_message(session_id, seq)`、`session_part(message_id, ordinal)`），
+不会读取整份 transcript。工具返回完整 JSON；如果结果超过 OpenCode 自己的 tool-output 上限，由 OpenCode
+保存到文件，插件不额外截断。设计说明见
+[`docs/agent-reply-references.md`](../../docs/agent-reply-references.md)。
+
+## 工具
+
+- `read_agent_reply_for_recall_message_only({ ids })`：按 `A<seq>` 读取当前会话的 Agent 回复，返回完整
+  JSON：Agent 文本事件和原始工具 input/output/status。
+- `read_user_message_for_recall_message_only({ ids })`：按 `U<seq>` 读取当前会话的用户消息，返回完整 JSON
+  文本和文件元数据。
+- `recover_image_for_recall_message_only({ ids })`：把 `Image-U<seq>.<index>` 图片写到临时文件。
 
 ## 配置
 
@@ -26,7 +46,11 @@
 {
   "plugins": [{
     "package": "@max10240/opencode-plugin-recall",
-    "options": { "injectLimit": 50, "strategy": "recent", "exposeRecallTool": false }
+    "options": {
+      "maxChars": 65536
+    }
   }]
 }
 ```
+
+旧版本写下的 instruction（旧图片工具名/旧格式）会在升级后的第一个 primary 请求迁移一次，status 中记录新格式版本。

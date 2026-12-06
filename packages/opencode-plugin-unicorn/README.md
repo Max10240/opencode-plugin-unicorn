@@ -76,8 +76,8 @@ the same name:
 | OpenCode Go usage | `features.opencodeGoUsage` | Shows 5-hour, weekly, and monthly usage for every signed-in OpenCode Go account |
 | Infinite loop | `features.infiniteLoop` | Keeps an activated session working with idle nudges until its time window ends |
 | Retry | `features.retry` | Interrupts a running turn and sends a configurable Continue prompt, or sends it immediately when idle |
-| Recall | `features.recall` | Restores recent user turns and agent replies after compaction, with on-demand image recovery |
-| Important memories | `features.memories` | Curates selected user turns and all their agent replies into a dedicated session instruction |
+| Recall | `features.recall` | Restores summarized turns after compaction; keeps user text and references agent replies by ID |
+| Important memories | `features.memories` | Curates selected turns; keeps user and agent text, falls back to A IDs above 64K characters |
 | Notepad | `features.notepad` | Session goals and session, folder, and global notes that never interrupt the conversation |
 | Sensitive encryption | `features.sensitiveEncrypt` | Encrypts secrets with a public key and decrypts only to a file |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
@@ -106,6 +106,8 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 | Infinite loop | `infiniteLoop` | `keybind` (default `ctrl+shift+i`), `overviewKeybind` (default `ctrl+shift+o`), `cooldownMs` (default `300000`), `delayMs`, `recheckMs`, `presets`, duration bounds, `blockQuestions` (default `true`), `questionMessage` |
 | Retry | `retry` | `keybind` (default `f5`), `continueText` (default `Continue`), `timeoutMs` (default `1000`) |
 | Notepad | `notepad` | `keybind` (default `ctrl+shift+n`), `enabled`, `defaultSort` (`updated` or `created`) |
+| Recall | `recall` | `maxChars` |
+| Important memories | `memories` | `maxChars`, `keybind` |
 | Sensitive encryption | `sensitiveEncrypt` | `publicKeyFileForEncrypt`, `privateKeyFileForDecrypt`, `maxBytes` |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
 | Recommended config | `recommendedOpencodeConfig` | `enabled` |

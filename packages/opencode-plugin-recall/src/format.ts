@@ -1,125 +1,83 @@
 import {
-  DEFAULT_ARG_CHARS,
-  DEFAULT_MAX_TEXT_CHARS,
-  MAX_IMAGE_IDS,
+  AGENT_REPLY_TOOL,
   DEFAULT_MAX_CHARS,
-  DEFAULT_LIMIT,
+  IMAGE_TOOL,
+  MAX_IMAGE_IDS,
+  agentID,
+  userID,
   type ImageRef,
   type Snapshot,
-  type ToolCallSummary,
   type Turn,
 } from "./types.js"
 
-const fileTools = new Set(["write", "edit", "apply_patch", "notepad_write", "notepad_edit", "notebook_edit"])
-
-export function truncate(text: string, max = DEFAULT_ARG_CHARS): string {
-  const chars = Array.from(text)
-  if (chars.length <= max) return text
-  const head = Math.max(1, Math.round(max * 2 / 3))
-  const tail = Math.max(0, max - head - 1)
-  return `${chars.slice(0, head).join("")}…${tail > 0 ? chars.slice(-tail).join("") : ""}`
-}
-
-function pathOf(input: Record<string, unknown>): string | undefined {
-  for (const key of ["file_path", "path", "file", "abs_file_path", "notebook_path", "target"]) {
-    const value = input[key]
-    if (typeof value === "string") return value
-  }
-  return undefined
-}
-
-export function compactArgs(name: string, input: Record<string, unknown>, max = DEFAULT_ARG_CHARS): string {
-  if (fileTools.has(name)) {
-    const file = pathOf(input)
-    if (file) return `path=${truncate(file, max)}`
-  }
-  if (name === "shell" || name === "bash") {
-    return `command=${truncate(String(input.command ?? ""), max)}`
-  }
-  if (name === "webfetch" || name === "websearch") {
-    return `query=${truncate(String(input.url ?? input.query ?? ""), max)}`
-  }
-  return truncate(JSON.stringify(input ?? {}), max)
-}
-
-export function toolSummary(part: Record<string, unknown>): ToolCallSummary | undefined {
-  const name = typeof part.name === "string" ? part.name : undefined
-  if (!name) return undefined
-  const state = typeof part.state === "object" && part.state !== null ? (part.state as Record<string, unknown>) : {}
-  const raw = typeof state.status === "string" ? state.status : undefined
-  const status = raw === "completed" ? "ok" : raw === "error" ? "error" : raw ? "pending" : undefined
-  const input = typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : {}
-  return { name, args: compactArgs(name, input), ...(status ? { status } : {}) }
-}
-
-/** Collapses repeated identical lines into `line xN` to keep summaries compact. */
-export function aggregateLines(lines: readonly string[]): string[] {
-  const counts = new Map<string, number>()
-  for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1)
-  return [...counts].map(([line, count]) => count > 1 ? `${line} x${count}` : line)
-}
-
-export function renderTurn(turn: Turn, maxTextChars = DEFAULT_MAX_TEXT_CHARS): string {
+/** Recall keeps the user's own words; agent replies and tool details stay behind A<seq>. */
+export function renderTurn(turn: Turn): string {
   const lines: string[] = []
   const date = new Date(turn.createdAt).toISOString()
-  lines.push(`--- [U${turn.seq}] ${date} ---`)
+  lines.push(`--- [${userID(turn.seq)}] ${date} ---`)
   lines.push("USER:")
-  lines.push(truncate(turn.userText.trim() || "(empty)", maxTextChars))
+  const rawUser = turn.userText.trim() || "(empty)"
+  lines.push(rawUser)
   if (turn.images.length > 0) {
     const ids = turn.images.map((image) => image.id)
     const shown = ids.slice(0, MAX_IMAGE_IDS)
     const extra = ids.length - shown.length
     lines.push(`Image IDs: ${shown.join(", ")}${extra > 0 ? ` (+${extra} more)` : ""}`)
   }
-  lines.push("AGENT:")
-  const { commands, edits, reads } = turn.counts
-  const counts = [`${commands} commands`, `${edits} edits`, `${reads} reads`].filter((part) => !part.startsWith("0 "))
-  lines.push(`+ ${counts.length > 0 ? counts.join(", ") : "0 tools"}`)
-  const calls = aggregateLines(turn.calls.map((call) => `  · ${call.name}(${call.args})${call.status && call.status !== "ok" ? ` [${call.status}]` : ""}`))
-  lines.push(...calls)
-  for (const text of turn.assistantText) {
-    if (text.trim()) lines.push(truncate(text.trim(), maxTextChars))
-  }
+  lines.push(`AGENT: ${agentID(turn.seq)}`)
   return lines.join("\n")
 }
 
+/** Full agent detail for the model: text and raw tool-call state, no truncation or aggregation. */
+export function agentDetail(turn: Turn): Record<string, unknown> {
+  return { seq: turn.seq, createdAt: turn.createdAt, events: turn.events }
+}
+
+/** Full user detail for the model: text and file/image metadata, no truncation. */
+export function userDetail(turn: Turn): Record<string, unknown> {
+  return {
+    seq: turn.seq,
+    createdAt: turn.createdAt,
+    text: turn.userText,
+    files: turn.images.map((image: ImageRef) => ({
+      id: image.id,
+      mime: image.mime,
+      ...(image.name ? { name: image.name } : {}),
+      ...(image.uri ? { uri: image.uri } : {}),
+    })),
+  }
+}
+
 export type RenderOptions = {
-  readonly offset?: number
-  readonly limit?: number
   readonly maxChars?: number
-  readonly recallToolHint?: boolean
-  readonly maxTextChars?: number
   readonly keptImages?: readonly ImageRef[]
 }
 
-export const RECALL_HEADER = "## Recalled conversation before compaction"
+export const RECALL_HEADER = "## Earlier conversation"
 
 export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): string {
-  const offset = Math.max(0, Math.floor(options.offset ?? 0))
-  const limit = Math.max(1, Math.floor(options.limit ?? DEFAULT_LIMIT))
   const maxChars = Math.max(1, options.maxChars ?? DEFAULT_MAX_CHARS)
-  const selected = snapshot.turns.slice(offset, offset + limit)
+  const selected = snapshot.turns
   const kept = options.keptImages?.slice(0, MAX_IMAGE_IDS) ?? []
-  const header = [
-    `${RECALL_HEADER} (${selected.length} of ${snapshot.total} user turns, offset ${offset})`,
-    "Image placeholders look like Image-U<seq>.<index>; call recover_image_from_message_by_id({ ids: [...] }) to get temporary file paths.",
-    "Turns also curated into Important memories are the same past events, repeated for context — not new work.",
+  const buildHeader = (shown: number) => [
+    `${RECALL_HEADER} (${shown} of ${snapshot.total} user turns)`,
+    "User messages are authoritative.",
+    `Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`,
+    `Image placeholders look like Image-U<seq>.<index>; call ${IMAGE_TOOL}({ ids: [...] }) for temporary file paths.`,
     ...(kept.length > 0
-      ? [`Images kept verbatim by the compaction are available by ID: ${kept.map((image) => image.id).join(", ")}; call recover_image_from_message_by_id({ ids: [...] }).`]
+      ? [`Images in the retained context are available by ID: ${kept.map((image) => image.id).join(", ")}; call ${IMAGE_TOOL}({ ids: [...] }).`]
       : []),
-    ...(options.recallToolHint ? ["Older turns are available through recall_last_messages({ offset, limit })."] : []),
     "",
   ].join("\n")
+  const render = (turn: Turn) => `${renderTurn(turn)}\n\n`
   const blocks: string[] = []
-  let used = header.length
+  let used = buildHeader(selected.length).length
   for (const turn of selected) {
-    const block = `${renderTurn(turn, options.maxTextChars)}\n\n`
-    if (used + block.length + 120 > maxChars) break
+    const block = render(turn)
+    // Whole turns only: the newest turn is always kept, older ones are omitted rather than cut.
+    if (used + block.length + 160 > maxChars && blocks.length > 0) break
     blocks.push(block)
     used += block.length
   }
-  const shown = blocks.length
-  const omitted = selected.length - shown
-  const footer = omitted > 0 ? `\n[${omitted} older turns omitted to stay within the context budget.]\n` : ""
-  return `${header}${blocks.join("")}${footer}`
+  return `${buildHeader(blocks.length)}${blocks.join("")}`
 }

@@ -1,14 +1,33 @@
 export const INSTRUCTION_KEY = "recall.messages"
-export const DEFAULT_LIMIT = 50
-export const DEFAULT_INJECT_LIMIT = 50
-export const MAX_LIMIT = 200
-export const DEFAULT_MAX_TURNS = 5_000
-export const DEFAULT_MAX_CHARS = 50_000
-export const DEFAULT_ARG_CHARS = 120
-export const DEFAULT_MAX_TEXT_CHARS = 4_000
-export const DEFAULT_REFRESH_MS = 300_000
+export const RECALL_FORMAT = 4
+export const DEFAULT_MAX_CHARS = 64 * 1024
 export const DEFAULT_TEMP_TTL_MS = 86_400_000
 export const MAX_IMAGE_IDS = 20
+
+/** Tool names are intentionally explicit: the model must not use them for unrelated messages. */
+export const AGENT_REPLY_TOOL = "read_agent_reply_for_recall_message_only"
+export const USER_MESSAGE_TOOL = "read_user_message_for_recall_message_only"
+export const IMAGE_TOOL = "recover_image_for_recall_message_only"
+
+/** A user turn and the agent reply to it share the same database seq. */
+export function userID(seq: number): string {
+  return `U${seq}`
+}
+export function agentID(seq: number): string {
+  return `A${seq}`
+}
+export function parseUserID(value: string): number | undefined {
+  const match = /^U(\d+)$/.exec(value)
+  if (!match) return undefined
+  const seq = Number(match[1])
+  return Number.isSafeInteger(seq) && seq > 0 ? seq : undefined
+}
+export function parseAgentID(value: string): number | undefined {
+  const match = /^A(\d+)$/.exec(value)
+  if (!match) return undefined
+  const seq = Number(match[1])
+  return Number.isSafeInteger(seq) && seq > 0 ? seq : undefined
+}
 
 export type ImageRef = {
   readonly id: string
@@ -20,20 +39,23 @@ export type ImageRef = {
   readonly uri?: string
 }
 
-export type ToolCallSummary = {
+/** Raw tool call detail: `state` keeps the original input/content/status/time. */
+export type ToolCallDetail = {
+  readonly id?: string
   readonly name: string
-  readonly args: string
-  readonly status?: "ok" | "error" | "pending"
+  readonly state?: Record<string, unknown>
 }
+
+export type TurnEvent =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "tools"; readonly calls: readonly ToolCallDetail[] }
 
 export type Turn = {
   readonly seq: number
   readonly createdAt: number
   readonly userText: string
   readonly images: readonly ImageRef[]
-  readonly assistantText: readonly string[]
-  readonly calls: readonly ToolCallSummary[]
-  readonly counts: { readonly commands: number; readonly edits: number; readonly reads: number }
+  readonly events: readonly TurnEvent[]
 }
 
 export type Snapshot = {
@@ -51,33 +73,18 @@ export type DBMessage = {
   readonly parts: readonly Record<string, unknown>[]
 }
 
-export type InjectionStrategy = "recent" | "important"
-
 export type RecallOptions = {
   readonly enabled?: boolean
   readonly dbPath?: string
-  readonly limit?: number
-  readonly injectLimit?: number
-  readonly strategy?: InjectionStrategy
-  readonly maxTurns?: number
   readonly maxChars?: number
-  readonly maxArgChars?: number
-  readonly maxTextChars?: number
-  /** @deprecated Ignored: updates happen only on compaction/revert/fork. */
-  readonly refreshMs?: number
-  readonly tempTTLms?: number
-  readonly exposeRecallTool?: boolean
   readonly tempDir?: string
 }
 
 export type RecallStatus = {
   readonly sessionID: string
   readonly updatedAt: number
+  /** Instruction format; old statuses without this field are migrated on the next primary request. */
+  readonly format?: number
   readonly compactionSeq: number
   readonly text?: string
-  readonly turns: number
-  readonly chars: number
-  readonly estimatedTokens: number
-  readonly images: number
-  readonly strategy: InjectionStrategy
 }

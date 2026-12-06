@@ -4,10 +4,10 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { imageBytes, latestCompaction, openDB, readMessages, resolveDBPath } from "../src/db.js"
-import { aggregateLines, compactArgs, renderRecall, renderTurn, toolSummary, truncate } from "../src/format.js"
+import { agentDetail, renderRecall, renderTurn, userDetail } from "../src/format.js"
 import { parseImageID, recoverImage } from "../src/images.js"
-import { buildSnapshot } from "../src/reader.js"
-import { selectInjectedTurns } from "../src/strategy.js"
+import { buildSnapshot, readAgentReply, readUserMessage, userSeqByMessageID } from "../src/reader.js"
+import { parseAgentID, parseUserID } from "../src/types.js"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
@@ -46,21 +46,6 @@ function fixture(turns: number, compactEvery = 0) {
   return { root, file }
 }
 
-test("truncates long values with head and tail", () => {
-  const value = "A".repeat(100) + "B".repeat(100)
-  const result = truncate(value, 120)
-  expect(result).toHaveLength(120)
-  expect(result.slice(0, 80)).toBe(value.slice(0, 80))
-  expect(result.slice(-39)).toBe(value.slice(-39))
-  expect(result.match(/…/g)).toHaveLength(1)
-})
-
-test("file tools keep only the path", () => {
-  expect(compactArgs("write", { file_path: "/repo/a.ts", content: "SECRET" })).toBe("path=/repo/a.ts")
-  expect(compactArgs("edit", { path: "/repo/b.ts", oldString: "SECRET" })).toBe("path=/repo/b.ts")
-  expect(compactArgs("shell", { command: "x".repeat(300) })).toContain("…")
-})
-
 test("reads all messages from the database across multiple compactions", async () => {
   const { root, file } = fixture(120, 20)
   try {
@@ -68,13 +53,16 @@ test("reads all messages from the database across multiple compactions", async (
     expect(db).toBeDefined()
     const messages = readMessages(db!, "ses_test")
     expect(messages.filter((message) => message.type === "user")).toHaveLength(120)
-    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    const snapshot = buildSnapshot(db!, "ses_test")
     expect(snapshot.total).toBe(120)
     expect(snapshot.turns[0].seq).toBe(1191)
     expect(snapshot.turns.at(-1)!.seq).toBe(1)
-    const text = renderRecall(snapshot, { limit: 50 })
+    const text = renderRecall(snapshot)
     expect(text).toContain("--- [U1191]")
-    expect(text).not.toContain("--- [U691]")
+    expect(text).toContain("--- [U691]")
+    expect(text).toContain("AGENT: A1191")
+    expect(text).not.toContain("AGENT-119")
+    expect(text).not.toContain("[1 tool call]")
     expect(text).not.toContain("SECRET")
     db!.close()
   } finally {
@@ -86,7 +74,7 @@ test("snapshot stops before the kept tail of the newest compaction", async () =>
   const { root, file } = fixture(5)
   try {
     const db = await openDB(file)
-    const snapshot = buildSnapshot(db!, "ses_test", 200, 21)
+    const snapshot = buildSnapshot(db!, "ses_test", 21)
     expect(snapshot.total).toBe(2)
     expect(snapshot.turns.map((turn) => turn.seq)).toEqual([11, 1])
     db!.close()
@@ -132,7 +120,7 @@ test("image IDs map to the right image and recover bytes from the database", asy
   const { root, file } = fixture(5)
   try {
     const db = await openDB(file)
-    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    const snapshot = buildSnapshot(db!, "ses_test")
     const turn = snapshot.turns.find((item) => item.images.length > 0)!
     expect(turn.images.map((image) => image.id)).toEqual(["U21.0", "U21.1"])
     expect(renderTurn(turn)).toContain("Image IDs: U21.0, U21.1")
@@ -168,10 +156,59 @@ test("one user turn keeps every agent reply fragment until the next user message
   sqlite.close()
   try {
     const db = await openDB(file)
-    const snapshot = buildSnapshot(db!, "ses_test", 200)
+    const snapshot = buildSnapshot(db!, "ses_test")
     expect(snapshot.turns).toHaveLength(2)
-    expect(snapshot.turns[1].assistantText).toEqual(["FIRST_FRAGMENT", "SECOND_FRAGMENT"])
+    expect(snapshot.turns[1].events).toEqual([
+      { type: "text", text: "FIRST_FRAGMENT" },
+      { type: "text", text: "SECOND_FRAGMENT" },
+    ])
     db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("adjacent tool calls collapse into one tool event", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "recall-tools-"))
+  const file = path.join(root, "opencode.db")
+  const sqlite = new Database(file)
+  sqlite.exec("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));")
+  sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run("u1", "ses_test", "user", 1, 1000, JSON.stringify({ text: "question" }))
+  sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run("a1", "ses_test", "assistant", 2, 1001, JSON.stringify({}))
+  const part = sqlite.prepare("INSERT INTO session_part VALUES (?,?,?,?,?,?)")
+  part.run("a1", "ses_test", 0, "text", null, JSON.stringify({ type: "text", text: "BEFORE" }))
+  part.run("a1", "ses_test", 1, "tool", "call_1", JSON.stringify({ type: "tool", id: "call_1", name: "read", state: { status: "completed", input: { path: "/a" } } }))
+  part.run("a1", "ses_test", 2, "tool", "call_2", JSON.stringify({ type: "tool", id: "call_2", name: "edit", state: { status: "completed", input: { path: "/a" } } }))
+  part.run("a1", "ses_test", 3, "text", null, JSON.stringify({ type: "text", text: "AFTER" }))
+  sqlite.close()
+  try {
+    const db = await openDB(file)
+    const turn = buildSnapshot(db!, "ses_test").turns[0]
+    expect(turn.events.map((event) => event.type)).toEqual(["text", "tools", "text"])
+    expect(turn.events[1].type === "tools" && turn.events[1].calls.map((call) => call.name)).toEqual(["read", "edit"])
+    expect(renderTurn(turn)).toContain("question")
+    expect(renderTurn(turn)).toContain("AGENT: A1")
+    expect(renderTurn(turn)).not.toContain("BEFORE")
+    expect(renderTurn(turn)).not.toContain("AFTER")
+    expect(renderTurn(turn)).not.toContain("[2 tool calls]")
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("image IDs disappear after their user rows are deleted", async () => {
+  const { root, file } = fixture(3)
+  try {
+    const first = await openDB(file)
+    expect(await recoverImage(first!, "ses_test", "U21.0", { tempDir: path.join(root, "images") })).toBeDefined()
+    first!.close()
+    const write = new Database(file)
+    write.prepare("DELETE FROM session_message WHERE session_id = 'ses_test' AND seq >= 21").run()
+    write.close()
+    const after = await openDB(file)
+    expect(await recoverImage(after!, "ses_test", "U21.0", { tempDir: path.join(root, "images") })).toBeUndefined()
+    after!.close()
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -192,11 +229,8 @@ test("image recovery never returns bytes for another session or an out-of-range 
     const db = await openDB(file)
     const options = { tempDir: path.join(root, "images") }
     expect((await recoverImage(db!, "ses_test", "U21.0", options))?.path).toBeTypeOf("string")
-    // Another session must not be able to resolve this session's image id.
     expect(await recoverImage(db!, "ses_other", "U21.0", options)).toBeUndefined()
-    // Index beyond the images present in the turn.
     expect(await recoverImage(db!, "ses_test", "U21.9", options)).toBeUndefined()
-    // Malformed ids never reach the database.
     expect(await recoverImage(db!, "ses_test", "not-an-id", options)).toBeUndefined()
     db!.close()
   } finally {
@@ -204,23 +238,17 @@ test("image recovery never returns bytes for another session or an out-of-range 
   }
 })
 
-test("renderRecall honors offset and the character budget, noting omitted turns", async () => {
+test("renderRecall honors the character budget with whole turns", async () => {
   const { root, file } = fixture(20)
   try {
     const db = await openDB(file)
-    const snapshot = buildSnapshot(db!, "ses_test", 200)
-    const first = renderRecall(snapshot, { limit: 5, offset: 0, maxChars: 2_000 })
-    const second = renderRecall(snapshot, { limit: 5, offset: 5, maxChars: 2_000 })
-    expect(first).toContain("offset 0")
-    expect(second).toContain("offset 5")
-    expect(first.match(/--- \[U\d+\]/g)).toEqual(["--- [U191]", "--- [U181]", "--- [U171]", "--- [U161]", "--- [U151]"])
-    expect(second.match(/--- \[U\d+\]/g)).toEqual(["--- [U141]", "--- [U131]", "--- [U121]", "--- [U111]", "--- [U101]"])
-    const capped = renderRecall(snapshot, { limit: 20, maxChars: 400 })
-    expect(capped.length).toBeLessThanOrEqual(400 + 120)
-    expect(capped).toContain("older turns omitted")
+    const snapshot = buildSnapshot(db!, "ses_test")
+    const capped = renderRecall(snapshot, { maxChars: 1_200 })
+    expect(capped.length).toBeLessThanOrEqual(1_200 + 200)
     const shown = (capped.match(/--- \[U\d+\]/g) ?? []).length
-    const omitted = Number(capped.match(/\[(\d+) older turns omitted/)?.[1] ?? -1)
-    expect(omitted).toBe(20 - shown)
+    const header = Number(capped.match(/\((\d+) of 20 user turns\)/)?.[1] ?? -1)
+    expect(header).toBe(shown)
+    expect(shown).toBeLessThan(20)
     db!.close()
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -238,7 +266,7 @@ test("snapshot and reads are scoped to one session", async () => {
   sqlite.close()
   try {
     const db = await openDB(file)
-    const a = buildSnapshot(db!, "ses_a", 200)
+    const a = buildSnapshot(db!, "ses_a")
     expect(a.total).toBe(1)
     expect(renderRecall(a)).toContain("A_ONLY")
     expect(renderRecall(a)).not.toContain("B_ONLY")
@@ -260,62 +288,118 @@ test("resolves OPENCODE_DB before XDG defaults", () => {
   }
 })
 
-test("injection strategies cap turns without dropping recent history", () => {
-  const turn = (seq: number) => ({
-    seq,
-    createdAt: seq,
-    userText: `U${seq}`,
+test("agent and user detail tools return full raw JSON", async () => {
+  const { root, file } = fixture(3)
+  try {
+    const db = await openDB(file)
+    const agent = readAgentReply(db!, "ses_test", "A1")!
+    const user = readUserMessage(db!, "ses_test", "U21")!
+    const agentJSON = agentDetail(agent) as any
+    expect(agentJSON.seq).toBe(1)
+    expect(agentJSON.events[0]).toEqual({ type: "text", text: "AGENT-0" })
+    expect(agentJSON.events[1].type).toBe("tools")
+    expect(agentJSON.events[1].calls[0].name).toBe("shell")
+    expect(agentJSON.events[1].calls[0].state.input.command).toContain("bun run check")
+    expect(agentJSON.events[1].calls[0].state.status).toBe("completed")
+
+    const userJSON = userDetail(user) as any
+    expect(userJSON.seq).toBe(21)
+    expect(userJSON.text).toContain("USER-2")
+    expect(userJSON.files.map((file: any) => file.id)).toEqual(["U21.0", "U21.1"])
+    expect(userJSON.files[0].mime).toBe("image/png")
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("detail JSON never truncates agent or user text", () => {
+  const text = "X".repeat(60_000)
+  const agent = agentDetail({
+    seq: 1,
+    createdAt: 0,
+    userText: "",
     images: [],
-    assistantText: [],
-    calls: [],
-    counts: { commands: 0, edits: 0, reads: 0 },
-  })
-  const snapshot = { sessionID: "ses", turns: [turn(5), turn(4), turn(3), turn(2), turn(1)], total: 5 }
-  const important = new Set([5, 3])
-  expect(selectInjectedTurns(snapshot, important, "recent", 2).map((item) => item.seq)).toEqual([5, 4])
-  expect(selectInjectedTurns(snapshot, important, "recent", 3).map((item) => item.seq)).toEqual([5, 4, 3])
-  expect(selectInjectedTurns(snapshot, important, "important", 2).map((item) => item.seq)).toEqual([5, 3])
+    events: [{ type: "text", text }],
+  }) as any
+  const user = userDetail({
+    seq: 1,
+    createdAt: 0,
+    userText: text,
+    images: [],
+    events: [],
+  }) as any
+  expect(agent.events[0].text).toHaveLength(60_000)
+  expect(user.text).toHaveLength(60_000)
 })
 
-test("identical rendered tool lines collapse into xN", () => {
-  const line = "  · shell(command=bun run check)"
-  expect(aggregateLines([line, "other", line, line])).toEqual([`${line} x3`, "other"])
+test("stored user message IDs map to seqs within their session", async () => {
+  const { root, file } = fixture(3)
+  try {
+    const db = await openDB(file)
+    expect(userSeqByMessageID(db!, "ses_test", "msg_1")).toBe(1)
+    expect(userSeqByMessageID(db!, "ses_test", "msg_21")).toBe(21)
+    expect(userSeqByMessageID(db!, "ses_test", "missing")).toBeUndefined()
+    expect(userSeqByMessageID(db!, "ses_other", "msg_1")).toBeUndefined()
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
-test("pending and completed calls with identical input are not collapsed", () => {
-  const part = (status: string) => ({ name: "shell", state: { status, input: { command: "bun run check" } } })
-  const done = toolSummary(part("completed"))!
-  const pending = toolSummary(part("running"))!
-  expect(done.status).toBe("ok")
-  expect(pending.status).toBe("pending")
-  const line = (summary: typeof done) => `  · ${summary.name}(${summary.args})${summary.status && summary.status !== "ok" ? ` [${summary.status}]` : ""}`
-  expect(aggregateLines([line(done), line(pending)])).toHaveLength(2)
+test("parse IDs accept only positive A/U seqs", () => {
+  expect(parseAgentID("A12")).toBe(12)
+  expect(parseUserID("U12")).toBe(12)
+  expect(parseAgentID("A0")).toBeUndefined()
+  expect(parseUserID("U-1")).toBeUndefined()
+  expect(parseAgentID("A1.0")).toBeUndefined()
+  expect(parseUserID("A1")).toBeUndefined()
 })
 
-test("renderTurn caps long user and agent text", () => {
+test("renderTurn keeps user text and replaces the whole agent reply with A<seq>", () => {
   const turn = {
-    seq: 1, createdAt: 0,
+    seq: 1,
+    createdAt: 0,
     userText: "U".repeat(10_000),
     images: [],
-    assistantText: ["A".repeat(10_000)],
-    calls: [],
-    counts: { commands: 0, edits: 0, reads: 0 },
+    events: [
+      { type: "text" as const, text: "A".repeat(10_000) },
+      { type: "tools" as const, calls: [{ name: "shell", state: { status: "completed", input: { command: "SECRET" } } }] },
+      { type: "text" as const, text: "AFTER" },
+    ],
   }
-  const rendered = renderTurn(turn, 100)
-  expect(rendered.length).toBeLessThan(1_000)
-  expect(rendered).toContain("…")
+  const rendered = renderTurn(turn)
+  expect(rendered.length).toBeGreaterThan(10_000)
+  expect(rendered).toContain("U".repeat(10_000))
+  expect(rendered).not.toContain("…")
+  expect(rendered).toContain("AGENT: A1")
+  expect(rendered).not.toContain("A".repeat(100))
+  expect(rendered).not.toContain("[1 tool call]")
+  expect(rendered).not.toContain("AFTER")
+  expect(rendered).not.toContain("SECRET")
 })
 
-test("truncate works by code point so emoji are not split", () => {
-  const value = "😀".repeat(200)
-  const result = truncate(value, 10)
-  expect(Array.from(result).length).toBe(10)
-  expect(result).not.toContain("\uD83D")
+test("renderRecall keeps the newest oversized turn whole and omits older turns", () => {
+  const turn = (seq: number, text: string) => ({
+    seq,
+    createdAt: seq,
+    userText: text,
+    images: [],
+    events: [{ type: "text" as const, text: "AGENT_TEXT" }],
+  })
+  const snapshot = { sessionID: "ses", turns: [turn(2, "NEWEST_" + "N".repeat(2_000)), turn(1, "OLDER")], total: 2 }
+  const text = renderRecall(snapshot, { maxChars: 700 })
+  expect(text).toContain("NEWEST_")
+  expect(text).toContain("N".repeat(2_000))
+  expect(text).toContain("AGENT: A2")
+  expect(text).not.toContain("AGENT_TEXT")
+  expect(text).not.toContain("OLDER")
+  expect(text.length).toBeGreaterThan(700)
 })
 
 test("image ID list is capped", () => {
   const ids = Array.from({ length: 30 }, (_, i) => ({ id: `U1.${i}`, seq: 1, index: i, mime: "image/png" }))
-  const rendered = renderTurn({ seq: 1, createdAt: 0, userText: "x", images: ids, assistantText: [], calls: [], counts: { commands: 0, edits: 0, reads: 0 } })
+  const rendered = renderTurn({ seq: 1, createdAt: 0, userText: "x", images: ids, events: [] })
   expect(rendered).toContain("+10 more")
 })
 
@@ -330,9 +414,11 @@ test("mixed inline and split assistant parts are both read", async () => {
   sqlite.close()
   try {
     const db = await openDB(file)
-    const snapshot = buildSnapshot(db!, "ses_test", 200)
-    expect(snapshot.turns[0].assistantText).toContain("INLINE_TEXT")
-    expect(snapshot.turns[0].calls[0].name).toBe("shell")
+    const snapshot = buildSnapshot(db!, "ses_test")
+    const events = snapshot.turns[0].events
+    expect(events.some((event) => event.type === "text" && event.text === "INLINE_TEXT")).toBe(true)
+    const tools = events.find((event) => event.type === "tools")
+    expect(tools?.type === "tools" && tools.calls[0].name).toBe("shell")
     db!.close()
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

@@ -64,15 +64,34 @@ function parseJSON(value: unknown): Record<string, unknown> {
 }
 
 /** Raw, uncompacted transcript: session_message is authoritative and has no compaction boundary. */
-export function readMessages(db: DB, sessionID: string): DBMessage[] {
+export function readMessages(db: DB, sessionID: string, afterSeq?: number, beforeSeq?: number): DBMessage[] {
+  const filters = ["session_id = ?"]
+  const params: unknown[] = [sessionID]
+  if (afterSeq !== undefined) {
+    filters.push("seq > ?")
+    params.push(afterSeq)
+  }
+  if (beforeSeq !== undefined) {
+    filters.push("seq < ?")
+    params.push(beforeSeq)
+  }
   const rows = db.query(
-    "SELECT id, seq, type, data, time_created FROM session_message WHERE session_id = ? ORDER BY seq ASC",
-    sessionID,
+    `SELECT id, seq, type, data, time_created FROM session_message WHERE ${filters.join(" AND ")} ORDER BY seq ASC`,
+    ...params,
   )
-  const partRows = db.query(
-    "SELECT message_id, ordinal, type, call_id, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal ASC",
-    sessionID,
-  )
+  const ids = rows.map((row) => String(row.id))
+  const partRows = afterSeq === undefined && beforeSeq === undefined
+    ? db.query(
+        "SELECT message_id, ordinal, type, call_id, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal ASC",
+        sessionID,
+      )
+    : ids.length === 0
+      ? []
+      : db.query(
+          `SELECT message_id, ordinal, type, call_id, data FROM session_part WHERE session_id = ? AND message_id IN (${ids.map(() => "?").join(",")}) ORDER BY message_id, ordinal ASC`,
+          sessionID,
+          ...ids,
+        )
   const parts = new Map<string, Record<string, unknown>[]>()
   for (const row of partRows) {
     const messageID = String(row.message_id)

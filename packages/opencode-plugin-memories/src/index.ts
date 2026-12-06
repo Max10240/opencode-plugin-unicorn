@@ -1,13 +1,10 @@
 import fs from "node:fs/promises"
-import path from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { openDB, readMessages, resolveDBPath, type DB } from "./db.js"
-import { fitBlocks } from "./budget.js"
-import { buildDetail } from "./detail.js"
-import { renderTurn } from "./format.js"
-import { cleanupTempImages, recoverImage } from "./images.js"
-import { buildSnapshot } from "./reader.js"
+import { openDB, resolveDBPath, type DB } from "./db.js"
+import { agentDetail, countMemoryBlocks, instructionNeedsRebuild, renderTurn, userDetail } from "./format.js"
+import { cleanupTempImages, recoverImage, sessionImageTempDir } from "./images.js"
+import { buildSnapshot, readAgentReply, readUserMessage } from "./reader.js"
 import { MemoriesRpc } from "./rpc.js"
 import {
   readState,
@@ -17,28 +14,36 @@ import {
   type MemoryEntry,
   type MemoryState,
 } from "./store.js"
+import {
+  AGENT_REPLY_TOOL,
+  DEFAULT_MAX_CHARS,
+  IMAGE_TOOL,
+  USER_MESSAGE_TOOL,
+} from "./types.js"
 
 export { MemoriesRpc } from "./rpc.js"
 export { readState, writeState, storageKey } from "./store.js"
 
 const INSTRUCTION_KEY = "memories.important"
-const IMAGE_TOOL = "recover_image_from_message_by_id"
-const DEFAULT_MAX_CHARS = 50_000
+const RECALL_INSTRUCTION_KEY = "recall.messages"
 
-type Options = { enabled?: boolean; dbPath?: string; maxTurns?: number; maxChars?: number; maxTextChars?: number; tempTTLms?: number }
+type Options = {
+  enabled?: boolean
+  dbPath?: string
+  maxChars?: number
+}
 type RPCInput = {
   sessionID: string
   directory: string
   seqs?: number[]
   id?: string
-  note?: string
-  tags?: string[]
-  ttlMs?: number
-  clearExpiry?: boolean
   query?: string
-  imageOnly?: boolean
 }
-type Rendered = { text: string; at: number }
+type Rendered = { text: string; at: number; chars: number }
+type Usage = {
+  memory: { count: number; chars: number }
+  recall: { turns: number; chars: number }
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -95,10 +100,19 @@ export async function setupMemories(context: Context) {
     dbFailure = db === undefined
     return db
   }
-  const maxTurns = Math.max(200, Math.floor(options.maxTurns ?? 5_000))
-  const maxChars = Math.max(512, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS))
+  const maxChars = Math.max(1024, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS))
   const rendered = new Map<string, Rendered>()
   void cleanupTempImages(options)
+
+  const headerFor = (mode: "text" | "reference") => [
+    "## Important memories (curated by user)",
+    "",
+    ...(mode === "reference"
+      ? [`Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`]
+      : []),
+    `Image placeholders can be recovered with ${IMAGE_TOOL}({ ids: ["U12.0"] }).`,
+    "",
+  ].join("\n") + "\n"
 
   const instruction = async (sessionID: string, directory: string, state: MemoryState) => {
     const key = storageKey(directory, sessionID)
@@ -109,30 +123,66 @@ export async function setupMemories(context: Context) {
     }
     const connection = await database()
     if (!connection) return
-    const snapshot = buildSnapshot(connection, sessionID, maxTurns)
-    const build = (entries: readonly MemoryEntry[]) => {
+    const snapshot = buildSnapshot(connection, sessionID)
+    const build = (mode: "text" | "reference") => {
       const blocks: string[] = []
-      for (const entry of entries) {
-        const selected = snapshot.turns.filter((turn) => entry.seqs.includes(turn.seq)).sort((a, b) => a.seq - b.seq)
-        if (selected.length === 0) continue
-        const tags = entry.tags?.length ? ` [${entry.tags.join(", ")}]` : ""
-        blocks.push(`### Memory ${entry.id}${tags}\n${entry.note ? `${entry.note}\n` : ""}${selected.map((turn) => renderTurn(turn, options.maxTextChars)).join("\n\n")}`)
+      for (const entry of state.entries) {
+        const turn = snapshot.turns.find((item) => item.seq === entry.seqs[0])
+        if (!turn) continue
+        blocks.push(`### Memory ${entry.id}\n${renderTurn(turn, { agent: mode })}`)
       }
-      return blocks
+      const text = `${headerFor(mode)}${blocks.join("\n\n---\n\n")}\n`
+      return { blocks, text, chars: text.length }
     }
-    const header = "## Important memories (curated by user)\n\n"
-    const fitted = fitBlocks(build(state.entries), maxChars, header)
-    const blocks = fitted.blocks
-    const omitted = fitted.omitted
-    if (blocks.length === 0) {
+    let mode: "text" | "reference" = "text"
+    let chosen = build(mode)
+    if (chosen.chars > maxChars) {
+      // Manual memories are never dropped. When the full agent text does not fit,
+      // omit every agent reply and keep only stable A<seq> references.
+      mode = "reference"
+      chosen = build(mode)
+    }
+    if (chosen.blocks.length === 0) {
       rendered.delete(key)
       await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
       return
     }
-    const note = omitted > 0 ? `\n[${omitted} older memories omitted to fit the context budget.]\n` : ""
-    const text = `${header}${blocks.join("\n\n---\n\n")}${note}\n`
-    await context.session.instructions.entry.put({ sessionID, key: INSTRUCTION_KEY, value: text })
-    rendered.set(key, { text, at: Date.now() })
+    await context.session.instructions.entry.put({ sessionID, key: INSTRUCTION_KEY, value: chosen.text })
+    rendered.set(key, {
+      text: chosen.text,
+      at: Date.now(),
+      chars: chosen.chars,
+    })
+  }
+
+  const instructionText = async (sessionID: string, key: string): Promise<string> => {
+    if (typeof context.session.instructions.entry.list !== "function") return ""
+    try {
+      const entries = await context.session.instructions.entry.list({ sessionID }) as readonly { key: string; value: unknown }[]
+      const value = entries.find((entry) => entry.key === key)?.value
+      return typeof value === "string" ? value : ""
+    } catch {
+      return ""
+    }
+  }
+
+  const usageOf = async (sessionID: string): Promise<Usage> => {
+    const memoryText = await instructionText(sessionID, INSTRUCTION_KEY)
+    const recallText = await instructionText(sessionID, RECALL_INSTRUCTION_KEY)
+    const recallHeader = /^## Earlier conversation \((\d+) of \d+ user turns\)$/m.exec(recallText)
+    return {
+      memory: {
+        count: countMemoryBlocks(memoryText),
+        chars: memoryText.length,
+      },
+      recall: {
+        // Old recall formats have no counted header; count rendered turn lines until they migrate.
+        turns: recallHeader
+          ? Number(recallHeader[1])
+          : (recallText.match(/^--- \[U\d+\] \d{4}-\d{2}-\d{2}T/gm) ?? []).length,
+        chars: recallText.length,
+      },
+    }
   }
 
   const rpc = await context.rpc.register(MemoriesRpc, {
@@ -146,18 +196,17 @@ export async function setupMemories(context: Context) {
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
       const connection = await database()
       if (!connection) return fail(request, "Session database unavailable")
-      const snapshot = buildSnapshot(connection, input.sessionID, maxTurns)
+      const snapshot = buildSnapshot(connection, input.sessionID)
       const query = input.query?.trim().toLowerCase() ?? ""
       const turns = snapshot.turns
         .filter((turn) => !query || turn.userText.toLowerCase().includes(query))
-        .filter((turn) => !input.imageOnly || turn.images.length > 0)
         .map((turn) => ({
           seq: turn.seq,
           createdAt: turn.createdAt,
           text: turn.userText,
           imageIDs: turn.images.map((image) => image.id),
-          agent: turn.assistantText.join("\n\n").slice(0, 400),
-          tools: turn.calls.map((call) => call.name),
+          agent: turn.events.flatMap((event) => event.type === "text" ? [event.text] : []).join("\n\n").slice(0, 400),
+          tools: turn.events.flatMap((event) => event.type === "tools" ? event.calls.map((call) => call.name) : []),
         }))
       return { turns }
     },
@@ -169,38 +218,16 @@ export async function setupMemories(context: Context) {
       return withLock(storageKey(input.directory, input.sessionID), async () => {
       const state = await readState(context, input.directory, input.sessionID)
       const now = Date.now()
-      const ttl = Number.isFinite(input.ttlMs) && (input.ttlMs ?? 0) > 0 ? input.ttlMs : undefined
-      const entry: MemoryEntry = {
+      const entries: MemoryEntry[] = seqs.map((seq) => ({
         id: crypto.randomUUID(),
-        seqs,
-        ...(input.note ? { note: input.note } : {}),
-        ...(input.tags?.length ? { tags: input.tags.filter((tag) => typeof tag === "string") } : {}),
-        ...(ttl ? { expiresAt: now + ttl } : {}),
+        seqs: [seq],
         createdAt: now,
         updatedAt: now,
-      }
-      state.entries.push(entry)
+      }))
+      state.entries.push(...entries)
       await writeState(context, input.directory, input.sessionID, state)
       await instruction(input.sessionID, input.directory, state)
-      return { entry }
-      })
-    },
-    update: async (raw, request) => {
-      const input = raw as RPCInput
-      if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
-      return withLock(storageKey(input.directory, input.sessionID), async () => {
-      const state = await readState(context, input.directory, input.sessionID)
-      const entry = state.entries.find((item) => item.id === input.id!)
-      if (!entry) return fail(request, "Memory not found")
-      if (typeof input.note === "string") entry.note = input.note
-      if (Array.isArray(input.tags)) entry.tags = input.tags.filter((tag) => typeof tag === "string")
-      const ttl = Number.isFinite(input.ttlMs) && (input.ttlMs ?? 0) > 0 ? input.ttlMs : undefined
-      if (ttl) entry.expiresAt = Date.now() + ttl
-      else if (input.clearExpiry === true) delete entry.expiresAt
-      entry.updatedAt = Date.now()
-      await writeState(context, input.directory, input.sessionID, state)
-      await instruction(input.sessionID, input.directory, state)
-      return { entry }
+      return { entries }
       })
     },
     remove: async (raw, request) => {
@@ -224,17 +251,10 @@ export async function setupMemories(context: Context) {
       return { ok: true }
       })
     },
-    detail: async (raw, request) => {
+    usage: async (raw, request) => {
       const input = raw as RPCInput
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
-      const connection = await database()
-      if (!connection) return fail(request, "Session database unavailable")
-      const state = await readState(context, input.directory, input.sessionID)
-      const entry = state.entries.find((item) => item.id === input.id!)
-      if (!entry) return fail(request, "Memory not found")
-      const messages = readMessages(connection, input.sessionID)
-      const tags = entry.tags?.length ? `[${entry.tags.join(", ")}]\n` : ""
-      return { text: `${tags}${buildDetail(messages, entry.seqs, entry.note)}` }
+      return await usageOf(input.sessionID)
     },
     preview: async (raw, request) => {
       const input = raw as RPCInput
@@ -242,61 +262,135 @@ export async function setupMemories(context: Context) {
       const key = storageKey(input.directory, input.sessionID)
       await instruction(input.sessionID, input.directory, await readState(context, input.directory, input.sessionID))
       const state = rendered.get(key)
+      const usage = await usageOf(input.sessionID)
       const text = `${state?.text ?? "No memories are currently injected."}${dbFailure ? "\n[Database unavailable: check OPENCODE_DB or database schema]" : ""}`
       return {
         preview: {
           text,
-          chars: text.length,
-          estimatedTokens: Math.ceil(text.length / 4),
+          chars: state?.chars ?? usage.memory.chars,
+          count: usage.memory.count,
           updatedAt: state?.at ?? 0,
-          count: (text.match(/### Memory /g) ?? []).length,
+          recall: usage.recall,
         },
       }
     },
   })
 
-  const imageTool = (await context.tool.list()).some((tool) => tool.name === IMAGE_TOOL)
-  const toolRegistration = imageTool
-    ? undefined
-    : await context.tool.transform((editor) => {
-        editor.add({
-          name: IMAGE_TOOL,
-          options: { codemode: false },
-          description: "Restore images referenced as Image-U<seq>.<index> in the conversation into temporary files.",
-          input: {
-            type: "object",
-            properties: { ids: { type: "array", items: { type: "string" } } },
-            required: ["ids"],
-            additionalProperties: false,
+  const tools = await context.tool.list()
+  const hasTool = (name: string) => tools.some((tool) => tool.name === name)
+  const toolRegistration = await context.tool.transform((editor) => {
+    if (!hasTool(IMAGE_TOOL)) editor.add({
+      name: IMAGE_TOOL,
+      options: { codemode: false },
+      description:
+        "Recover images by ID from this session. Current session only; returns temporary file paths.",
+      input: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string", description: "Image ID in the form U<seq>.<index>." },
+            description: "Image IDs in the current session.",
           },
-          execute: async (rawInput, tool) => {
-            const ids = (rawInput as { ids?: unknown }).ids
-            const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
-            const connection = await database()
-            const result: Record<string, string | null> = {}
-            const details: Record<string, { mime: string; name?: string }> = {}
-            for (const id of list) {
-              const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
-              result[id] = recovered?.path ?? null
-              if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
-            }
-            return { content: JSON.stringify(result), metadata: { images: details } }
+        },
+        required: ["ids"],
+        additionalProperties: false,
+      },
+      execute: async (rawInput, tool) => {
+        const ids = (rawInput as { ids?: unknown })?.ids
+        const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
+        const result: Record<string, string | null> = {}
+        const details: Record<string, { mime: string; name?: string }> = {}
+        const connection = await database()
+        for (const id of list) {
+          const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
+          result[id] = recovered?.path ?? null
+          if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
+        }
+        return { content: JSON.stringify(result), metadata: { images: details } }
+      },
+    })
+    if (!hasTool(AGENT_REPLY_TOOL)) editor.add({
+      name: AGENT_REPLY_TOOL,
+      options: { codemode: false },
+      description:
+        "Read agent replies by ID from this session. Current session only; returns full JSON details with assistant text and raw tool call input/output.",
+      input: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string", description: "Agent reply ID in the form A<seq>." },
+            description: "Agent reply IDs in the current session.",
           },
-        })
-      })
+        },
+        required: ["ids"],
+        additionalProperties: false,
+      },
+      execute: async (rawInput, tool) => {
+        const ids = (rawInput as { ids?: unknown })?.ids
+        const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
+        const result: Record<string, unknown | null> = {}
+        const connection = await database()
+        for (const id of list) {
+          const turn = connection ? readAgentReply(connection, tool.sessionID, id) : undefined
+          result[id] = turn ? agentDetail(turn) : null
+        }
+        return { content: JSON.stringify(result) }
+      },
+    })
+    if (!hasTool(USER_MESSAGE_TOOL)) editor.add({
+      name: USER_MESSAGE_TOOL,
+      options: { codemode: false },
+      description:
+        "Read full user messages by ID from this session. Current session only; returns full JSON text and file metadata.",
+      input: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string", description: "User message ID in the form U<seq>." },
+            description: "User message IDs in the current session.",
+          },
+        },
+        required: ["ids"],
+        additionalProperties: false,
+      },
+      execute: async (rawInput, tool) => {
+        const ids = (rawInput as { ids?: unknown })?.ids
+        const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
+        const result: Record<string, unknown | null> = {}
+        const connection = await database()
+        for (const id of list) {
+          const turn = connection ? readUserMessage(connection, tool.sessionID, id) : undefined
+          result[id] = turn ? userDetail(turn) : null
+        }
+        return { content: JSON.stringify(result) }
+      },
+    })
+  })
 
   const contextHook = await context.session.hook("context", async (input) => {
     try {
       const directory = context.location.directory
-      const key = storageKey(directory, input.sessionID)
-      const raw = await context.storage.get(key)
-      const rawCount = typeof raw === "object" && raw !== null && Array.isArray((raw as MemoryState).entries)
-        ? (raw as MemoryState).entries.length
-        : 0
       const state = await readState(context, directory, input.sessionID)
-      if (rawCount !== state.entries.length) await instruction(input.sessionID, directory, state)
+      let stale = false
+      if (typeof context.session.instructions.entry.list === "function") {
+        try {
+          const entries = await context.session.instructions.entry.list({ sessionID: input.sessionID }) as readonly { key: string; value: unknown }[]
+          const value = entries.find((entry) => entry.key === INSTRUCTION_KEY)?.value
+          // An old-format instruction, a missing entry with live state, or an entry without state is fixed once.
+          stale = state.entries.length === 0
+            ? value !== undefined
+            : instructionNeedsRebuild(value)
+        } catch {
+          // A failed read is handled as stale and rebuilt below.
+          stale = true
+        }
+      }
+      if (stale) await instruction(input.sessionID, directory, state)
     } catch {
-      // TTL refresh is best-effort.
+      // Refresh is best-effort.
     }
   })
 
@@ -314,19 +408,35 @@ export async function setupMemories(context: Context) {
               : (await context.session.get({ sessionID }))?.location?.directory
             if (typeof directory !== "string" || directory !== context.location.directory) continue
             if (event.type === "session.revert.committed") {
-              await instruction(sessionID, directory, await readState(context, directory, sessionID))
+              await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
+              const state = await readState(context, directory, sessionID)
+              const connection = await database()
+              if (connection) {
+                const alive = new Set(buildSnapshot(connection, sessionID).turns.map((turn) => turn.seq))
+                const kept = state.entries.filter((entry) => alive.has(entry.seqs[0]))
+                if (kept.length !== state.entries.length) {
+                  state.entries = kept
+                  await writeState(context, directory, sessionID, state)
+                }
+              }
+              await instruction(sessionID, directory, state)
               continue
             }
             if (event.type === "session.forked") {
               // A fork inherits instruction entries; curated memories belong to the parent only.
+              await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
               await removeState(context, directory, sessionID)
               rendered.delete(storageKey(directory, sessionID))
               await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
               continue
             }
+            await fs.rm(sessionImageTempDir(sessionID, options), { recursive: true, force: true }).catch(() => undefined)
             await removeState(context, directory, sessionID)
             rendered.delete(storageKey(directory, sessionID))
-            await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
+            // The session row is already gone when the event is delivered; its instruction entry
+            // is removed by the session foreign-key cascade. Calling entry.remove would fail the
+            // session ownership check and block the cleanup that follows.
+            continue
           } catch {
             // Session may already be gone.
           }

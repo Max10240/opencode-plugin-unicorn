@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { seedConversation } from "../../../test/fixtures/conversation.js"
 
 setDefaultTimeout(120_000)
@@ -20,7 +20,7 @@ function injectedBlock(probe: { messages: readonly unknown[] }): string {
     return ""
   }
   const message = (probe.messages as Array<{ role?: string; content?: unknown }>).find((entry) =>
-    entry.role === "system" && content(entry).includes("## Recalled conversation before compaction"))
+    entry.role === "system" && content(entry).includes("## Earlier conversation"))
   return content(message)
 }
 
@@ -65,6 +65,17 @@ async function compact(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessi
   await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
 }
 
+async function steer(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessionID: string, text: string) {
+  const id = `msg_${crypto.randomUUID().replaceAll("-", "")}`
+  await api(e2e, `/api/session/${sessionID}/prompt`, { id, text, delivery: "steer" })
+  await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
+}
+
+async function deleteSession(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessionID: string) {
+  const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}`, { method: "DELETE", headers: headers() })
+  if (!response.ok) throw new Error(`session delete failed: ${response.status} ${await response.text()}`)
+}
+
 test("restore after one, two, three, and many compactions with small and large pre-compaction histories", async () => {
   const e2e = await createOpenCodeE2E({
     pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
@@ -89,28 +100,27 @@ test("restore after one, two, three, and many compactions with small and large p
       const sessionID = imported.data.id
       for (let index = 0; index < scenario.compactions; index++) {
         // Work done between rounds must survive the next compaction as well.
-        if (index > 0) await prompt(e2e, sessionID, `RECALL_ROUND_${scenario.name}_${index}`)
+        if (index > 0) await steer(e2e, sessionID, `RECALL_ROUND_${scenario.name}_${index}`)
         await compact(e2e, sessionID)
         const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
         expect(exported.data.messages.filter((message: any) =>
           message.type === "compaction" && message.status === "completed")).toHaveLength(index + 1)
       }
-      const marker = `RECALL_PROBE_${scenario.name}`
-      await prompt(e2e, sessionID, marker)
-
-      const requests = e2e.proxy.requests
-      const probe = requests.filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes(marker)).at(-1)
-      expect(probe).toBeDefined()
-      expect(probe!.tools).toContain("recover_image_from_message_by_id")
-      expect(probe!.tools).not.toContain("recall_last_messages")
-      const serialized = JSON.stringify(probe!.messages)
-      expect(serialized).toContain("Recalled conversation before compaction")
+      await steer(e2e, sessionID, `RECALL_PROBE_${scenario.name}`)
+      const readInstruction = async () => {
+        const entries = await api<{ data: Array<{ key: string; value?: string }> }>(e2e, `/api/experimental/session/${sessionID}/instructions/entries`)
+        return entries.data.find((entry) => entry.key === "recall.messages")?.value ?? ""
+      }
+      await waitFor(async () => (await readInstruction()).includes("Earlier conversation"), "recall instruction was not written")
+      const injected = await readInstruction()
+      expect(injected).toContain("Earlier conversation")
+      expect(injected).toContain("recover_image_for_recall_message_only")
+      expect(injected).toContain("read_agent_reply_for_recall_message_only")
+      const serialized = JSON.stringify(injected)
       // Each seeded turn writes 3 messages (user, assistant, idle); this is the third-newest
       // user turn, which must be inside the injected window.
       expect(serialized).toContain(`--- [U${scenario.turns * 3 - 8}]`)
-      const injected = injectedBlock(probe!)
       expect(injected).not.toContain("SECRET")
-      expect(injected).not.toContain(`RECALL_PROBE_${scenario.name}`)
       // The newest exchange is kept verbatim beside the summary, so it must not be repeated in recall.
       if (scenario.compactions > 1) {
         expect(injected).not.toContain(`RECALL_ROUND_${scenario.name}_${scenario.compactions - 1}`)
@@ -122,20 +132,42 @@ test("restore after one, two, three, and many compactions with small and large p
       if (scenario.compactions === 1) expect(injected).not.toContain(newestSeeded)
       else expect(injected).toContain(newestSeeded)
       const anchors = injected.match(/--- \[U\d+\]/g) ?? []
-      expect(anchors.length).toBeLessThanOrEqual(50)
-      // Only turns the last compaction summarized remain: seeded turns minus the one kept in the tail,
-      // plus the earlier round prompts (the latest round prompt is the kept tail).
+      // The old 50-turn cap is gone: size, not count, drives injection. These short fixtures fit whole.
       const summarized = scenario.turns + Math.max(0, scenario.compactions - 2) - (scenario.compactions === 1 ? 1 : 0)
-      expect(anchors.length).toBe(Math.min(50, summarized))
+      expect(anchors.length).toBe(summarized)
+      expect(injected).toContain("AGENT: A")
       if (scenario.imageAt !== undefined) {
         expect(serialized).toContain(`U${scenario.imageAt * 3 + 1}.0`)
       }
       if (scenario.name === "S1") {
         // The image sits in the kept tail: its text is excluded, but its ID stays recoverable.
-        expect(injected).toContain("Images kept verbatim")
+        expect(injected).toContain("Images in the retained context")
         expect(injected).not.toContain("USER_S1-011")
       }
     }
+
+    // IDs survive repeated compactions; detail tools read the original rows.
+    const multi = "ses_recall_S3"
+    const multiAgentCall = "call_multi_agent_detail"
+    const multiUserCall = "call_multi_user_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "RECALL_MULTI_DETAIL", sequenceIndex: 0 },
+      response: { toolCalls: [
+        { id: multiAgentCall, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) },
+        { id: multiUserCall, name: "read_user_message_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1"] }) },
+      ] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: multiAgentCall }, response: { content: "MULTI_AGENT_OK" } })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: multiUserCall }, response: { content: "MULTI_USER_OK" } })
+    await prompt(e2e, multi, "RECALL_MULTI_DETAIL")
+    const multiExport = await api<any>(e2e, `/api/experimental/session/${multi}/export`)
+    const multiParts = multiExport.data.messages.flatMap((message: any) => message.content ?? [])
+    const multiAgent = multiParts.find((part: any) => part.type === "tool" && part.id === multiAgentCall)
+    const multiUser = multiParts.find((part: any) => part.type === "tool" && part.id === multiUserCall)
+    expect(multiAgent?.state.status).toBe("completed")
+    expect(multiUser?.state.status).toBe("completed")
+    expect(multiAgent.state.content.find((item: any) => item.type === "text").text).toContain("AGENT_S3-000")
+    expect(multiUser.state.content.find((item: any) => item.type === "text").text).toContain("USER_S3-000")
 
     // The image tool writes bytes to disk only when the model asks for them.
     const withImage = scenarios[0]
@@ -144,7 +176,7 @@ test("restore after one, two, three, and many compactions with small and large p
     const callID = `call_recall_${crypto.randomUUID()}`
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "RECALL_RECOVER_IMAGE", sequenceIndex: 0 },
-      response: { toolCalls: [{ id: callID, name: "recover_image_from_message_by_id", arguments: JSON.stringify({ ids: [id] }) }] },
+      response: { toolCalls: [{ id: callID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: [id] }) }] },
     })
     e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "RECALL_RECOVER_OK" } })
     await prompt(e2e, sessionID, "RECALL_RECOVER_IMAGE")
@@ -160,26 +192,41 @@ test("restore after one, two, three, and many compactions with small and large p
   }
 })
 
-test("exposeRecallTool advertises the paging tool to the model", async () => {
-  const e2e = await createOpenCodeE2E({
-    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
-    pluginOptions: { recall: { exposeRecallTool: true } },
-  })
+test("current image annotations remain recoverable by the image tool", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
   try {
-    const sessionID = await createSession(e2e, "Recall-Tool-Exposed")
-    await prompt(e2e, sessionID, "RECALL_TOOL_EXPOSED")
+    const sessionID = await createSession(e2e, "Recall-Annotation")
+    await api(e2e, `/api/session/${sessionID}/prompt`, {
+      text: "CURRENT_IMAGE_PROBE",
+      files: [{ uri: `data:image/png;base64,${PNG}`, name: "current.png" }],
+    })
+    await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
     const probe = e2e.proxy.requests
-      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("RECALL_TOOL_EXPOSED"))
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("CURRENT_IMAGE_PROBE"))
       .at(-1)
     expect(probe).toBeDefined()
-    expect(probe!.tools).toContain("recall_last_messages")
-    expect(probe!.tools).toContain("recover_image_from_message_by_id")
+    const imageID = JSON.stringify(probe!.messages).match(/Image IDs: (U\d+\.\d+)/)?.[1]
+    expect(imageID).toBeDefined()
+
+    const callID = "call_current_image"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "CURRENT_IMAGE_TOOL", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: [imageID!] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "CURRENT_IMAGE_OK" } })
+    await prompt(e2e, sessionID, "CURRENT_IMAGE_TOOL")
+    const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const part = exported.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === callID)
+    expect(part?.state.status).toBe("completed")
+    const paths = JSON.parse(part.state.content.find((item: any) => item.type === "text").text)
+    expect(typeof paths[imageID!]).toBe("string")
+    expect(fs.existsSync(paths[imageID!])).toBe(true)
   } finally {
     await e2e.close()
   }
 })
 
-test("single oversized user message cannot blow past the injected budget", async () => {
+test("large user message keeps full user text and omits agent text", async () => {
   const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
   try {
     const baseSession = await createSession(e2e, "Recall-Long-Base")
@@ -190,8 +237,8 @@ test("single oversized user message cannot blow past the injected budget", async
     const imported = await api<any>(e2e, "/api/experimental/session/import", {
       info: { ...base.info, id: "ses_recall_long", title: "Recall-Long" },
       messages: [
-        { ...user, id: "msg_long_1", time: { created: 1000 }, text: "LONG_USER_" + "X".repeat(60_000) },
-        { ...assistant, id: "msg_long_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "LONG_AGENT_" + "Y".repeat(60_000) }] },
+        { ...user, id: "msg_long_1", time: { created: 1000 }, text: "LONG_USER_" + "X".repeat(20_000) },
+        { ...assistant, id: "msg_long_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "LONG_AGENT_" + "Y".repeat(20_000) }] },
         { ...user, id: "msg_long_3", time: { created: 1003 }, text: "LONG_TAIL_MARK" },
         { ...assistant, id: "msg_long_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "LONG_TAIL_REPLY" }] },
       ],
@@ -200,18 +247,38 @@ test("single oversized user message cannot blow past the injected budget", async
     const sessionID = imported.data.id
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
-    await prompt(e2e, sessionID, "LONG_PROBE")
-    const probe = e2e.proxy.requests
-      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("LONG_PROBE"))
-      .at(-1)
-    expect(probe).toBeDefined()
-    const injected = injectedBlock(probe!)
-    expect(injected.length).toBeLessThanOrEqual(50_000 + 500)
-    expect(injected).toContain("…")
+    await steer(e2e, sessionID, "LONG_PROBE")
+    const readInstruction = async () => {
+      const entries = await api<{ data: Array<{ key: string; value?: string }> }>(e2e, `/api/experimental/session/${sessionID}/instructions/entries`)
+      return entries.data.find((entry) => entry.key === "recall.messages")?.value ?? ""
+    }
+    await waitFor(async () => (await readInstruction()).includes("Earlier conversation"), "recall instruction was not written")
+    const injected = await readInstruction()
+    expect(injected.length).toBeLessThanOrEqual(64 * 1024)
     expect(injected).toContain("LONG_USER_")
+    expect(injected).toContain("X".repeat(20_000))
+    expect(injected).not.toContain("…")
+    expect(injected).toContain("AGENT: A1")
+    expect(injected).not.toContain("full text: read_user_message_for_recall_message_only")
+    expect(injected).not.toContain("LONG_AGENT_")
+    expect(injected).not.toContain("agent text truncated")
     expect(injected).not.toContain("LONG_TAIL_MARK")
     expect(injected).not.toContain("LONG_TAIL_REPLY")
-    expect(injected).not.toContain("LONG_PROBE")
+
+    const callID = "call_long_user_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "LONG_DETAIL_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "read_user_message_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "LONG_DETAIL_OK" } })
+    await steer(e2e, sessionID, "LONG_DETAIL_PROBE")
+    const detailExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const tool = detailExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
+    expect(tool?.state.status).toBe("completed")
+    const full = tool.state.content.find((item: any) => item.type === "text").text
+    const detailJSON = JSON.parse(full)
+    expect(detailJSON.U1.text).toContain("LONG_USER_")
+    expect(detailJSON.U1.text.length).toBeGreaterThan(20_000)
   } finally {
     await e2e.close()
   }
@@ -295,10 +362,25 @@ test("real compaction boundary recalls the summarized turns, not the kept tail",
     const injected = injectedBlock(probe!)
     // Only what the summary replaced is missing from the context; the kept tail is already there.
     expect(injected).toContain("PRE_COMPACT_MARK")
-    expect(injected).toContain("PRE_COMPACT_REPLY")
+    expect(injected).toContain("AGENT: A1")
+    expect(injected).not.toContain("PRE_COMPACT_REPLY")
     expect(injected).not.toContain("KEPT_TAIL_MARK")
     expect(injected).not.toContain("KEPT_TAIL_REPLY")
     expect(injected).not.toContain("COMPACT_PROBE")
+
+    // A3 is the kept tail (U2), outside the injected block, but still a valid turn in this
+    // session; the detail tool reads it directly by ID.
+    const keptCallID = "call_kept_tail_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "KEPT_TAIL_TOOL", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: keptCallID, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A3"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: keptCallID }, response: { content: "KEPT_TAIL_OK" } })
+    await prompt(e2e, sessionID, "KEPT_TAIL_TOOL")
+    const keptExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const keptPart = keptExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === keptCallID)
+    expect(keptPart?.state.status).toBe("completed")
+    expect(JSON.stringify(JSON.parse(keptPart.state.content.find((item: any) => item.type === "text").text).A3)).toContain("KEPT_TAIL_REPLY")
   } finally {
     await e2e.close()
   }
@@ -345,7 +427,7 @@ test("recall instruction is written only by compaction and before the first cont
       .at(-1)
     expect(continuation).toBeDefined()
     const injected = injectedBlock(continuation!)
-    expect(injected).toContain("Recalled conversation before compaction")
+    expect(injected).toContain("Earlier conversation")
     expect(injected).toContain("ORDER_PRE_COMPACT")
     expect(injected).toContain("ORDER_TAIL")
     expect(injected).toContain("ORDER_FIRST")
@@ -384,7 +466,7 @@ test("recall entry changes only after compaction, survives a server restart unch
     expect(firstRequest).toBeDefined()
     expect(firstRequest!.messages.filter((message: any) =>
       message.role === "system" && typeof message.content === "string" &&
-      message.content.includes("## Recalled conversation before compaction")).length).toBe(1)
+      message.content.includes("## Earlier conversation")).length).toBe(1)
     const firstBlock = injectedBlock(firstRequest!)
     expect(firstBlock).toContain("STABILITY_4")
     // STABILITY_5 is the exchange compaction kept verbatim; the probe is newer work.
@@ -453,13 +535,13 @@ test("automatic compaction between tool steps carries recall into the continuati
     expect(continuation).toBeGreaterThan(compaction)
     // The turn was already running when compaction happened, so the continuation must still recall it.
     const block = injectedBlock(requests[continuation]!)
-    expect(block).toContain("## Recalled conversation before compaction")
+    expect(block).toContain("## Earlier conversation")
     expect(block).toContain("MID_USER_")
     // The in-flight turn is kept beside the summary, so recall must not repeat it.
     expect(block).not.toContain("MID_PROBE")
     expect(requests[continuation]!.messages.filter((message: any) =>
       message.role === "system" && typeof message.content === "string" &&
-      message.content.includes("## Recalled conversation before compaction")).length).toBe(1)
+      message.content.includes("## Earlier conversation")).length).toBe(1)
 
     const exported = await api<{ data: { messages: Array<{ type: string; reason?: string; status?: string }> } }>(
       e2e,
@@ -468,6 +550,503 @@ test("automatic compaction between tool steps carries recall into the continuati
     expect(exported.data.messages.filter((message) => message.type === "compaction")).toMatchObject([
       { status: "completed", reason: "auto" },
     ])
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("agent and user detail tools read only the referenced A/U IDs", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Detail-Base")
+    await prompt(e2e, baseSession, "DETAIL_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_detail", title: "Recall-Detail" },
+      messages: [
+        { ...user, id: "msg_detail_1", time: { created: 1000 }, text: "DETAIL_USER_1" },
+        { ...assistant, id: "msg_detail_2", time: { created: 1001, completed: 1002 }, content: [
+          { type: "text", text: "DETAIL_AGENT_1" },
+          {
+            type: "tool",
+            id: "call_detail_real",
+            name: "shell",
+            state: {
+              status: "completed",
+              input: { command: "echo DETAIL_TOOL_INPUT" },
+              content: [{ type: "text", text: "DETAIL_TOOL_OUTPUT" }],
+            },
+            time: { created: 1001, completed: 1002 },
+          },
+        ] },
+        { ...user, id: "msg_detail_3", time: { created: 1003 }, text: "DETAIL_USER_2" },
+        { ...assistant, id: "msg_detail_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "DETAIL_AGENT_2" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    const callID = "call_recall_detail"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "DETAIL_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [
+        { id: "call_recall_agent_detail", name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) },
+        { id: "call_recall_user_detail", name: "read_user_message_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1"] }) },
+      ] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_recall_agent_detail" }, response: { content: "AGENT_DETAIL_OK" } })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_recall_user_detail" }, response: { content: "USER_DETAIL_OK" } })
+    await prompt(e2e, sessionID, "DETAIL_PROBE")
+    const probe = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("DETAIL_PROBE"))
+      .at(-1)
+    expect(probe).toBeDefined()
+    const block = injectedBlock(probe!)
+    expect(block).toContain("AGENT: A1")
+    expect(block).not.toContain("DETAIL_AGENT_1")
+    expect(block).not.toContain("[1 tool call]")
+    expect(block).not.toContain("DETAIL_TOOL_INPUT")
+    expect(block).not.toContain("DETAIL_TOOL_OUTPUT")
+    const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const parts = exported.data.messages.flatMap((message: any) => message.content ?? [])
+    const agent = parts.find((part: any) => part.type === "tool" && part.id === "call_recall_agent_detail")
+    const userDetail = parts.find((part: any) => part.type === "tool" && part.id === "call_recall_user_detail")
+    expect(agent?.state.status).toBe("completed")
+    expect(userDetail?.state.status).toBe("completed")
+    const agentText = agent.state.content.find((item: any) => item.type === "text").text
+    const userText = userDetail.state.content.find((item: any) => item.type === "text").text
+    const agentJSON = JSON.parse(agentText)
+    expect(agentJSON.A1.events[0]).toEqual({ type: "text", text: "DETAIL_AGENT_1" })
+    const toolEvent = agentJSON.A1.events.find((event: any) => event.type === "tools")
+    expect(toolEvent.calls[0]).toMatchObject({ id: "call_detail_real", name: "shell" })
+    expect(toolEvent.calls[0].state.status).toBe("completed")
+    expect(toolEvent.calls[0].state.input).toEqual({ command: "echo DETAIL_TOOL_INPUT" })
+    expect(toolEvent.calls[0].state.content).toEqual([{ type: "text", text: "DETAIL_TOOL_OUTPUT" }])
+    expect(agentText).not.toContain("DETAIL_USER_1")
+    expect(userText).toContain("DETAIL_USER_1")
+    expect(userText).not.toContain("DETAIL_AGENT_1")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("fork keeps stable A IDs and gives the child its own recall", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Fork-Base")
+    await prompt(e2e, baseSession, "FORK_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_fork_parent", title: "Recall-Fork-Parent" },
+      messages: [
+        { ...user, id: "msg_fork_user_1", time: { created: 1000 }, text: "FORK_USER_1", files: [{ data: PNG, mime: "image/png", name: "fork.png", source: { type: "inline" } }] },
+        { ...assistant, id: "msg_fork_agent_1", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "FORK_AGENT_1" }] },
+        { ...user, id: "msg_fork_user_2", time: { created: 1003 }, text: "FORK_USER_2" },
+        { ...assistant, id: "msg_fork_agent_2", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "FORK_AGENT_2" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const parent = imported.data.id
+    await compact(e2e, parent)
+    await prompt(e2e, parent, "FORK_PARENT_AFTER")
+    const parentExport = await api<any>(e2e, `/api/experimental/session/${parent}/export`)
+    const after = parentExport.data.messages.find((message: any) => message.type === "user" && message.text === "FORK_PARENT_AFTER")
+    expect(after?.id).toBeString()
+    const parentRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("FORK_PARENT_AFTER"))
+      .at(-1)
+    expect(injectedBlock(parentRequest!)).toContain("FORK_USER_1")
+    expect(injectedBlock(parentRequest!)).toContain("AGENT: A1")
+
+    const forked = await api<any>(e2e, `/api/session/${parent}/fork`, { before: after.id })
+    const child = forked.data.id
+    const callID = "call_fork_agent"
+    const imageCallID = "call_fork_image"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "FORK_CHILD_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [
+        { id: callID, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) },
+        { id: imageCallID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1.0"] }) },
+      ] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "FORK_CHILD_TOOL_OK" } })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: imageCallID }, response: { content: "FORK_IMAGE_OK" } })
+    await prompt(e2e, child, "FORK_CHILD_PROBE")
+    const childRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("FORK_CHILD_PROBE"))
+      .at(-1)
+    expect(childRequest).toBeDefined()
+    const childBlock = injectedBlock(childRequest!)
+    expect(childBlock).toContain("FORK_USER_1")
+    expect(childBlock).toContain("AGENT: A1")
+    expect(childBlock).not.toContain("FORK_PARENT_AFTER")
+    expect(childBlock).not.toContain("FORK_USER_2")
+    expect(childBlock).toContain("Image-U1.0")
+    const childExport = await api<any>(e2e, `/api/experimental/session/${child}/export`)
+    const childTool = childExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
+    const childImage = childExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === imageCallID)
+    expect(childTool?.state.status).toBe("completed")
+    expect(childImage?.state.status).toBe("completed")
+    expect(childTool.state.content.find((item: any) => item.type === "text").text).toContain("FORK_AGENT_1")
+    const paths = JSON.parse(childImage.state.content.find((item: any) => item.type === "text").text)
+    expect(typeof paths["U1.0"]).toBe("string")
+    expect(Buffer.from(fs.readFileSync(paths["U1.0"])).toString("base64")).toBe(PNG)
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("deleted A IDs return null instead of reading a stale reply", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Deleted-Base")
+    await prompt(e2e, baseSession, "DELETED_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_deleted", title: "Recall-Deleted" },
+      messages: [
+        { ...user, id: "msg_deleted_1", time: { created: 1000 }, text: "DELETED_USER" },
+        { ...assistant, id: "msg_deleted_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "DELETED_AGENT" }] },
+        { ...user, id: "msg_deleted_3", time: { created: 1003 }, text: "DELETED_TAIL" },
+        { ...assistant, id: "msg_deleted_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "DELETED_TAIL_AGENT" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "DELETED_BEFORE")
+    await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: "msg_deleted_1" })
+    await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
+    const callID = "call_deleted_agent"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "DELETED_PROBE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "DELETED_TOOL_OK" } })
+    await prompt(e2e, sessionID, "DELETED_PROBE")
+    const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const tool = exported.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
+    expect(tool?.state.status).toBe("completed")
+    expect(JSON.parse(tool.state.content.find((item: any) => item.type === "text").text)).toEqual({ A1: null })
+    expect(JSON.stringify(tool.state.content)).not.toContain("DELETED_AGENT")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("revert removes image IDs and cached image files", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Revert-Image-Base")
+    await prompt(e2e, baseSession, "REVERT_IMAGE_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_revert_image", title: "Recall-Revert-Image" },
+      messages: [
+        {
+          ...user,
+          id: "msg_revert_image_1",
+          time: { created: 1000 },
+          text: "REVERT_IMAGE_USER",
+          files: [{ data: PNG, mime: "image/png", name: "revert.png", source: { type: "inline" } }],
+        },
+        { ...assistant, id: "msg_revert_image_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "REVERT_IMAGE_AGENT" }] },
+        { ...user, id: "msg_revert_image_3", time: { created: 1003 }, text: "REVERT_IMAGE_TAIL" },
+        { ...assistant, id: "msg_revert_image_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "REVERT_IMAGE_TAIL_AGENT" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "REVERT_IMAGE_BEFORE")
+    const beforeCallID = "call_revert_image_before"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "REVERT_IMAGE_TOOL_BEFORE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: beforeCallID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1.0"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: beforeCallID }, response: { content: "REVERT_IMAGE_BEFORE_OK" } })
+    await prompt(e2e, sessionID, "REVERT_IMAGE_TOOL_BEFORE")
+    const beforeExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const beforePart = beforeExport.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === beforeCallID)
+    expect(beforePart?.state.status).toBe("completed")
+    const beforePaths = JSON.parse(beforePart.state.content.find((item: any) => item.type === "text").text)
+    const imageDirectory = path.dirname(beforePaths["U1.0"])
+    expect(fs.existsSync(imageDirectory)).toBe(true)
+
+    await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: "msg_revert_image_1" })
+    await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
+    await waitFor(async () => !fs.existsSync(imageDirectory), "revert left cached images on disk")
+
+    const afterCallID = "call_revert_image_after"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "REVERT_IMAGE_TOOL_AFTER", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: afterCallID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1.0"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: afterCallID }, response: { content: "REVERT_IMAGE_AFTER_OK" } })
+    await prompt(e2e, sessionID, "REVERT_IMAGE_TOOL_AFTER")
+    const afterExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const afterPart = afterExport.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === afterCallID)
+    expect(afterPart?.state.status).toBe("completed")
+    expect(JSON.parse(afterPart.state.content.find((item: any) => item.type === "text").text)).toEqual({ "U1.0": null })
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("session deletion removes recall instruction, status, and cached images", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Delete-Base")
+    await prompt(e2e, baseSession, "DELETE_RECALL_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_delete", title: "Recall-Delete" },
+      messages: [
+        {
+          ...user,
+          id: "msg_recall_delete_1",
+          time: { created: 1000 },
+          text: "DELETE_RECALL_USER",
+          files: [{ data: PNG, mime: "image/png", name: "delete.png", source: { type: "inline" } }],
+        },
+        { ...assistant, id: "msg_recall_delete_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "DELETE_RECALL_AGENT" }] },
+        { ...user, id: "msg_recall_delete_3", time: { created: 1003 }, text: "DELETE_RECALL_TAIL" },
+        { ...assistant, id: "msg_recall_delete_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "DELETE_RECALL_TAIL_AGENT" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "DELETE_RECALL_BEFORE")
+    const callID = "call_recall_delete_image"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "DELETE_RECALL_IMAGE", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "recover_image_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1.0"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "DELETE_RECALL_IMAGE_OK" } })
+    await prompt(e2e, sessionID, "DELETE_RECALL_IMAGE")
+    const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
+    const part = exported.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === callID)
+    expect(part?.state.status).toBe("completed")
+    const paths = JSON.parse(part.state.content.find((item: any) => item.type === "text").text)
+    expect(typeof paths["U1.0"]).toBe("string")
+    const imageDirectory = path.dirname(paths["U1.0"])
+    expect(fs.existsSync(imageDirectory)).toBe(true)
+
+    const sqlite = new Database(path.join(e2e.root, "opencode.db"))
+    let statusKey: string | undefined
+    try {
+      const row = sqlite.prepare("SELECT key FROM kv WHERE key LIKE '%recall:status:%' AND key LIKE ?").get(`%${sessionID}%`) as { key: string } | undefined
+      statusKey = row?.key
+    } finally {
+      sqlite.close()
+    }
+    expect(statusKey).toBeString()
+
+    await deleteSession(e2e, sessionID)
+    await waitFor(async () => {
+      const db = new Database(path.join(e2e.root, "opencode.db"))
+      try {
+        const row = db.prepare("SELECT removed FROM instruction_entry WHERE session_id = ? AND key = 'recall.messages'").get(sessionID) as { removed?: unknown } | null
+        return row == null || row.removed === 1 || row.removed === true
+      } finally {
+        db.close()
+      }
+    }, "session deletion did not remove the recall instruction")
+    await waitFor(async () => {
+      const db = new Database(path.join(e2e.root, "opencode.db"))
+      try {
+        return db.prepare("SELECT key FROM kv WHERE key = ?").get(statusKey!) == null
+      } finally {
+        db.close()
+      }
+    }, "session deletion did not remove the recall status")
+    await waitFor(async () => !fs.existsSync(imageDirectory), "session deletion did not remove cached images")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("recall instructions and tools are isolated across sessions and folders", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const other = path.join(e2e.workspace, "recall-second-folder")
+    await fs.promises.mkdir(other, { recursive: true })
+    const baseSession = await createSession(e2e, "Recall-Iso-Base")
+    await prompt(e2e, baseSession, "RECALL_ISO_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const seed = async (id: string, directory: string, title: string, prefix: string) => {
+      const imported = await api<any>(e2e, "/api/experimental/session/import", {
+        info: { ...base.info, id, title },
+        messages: [
+          { ...user, id: `msg_${prefix}_1`, time: { created: 1000 }, text: `${prefix}_U1` },
+          { ...assistant, id: `msg_${prefix}_2`, time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: `${prefix}_A1` }] },
+          { ...user, id: `msg_${prefix}_3`, time: { created: 1003 }, text: `${prefix}_U2` },
+          { ...assistant, id: `msg_${prefix}_4`, time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: `${prefix}_A2` }] },
+        ],
+        location: { directory },
+      })
+      return imported.data.id as string
+    }
+    const first = await seed("ses_recall_iso_a", e2e.workspace, "Recall-Iso-A", "ISO_A")
+    const second = await seed("ses_recall_iso_b", other, "Recall-Iso-B", "ISO_B")
+    const sibling = await createSession(e2e, "Recall-Iso-Sibling")
+
+    await compact(e2e, first)
+    await prompt(e2e, first, "ISO_A_PROBE")
+    const firstRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ISO_A_PROBE"))
+      .at(-1)
+    expect(firstRequest).toBeDefined()
+    expect(injectedBlock(firstRequest!)).toContain("ISO_A_U1")
+
+    await prompt(e2e, second, "ISO_B_PROBE")
+    const secondRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ISO_B_PROBE"))
+      .at(-1)
+    expect(secondRequest).toBeDefined()
+    expect(JSON.stringify(secondRequest!.messages)).not.toContain("## Earlier conversation")
+    const secondEntries = await api<{ data: Array<{ key: string }> }>(e2e, `/api/experimental/session/${second}/instructions/entries`)
+    expect(secondEntries.data.some((entry) => entry.key === "recall.messages")).toBe(false)
+
+    await prompt(e2e, sibling, "ISO_SIBLING_PROBE")
+    const siblingRequest = e2e.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ISO_SIBLING_PROBE"))
+      .at(-1)
+    expect(siblingRequest).toBeDefined()
+    expect(JSON.stringify(siblingRequest!.messages)).not.toContain("## Earlier conversation")
+
+    // The same A1 ID in another session reads that session's row, not the first session's.
+    const callID = "call_recall_iso_cross_session"
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "ISO_B_TOOL", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: callID, name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: "ISO_B_TOOL_OK" } })
+    await prompt(e2e, second, "ISO_B_TOOL")
+    const exported = await api<any>(e2e, `/api/experimental/session/${second}/export`)
+    const part = exported.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === callID)
+    expect(part?.state.status).toBe("completed")
+    const detail = JSON.stringify(JSON.parse(part.state.content.find((item: any) => item.type === "text").text).A1)
+    expect(detail).toContain("ISO_B_A1")
+    expect(detail).not.toContain("ISO_A_A1")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("two OpenCode instances do not share recall instructions", async () => {
+  const first = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  const second = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const firstSession = await createSession(first, "Recall-Instance-A")
+    await prompt(first, firstSession, "INSTANCE_RECALL_A1")
+    await prompt(first, firstSession, "INSTANCE_RECALL_A2")
+    await compact(first, firstSession)
+    await prompt(first, firstSession, "INSTANCE_RECALL_A_PROBE")
+    const firstRequest = first.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("INSTANCE_RECALL_A_PROBE"))
+      .at(-1)
+    expect(firstRequest).toBeDefined()
+    expect(injectedBlock(firstRequest!)).toContain("INSTANCE_RECALL_A1")
+
+    const secondSession = await createSession(second, "Recall-Instance-B")
+    await prompt(second, secondSession, "INSTANCE_RECALL_B_PROBE")
+    const secondRequest = second.proxy.requests
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("INSTANCE_RECALL_B_PROBE"))
+      .at(-1)
+    expect(secondRequest).toBeDefined()
+    expect(JSON.stringify(secondRequest!.messages)).not.toContain("## Earlier conversation")
+    const entries = await api<{ data: Array<{ key: string }> }>(second, `/api/experimental/session/${secondSession}/instructions/entries`)
+    expect(entries.data.some((entry) => entry.key === "recall.messages")).toBe(false)
+  } finally {
+    await first.close()
+    await second.close()
+  }
+})
+
+test("recall migrates old instruction format exactly once", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Migrate-Base")
+    await prompt(e2e, baseSession, "MIGRATE_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_migrate", title: "Recall-Migrate" },
+      messages: [
+        { ...user, id: "msg_migrate_1", time: { created: 1000 }, text: "MIGRATE_USER_1" },
+        { ...assistant, id: "msg_migrate_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "MIGRATE_AGENT_1" }] },
+        { ...user, id: "msg_migrate_3", time: { created: 1003 }, text: "MIGRATE_USER_2" },
+        { ...assistant, id: "msg_migrate_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "MIGRATE_AGENT_2" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "MIGRATE_BEFORE")
+    const entriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
+    const readEntry = async () => {
+      const result = await api<{ data: Array<{ key: string; value?: unknown }> }>(e2e, entriesPath)
+      return result.data.find((entry) => entry.key === "recall.messages")?.value
+    }
+    const migrated = await readEntry()
+    expect(typeof migrated).toBe("string")
+    // Simulate a 1.0.47 entry and a status written before format/text existed.
+    const sqlite = new Database(path.join(e2e.root, "opencode.db"))
+    try {
+      sqlite.prepare("UPDATE instruction_entry SET value = ? WHERE session_id = ? AND key = 'recall.messages'").run(
+        JSON.stringify("## Earlier conversation (old)\nOLD_RECALL_FORMAT\nAGENT: old-full-text"),
+        sessionID,
+      )
+      const rows = sqlite.prepare("SELECT key, value FROM kv WHERE key LIKE '%:recall:status:%'").all() as Array<{ key: string; value: string }>
+      const row = rows.find((item) => item.key.endsWith(`:recall:status:${sessionID}`))
+      expect(row).toBeDefined()
+      const old = JSON.parse(row!.value) as Record<string, unknown>
+      delete old.text
+      delete old.format
+      sqlite.prepare("UPDATE kv SET value = ? WHERE key = ?").run(JSON.stringify(old), row!.key)
+    } finally {
+      sqlite.close()
+    }
+    // A real upgrade starts a fresh plugin process with an empty in-memory status cache.
+    await e2e.restart()
+
+    await prompt(e2e, sessionID, "MIGRATE_PROBE")
+    const request = e2e.proxy.requests
+      .filter((item) => item.kind === "primary" && JSON.stringify(item.messages).includes("MIGRATE_PROBE"))
+      .at(-1)
+    expect(request).toBeDefined()
+    const block = injectedBlock(request!)
+    expect(block).toContain("AGENT: A1")
+    expect(block).toContain("read_agent_reply_for_recall_message_only")
+    expect(block).not.toContain("OLD_RECALL_FORMAT")
+    const after = await readEntry()
+    expect(String(after)).toContain("read_agent_reply_for_recall_message_only")
+    const firstHash = new Bun.CryptoHasher("sha256").update(JSON.stringify(after)).digest("hex")
+    const sqliteAfter = new Database(path.join(e2e.root, "opencode.db"))
+    try {
+      const rows = sqliteAfter.prepare("SELECT value FROM kv WHERE key LIKE '%:recall:status:%'").all() as Array<{ value: string }>
+      const status = rows.map((item) => JSON.parse(item.value) as Record<string, unknown>).find((item) => item.sessionID === sessionID)
+      expect(status?.format).toBe(4)
+    } finally {
+      sqliteAfter.close()
+    }
+    await prompt(e2e, sessionID, "MIGRATE_AFTER")
+    expect(new Bun.CryptoHasher("sha256").update(JSON.stringify(await readEntry())).digest("hex")).toBe(firstHash)
   } finally {
     await e2e.close()
   }
