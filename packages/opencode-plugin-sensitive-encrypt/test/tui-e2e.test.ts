@@ -32,9 +32,16 @@ test.serial("typing stays in the textarea and Ctrl actions work", async () => {
       await tui.waitFor("Encrypt in-memory text or a file", "the encryption command did not appear", 10_000)
       tui.send(["Enter"])
       await tui.waitFor("Type any text to encrypt", "the encryption panel did not open", 10_000)
+      await tui.waitFor("▏Type any text to encrypt", "the text input did not show a focus cursor", 10_000)
+      await tui.waitUntil(() => !tui.pane().includes("Ciphertext output"), "text mode showed the ciphertext output field")
       await Bun.sleep(250)
       tui.type("SENSITIVE_TUI_TEXT")
       await tui.waitFor("Masked · 18 characters", "typing did not reach the textarea")
+
+      tui.send(["Tab"])
+      await tui.waitUntil(() => !tui.pane().includes("▏"), "tab did not move focus away from the text input")
+      tui.send(["Tab"])
+      await tui.waitFor("▏", "tab did not return focus to the text input")
 
       tui.send(["C-r"])
       await tui.waitFor("Visible · 18 characters", "Ctrl+R did not reveal the text")
@@ -43,6 +50,7 @@ test.serial("typing stays in the textarea and Ctrl actions work", async () => {
 
       tui.send(["C-t"])
       await tui.waitFor("[File]", "Ctrl+T did not switch to file mode")
+      await tui.waitFor("Ciphertext output", "file mode did not show the output path field")
       tui.send(["C-t"])
       await tui.waitFor("[Text]", "Ctrl+T did not switch back to text mode")
 

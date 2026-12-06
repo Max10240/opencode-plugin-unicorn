@@ -69,6 +69,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   const [outInput, setOutInput] = createSignal<InputRenderable>()
   const [keyTarget, setKeyTarget] = createSignal<BoxRenderable>()
   const [keyFocused, setKeyFocused] = createSignal(false)
+  const [primaryFocused, setPrimaryFocused] = createSignal(false)
   const primary = () => mode() === "text" ? textarea() : fileInput()
   const key = () => props.keys.find((item) => item.role === keyRole()) ?? props.keys[0]
   const keyTextColor = () => props.keys.length > 1 && !keyFocused() ? theme.text.muted : theme.text.base
@@ -77,6 +78,8 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   const formFocusedText = theme.text?.formfield?.focused ?? theme.text.formfield.base
 
   let lengthTimer: ReturnType<typeof setInterval> | undefined
+
+  const syncFocus = () => setPrimaryFocused(primary()?.focused === true)
 
   const syncText = () => {
     const area = textarea()
@@ -87,13 +90,10 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
     setCursorOffset(area.cursorOffset)
   }
 
-  const maskedText = () => {
-    const value = textValue()
-    if (!value) return ""
-    const masked = value.replace(/[^\n]/g, "*")
-    const offset = Math.max(0, Math.min(masked.length, cursorOffset()))
-    return `${masked.slice(0, offset)}▏${masked.slice(offset)}`
-  }
+  const masked = () => textValue().replace(/[^\n]/g, "*")
+  const maskedCursor = () => Math.max(0, Math.min(masked().length, cursorOffset()))
+  const maskedBefore = () => masked().slice(0, maskedCursor())
+  const maskedAfter = () => masked().slice(maskedCursor())
 
   const insertNewline = () => {
     const area = textarea()
@@ -104,8 +104,12 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
 
   onMount(() => {
     props.context.ui.dialog.set({ size: "large", centered: true })
-    setTimeout(() => primary()?.focus(), 50)
+    setTimeout(() => {
+      primary()?.focus()
+      syncFocus()
+    }, 50)
     lengthTimer = setInterval(() => {
+      syncFocus()
       if (mode() === "text") syncText()
     }, 300)
   })
@@ -118,15 +122,22 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
     if (mode() !== "text") return
     setConcealed((value) => !value)
     syncText()
-    setTimeout(() => textarea()?.focus(), 0)
+    setTimeout(() => {
+      textarea()?.focus()
+      syncFocus()
+    }, 0)
   }
 
   const focusPrimary = () => {
     setKeyFocused(false)
-    setTimeout(() => primary()?.focus(), 0)
+    setTimeout(() => {
+      primary()?.focus()
+      syncFocus()
+    }, 0)
   }
 
   const focusKey = () => {
+    setPrimaryFocused(false)
     if (props.keys.length > 1) {
       setKeyFocused(true)
       keyTarget()?.focus()
@@ -137,6 +148,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
 
   const focusOutput = () => {
     setKeyFocused(false)
+    setPrimaryFocused(false)
     outInput()?.focus()
   }
 
@@ -151,11 +163,15 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
     const next: EncryptMode = mode() === "text" ? "file" : "text"
     setMode(next)
     setKeyFocused(false)
-    setTimeout(() => (next === "text" ? textarea() : fileInput())?.focus(), 0)
+    setPrimaryFocused(false)
+    setTimeout(() => {
+      ;(next === "text" ? textarea() : fileInput())?.focus()
+      syncFocus()
+    }, 0)
   }
 
   const encrypt = async () => {
-    const out = outInput()?.value.trim()
+    const out = mode() === "file" ? outInput()?.value.trim() : undefined
     try {
       let result: EncryptResult
       if (mode() === "text") {
@@ -216,7 +232,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
     priority: 20,
     commands: [
       ...commands(),
-      { bind: "tab", title: "Focus ciphertext output", run: focusOutput },
+      { bind: "tab", title: mode() === "text" ? "Focus encryption key" : "Focus ciphertext output", run: mode() === "text" ? focusKey : focusOutput },
     ],
   }))
   props.context.keymap.layer(() => ({
@@ -253,7 +269,9 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
           <text fg={theme.text.muted}>F2 also encrypts the current text or file.</text>
           <text fg={theme.text.muted}>Ctrl+T switches between text and file input.</text>
           <text fg={theme.text.muted}>Ctrl+R hides or reveals the text being encrypted.</text>
-          <text fg={theme.text.muted}>Tab moves focus between input, output, and key.</text>
+          <text fg={theme.text.muted}>
+            {mode() === "text" ? "Tab moves focus between the input and key." : "Tab moves focus between input, output, and key."}
+          </text>
           <text fg={theme.text.muted}>F1 closes help. Esc closes help first, then the panel.</text>
         </box>
       </Show>
@@ -263,9 +281,15 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
       <Show
         when={mode() === "text"}
         fallback={
-          <box onMouseUp={() => setKeyFocused(false)}>
+          <box onMouseUp={() => { setKeyFocused(false); setTimeout(syncFocus, 0) }}>
             <input
-              ref={(value: InputRenderable) => { setFileInput(value); setTimeout(() => value.focus(), 0) }}
+              ref={(value: InputRenderable) => {
+                setFileInput(value)
+                setTimeout(() => {
+                  value.focus()
+                  syncFocus()
+                }, 0)
+              }}
               placeholder="$TMPDIR/secret.txt"
               backgroundColor={formBackground}
               focusedBackgroundColor={formFocusedBackground}
@@ -276,17 +300,23 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
           </box>
         }
       >
-        <box flexDirection="column" gap={0} onMouseUp={() => setKeyFocused(false)}>
+        <box flexDirection="column" gap={0} onMouseUp={() => { setKeyFocused(false); setTimeout(syncFocus, 0) }}>
           <textarea
-            ref={(value: TextareaRenderable) => { setTextarea(value); setTimeout(() => value.focus(), 0) }}
+            ref={(value: TextareaRenderable) => {
+              setTextarea(value)
+              setTimeout(() => {
+                value.focus()
+                syncFocus()
+              }, 0)
+            }}
             initialValue={textValue()}
-            height={concealed() ? 1 : 8}
+            height={concealed() ? 0 : 8}
             wrapMode="word"
-            placeholder="Type any text to encrypt…"
-            backgroundColor={concealed() ? theme.background.raised.high : formBackground}
-            focusedBackgroundColor={concealed() ? theme.background.raised.high : formFocusedBackground}
-            textColor={concealed() ? theme.background.raised.high : theme.text.formfield.base}
-            focusedTextColor={concealed() ? theme.background.raised.high : formFocusedText}
+            placeholder={concealed() ? undefined : "Type any text to encrypt…"}
+            backgroundColor={formBackground}
+            focusedBackgroundColor={formFocusedBackground}
+            textColor={concealed() ? formBackground : theme.text.formfield.base}
+            focusedTextColor={concealed() ? formBackground : formFocusedText}
             cursorColor={theme.text.formfield.base}
             showCursor={!concealed()}
             onContentChange={syncText}
@@ -297,12 +327,32 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
               paddingLeft={1}
               paddingRight={1}
               minHeight={1}
-              backgroundColor={theme.background.raised.high}
-              onMouseUp={() => textarea()?.focus()}
+              backgroundColor={primaryFocused() ? formFocusedBackground : formBackground}
+              onMouseUp={() => {
+                setKeyFocused(false)
+                setPrimaryFocused(true)
+                textarea()?.focus()
+              }}
             >
-              <Show when={textValue().length > 0} fallback={<text fg={theme.text.muted}>Type any text to encrypt…</text>}>
-                <text fg={theme.text.formfield.base} wrapMode="word">{maskedText()}</text>
-              </Show>
+              <text fg={theme.text.formfield.base} wrapMode="word">
+                <Show
+                  when={textValue().length > 0}
+                  fallback={
+                    <>
+                      <Show when={primaryFocused()}>
+                        <span style={{ fg: theme.text.formfield.base }}>▏</span>
+                      </Show>
+                      <span style={{ fg: theme.text.muted }}>Type any text to encrypt…</span>
+                    </>
+                  }
+                >
+                  <span>{maskedBefore()}</span>
+                  <Show when={primaryFocused()}>
+                    <span style={{ fg: theme.text.formfield.base }}>▏</span>
+                  </Show>
+                  <span>{maskedAfter()}</span>
+                </Show>
+              </text>
             </box>
           </Show>
           <text fg={theme.text.muted}>
@@ -310,23 +360,26 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
           </text>
         </box>
       </Show>
-      <box onMouseUp={() => setKeyFocused(false)}>
-        <input
-          ref={(value: InputRenderable) => { setOutInput(value) }}
-          placeholder="Ciphertext output (optional, under $TMPDIR)"
-          backgroundColor={formBackground}
-          focusedBackgroundColor={formFocusedBackground}
-          textColor={theme.text.formfield.base}
-          focusedTextColor={formFocusedText}
-          cursorColor={theme.text.formfield.base}
-        />
-      </box>
+      <Show when={mode() === "file"}>
+        <box onMouseUp={() => { setKeyFocused(false); setPrimaryFocused(false) }}>
+          <input
+            ref={(value: InputRenderable) => { setOutInput(value) }}
+            placeholder="Ciphertext output (optional, under $TMPDIR)"
+            backgroundColor={formBackground}
+            focusedBackgroundColor={formFocusedBackground}
+            textColor={theme.text.formfield.base}
+            focusedTextColor={formFocusedText}
+            cursorColor={theme.text.formfield.base}
+          />
+        </box>
+      </Show>
       <box
         ref={(value: BoxRenderable) => setKeyTarget(value)}
         focusable={props.keys.length > 1}
         backgroundColor={keyFocused() ? theme.background.raised.high : undefined}
         onMouseUp={() => {
           if (props.keys.length > 1) {
+            setPrimaryFocused(false)
             setKeyFocused(true)
             keyTarget()?.focus()
           }
@@ -336,7 +389,9 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
           Key: {keyRole() === "decrypt" ? "Decrypt" : "Encrypt"} ({key()?.keyID.slice(0, 8)}…) {props.keys.length > 1 ? "· tab focus, left/right change" : ""}
         </text>
       </box>
-      <text fg={theme.text.muted} wrapMode="word">enter/f2 encrypt · shift+enter newline · ctrl+t text/file · {mode() === "text" ? "ctrl+r reveal/hide · " : ""}tab output/key · f1 help</text>
+      <text fg={theme.text.muted} wrapMode="word">
+        enter/f2 encrypt · shift+enter newline · ctrl+t text/file · {mode() === "text" ? "ctrl+r reveal/hide · tab key" : "tab output/key"} · f1 help
+      </text>
     </box>
   )
 }

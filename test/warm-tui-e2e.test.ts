@@ -17,7 +17,6 @@ const LONG_MARKER = "020"
 
 let e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>
 let longSessionID: string
-let textOutput: string
 let imageFile: string
 let encryptPrivateKey: string
 let encryptPublicKey: string
@@ -26,7 +25,6 @@ let fixtureRoot: string
 beforeAll(async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "unicorn-warm-tui-"))
-  textOutput = path.join(fixtureRoot, "warm-text.ocsec")
   imageFile = path.join(fixtureRoot, "warm-image.png")
   await writeFile(imageFile, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"))
 
@@ -350,6 +348,10 @@ test("encrypts text through the panel and exposes the result shortcuts", async (
     current.send(["Enter"])
     await current.waitFor("Encrypt sensitive data", "encryption panel did not open")
     await current.waitFor("Type any text to encrypt", "text mode is not the default")
+    await current.waitUntil(
+      () => !current.pane().includes("Ciphertext output"),
+      "text mode still shows the output path field",
+    )
     await Bun.sleep(50)
     current.type(SEARCH_MARKER)
     await current.waitFor("Masked", "encryption text was not masked")
@@ -360,21 +362,21 @@ test("encrypts text through the panel and exposes the result shortcuts", async (
     current.send(["C-r"])
     await current.waitFor("Visible", "ctrl+r did not reveal the text")
     await current.waitFor(SEARCH_MARKER, "ctrl+r did not reveal the text")
-    current.send(["Tab"])
-    current.type(textOutput)
-    await current.waitFor(path.basename(textOutput), "text output path did not appear")
     current.send(["Tab", "Right"])
-    await current.waitFor("Key: Encrypt", "encryption key did not switch")
+    await current.waitFor("Key: Encrypt", "tab did not move from the text input to the key")
     current.send(["Enter"])
     await current.waitFor("Encrypted with key", "enter did not encrypt the text")
     expect(current.pane().replace(/[^A-Za-z0-9_-]+/g, "")).toContain(parsePublicKey(encryptPublicKey).kid)
     expect(current.pane()).not.toContain(SEARCH_MARKER)
-    const ciphertext = await readFile(textOutput, "utf8")
-    expect(ciphertext).toStartWith("ocsec1:")
+    expect(current.pane()).not.toContain("Output:")
+    const compact = current.pane().replace(/\s+/g, "")
+    const ciphertextStart = compact.indexOf("ocsec1:")
+    const ciphertextEnd = compact.indexOf("entercopy+close", ciphertextStart)
+    expect(ciphertextStart).toBeGreaterThan(-1)
+    expect(ciphertextEnd).toBeGreaterThan(ciphertextStart)
+    const ciphertext = compact.slice(ciphertextStart, ciphertextEnd)
     expect(ciphertext).not.toContain(SEARCH_MARKER)
     expect(decryptEnvelope(ciphertext, encryptPrivateKey).toString("utf8")).toBe(SEARCH_MARKER)
-    current.send(["p"])
-    await current.waitFor("Copied output path", "copying the output path did not report success")
     current.send(["c"])
     await current.waitFor("Copied ciphertext", "copying the ciphertext did not report success")
     expect(current.pane()).toContain("Encrypted with key")
