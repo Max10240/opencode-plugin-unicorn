@@ -68,21 +68,6 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
     tui.send(["Escape"])
     await tui.waitFor("Important memories Saved", "escape did not return to Saved", 10_000)
 
-    // TTL is keyboard accessible: Ctrl+Y focuses the input, typing sets minutes, Ctrl+Y applies.
-    tui.send(["C-y"])
-    await tui.waitUntil(() => tui.pane().includes("Type TTL minutes"), "ctrl+y did not arm the TTL input", 5_000)
-    await tui.waitUntil(() => !tui.pane().includes("TTL minutes, 0 clears"), "TTL input did not receive focus", 5_000)
-    tui.type("60")
-    expect(tui.pane()).not.toContain("TTL minutes, 0 clears")
-    await tui.waitUntil(() => tui.pane().includes("60"), "TTL input did not receive the text", 5_000)
-    tui.send(["C-y"])
-    await waitFor(async () => {
-      const state = await api<{ output: { entries: Array<{ expiresAt?: number }> } }>(e2e, `/api/rpc/max10240.memories/list?${new URLSearchParams({ "location[directory]": e2e.workspace })}`, {
-        input: { sessionID, directory: e2e.workspace },
-      })
-      return (state.output.entries[0]?.expiresAt ?? 0) > Date.now()
-    }, "ctrl+y did not apply the TTL", 10_000)
-
     // In Saved view a bare printable 'd' must not delete the entry.
     tui.type("d")
     await waitFor(async () => tui.pane().includes("d"), "printable key did not reach the search input", 5_000)
@@ -134,7 +119,8 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
       await openMemories(tui)
       await tui.waitFor("SCROLL_MARK_59", "messages did not load into the panel", 10_000)
-      expect(tui.pane()).not.toMatch(/memories \d+/)
+      expect(tui.pane()).toContain("memories none")
+      expect(tui.pane()).toContain("recall none")
       expect(tui.pane()).toContain("shell x3")
 
       // Route through a view that unmounts the search input, then return to Saved.
@@ -161,7 +147,8 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
 
       tui.send(["C-g"])
       await tui.waitFor("Instruction preview", "ctrl+g did not open the preview", 10_000)
-      expect(tui.pane()).toMatch(/\d+ memories · \d+ chars/)
+      expect(tui.pane()).toContain("memories none")
+      expect(tui.pane()).toContain("recall none")
       tui.send(["Escape"])
       await tui.waitFor("Important memories Saved", "escape did not return from preview", 10_000)
     } finally {

@@ -46,14 +46,14 @@ test("small fixture injects recalled history into the model request", async () =
       .at(-1)
     expect(request).toBeDefined()
     const text = JSON.stringify(request!.messages)
-    expect(text).toContain("Recalled conversation before compaction")
+    expect(text).toContain("Earlier conversation")
     expect(text).toContain("SMOKE_USER_020")
-    // Tool inputs with secrets are summarized in the recall block. (OpenCode's own compaction
+    // Tool inputs with secrets never enter the recall block. (OpenCode's own compaction
     // checkpoint includes raw tool args, so scope the assertion to the injected system part only.)
     const injected = request!.messages
       .filter((message: any) => message.role === "system" && typeof message.content === "string")
       .map((message: any) => message.content as string)
-      .find((content) => content.includes("## Recalled conversation before compaction")) ?? ""
+      .find((content) => content.includes("## Earlier conversation")) ?? ""
     expect(injected).not.toContain("SECRET_WRITE_")
   } finally {
     await e2e.close()

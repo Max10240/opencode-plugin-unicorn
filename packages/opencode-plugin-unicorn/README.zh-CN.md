@@ -74,8 +74,8 @@ TUI 连接远程 server 时，两端都要安装 Unicorn：server 配置控制 s
 | OpenCode Go 用量 | `features.opencodeGoUsage` | 展示所有已登录账号的 OpenCode Go 5 小时、每周和每月用量 |
 | 无限循环 | `features.infiniteLoop` | 让激活的会话在时间窗内持续工作：空闲时按冷却节奏发送提醒 |
 | Retry | `features.retry` | 打断正在运行的回合并发送可配置的 Continue；空闲时直接发送 |
-| Recall | `features.recall` | 压缩后恢复被摘要的用户回合；Agent 回复用 ID 引用、按需读取 |
-| Important memories | `features.memories` | 把用户选中的回合收录到独立 Session Instruction；Agent 回复用 ID 引用、按需读取 |
+| Recall | `features.recall` | 压缩后恢复被摘要的回合；保留用户原文，Agent 回复用 ID 引用 |
+| Important memories | `features.memories` | 把用户选中的回合收录到独立 Session Instruction；保留用户和 Agent 文本，超过 64K 字符时回退为 A ID |
 | 记事本 | `features.notepad` | 支持 session 目标，以及按 session、文件夹或全局保存笔记，不打断对话 |
 | 敏感信息加密 | `features.sensitiveEncrypt` | 用公钥加密敏感内容，只解密到文件 |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |
@@ -103,8 +103,8 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 | 无限循环 | `infiniteLoop` | `keybind`（默认 `ctrl+shift+i`）、`overviewKeybind`（默认 `ctrl+shift+o`）、`cooldownMs`（默认 `300000`）、`delayMs`、`recheckMs`、预设档位、时长边界、`blockQuestions`（默认 `true`）、`questionMessage` |
 | Retry | `retry` | `keybind`（默认 `f5`）、`continueText`（默认 `Continue`）、`timeoutMs`（默认 `1000`） |
 | 记事本 | `notepad` | `keybind`（默认 `ctrl+shift+n`）、`enabled`、`defaultSort`（`updated` 或 `created`） |
-| Recall | `recall` | `agentMode`、`maxInjectTurns`、`maxChars`、`maxUserChars`、`strategy`、`exposeRecallTool` |
-| Important memories | `memories` | `agentMode`、`maxChars`、`maxUserChars`、`keybind` |
+| Recall | `recall` | `maxChars` |
+| Important memories | `memories` | `maxChars`、`keybind` |
 | 敏感信息加密 | `sensitiveEncrypt` | `publicKeyFileForEncrypt`、`privateKeyFileForDecrypt`、`maxBytes` |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |
 | 推荐配置 | `recommendedOpencodeConfig` | `enabled` |

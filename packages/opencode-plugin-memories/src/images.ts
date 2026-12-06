@@ -71,7 +71,7 @@ export async function recoverImage(
 /** Removes temporary images older than the TTL. Called on setup and on demand. */
 export async function cleanupTempImages(options: RecallOptions = {}, now = Date.now()): Promise<number> {
   const root = imageTempRoot(options)
-  const ttl = options.tempTTLms ?? DEFAULT_TEMP_TTL_MS
+  const ttl = DEFAULT_TEMP_TTL_MS
   let removed = 0
   try {
     const sessions = await readdir(root, { withFileTypes: true })

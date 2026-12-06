@@ -1,21 +1,16 @@
 import { imageRefs, readMessages, type DB } from "./db.js"
-import { toolSummary } from "./format.js"
-import { DEFAULT_MAX_TURNS, parseAgentID, parseUserID, type DBMessage, type ImageRef, type Snapshot, type ToolCallSummary, type Turn } from "./types.js"
+import { parseAgentID, parseUserID, type DBMessage, type ImageRef, type Snapshot, type ToolCallDetail, type Turn } from "./types.js"
+
+type MutableEvent =
+  | { type: "text"; text: string }
+  | { type: "tools"; calls: ToolCallDetail[] }
 
 type MutableTurn = {
   seq: number
   createdAt: number
   userText: string
   images: ImageRef[]
-  assistantText: string[]
-  calls: ToolCallSummary[]
-  counts: { commands: number; edits: number; reads: number }
-}
-
-function count(name: string, key: "commands" | "edits" | "reads") {
-  if (key === "commands") return ["shell", "bash", "execute", "codemode", "task", "subagent"].includes(name)
-  if (key === "edits") return ["write", "edit", "apply_patch", "notepad_write", "notepad_edit", "notebook_edit"].includes(name)
-  return ["read", "grep", "glob", "list", "view"].includes(name)
+  events: MutableEvent[]
 }
 
 function userContent(message: DBMessage): { text: string; images: ImageRef[] } {
@@ -25,34 +20,34 @@ function userContent(message: DBMessage): { text: string; images: ImageRef[] } {
   return { text: placeholders.length > 0 ? `${text}\n${placeholders.join(" ")}`.trim() : text, images }
 }
 
-function appendReply(turn: MutableTurn, message: DBMessage) {
-  for (const part of message.parts) {
-    if (part.type === "text" && typeof part.text === "string") turn.assistantText.push(part.text)
-    else if (part.type === "tool") {
-      const summary = toolSummary(part)
-      if (summary) {
-        turn.calls.push(summary)
-        if (count(summary.name, "commands")) turn.counts.commands++
-        else if (count(summary.name, "edits")) turn.counts.edits++
-        else if (count(summary.name, "reads")) turn.counts.reads++
-      }
+function toolCall(part: Record<string, unknown>): ToolCallDetail | undefined {
+  const name = typeof part.name === "string" ? part.name : undefined
+  if (!name) return undefined
+  const id = typeof part.id === "string" ? part.id : typeof part.call_id === "string" ? part.call_id : undefined
+  const state = typeof part.state === "object" && part.state !== null ? (part.state as Record<string, unknown>) : undefined
+  return { ...(id ? { id } : {}), name, ...(state ? { state } : {}) }
+}
+
+function appendParts(turn: MutableTurn, parts: readonly Record<string, unknown>[]) {
+  for (const part of parts) {
+    if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
+      turn.events.push({ type: "text", text: part.text })
+      continue
     }
+    if (part.type !== "tool") continue
+    const call = toolCall(part)
+    if (!call) continue
+    const last = turn.events[turn.events.length - 1]
+    if (last?.type === "tools") last.calls.push(call)
+    else turn.events.push({ type: "tools", calls: [call] })
   }
 }
 
 function toTurn(user: DBMessage, replies: readonly DBMessage[]): Turn {
   const { text, images } = userContent(user)
-  const turn: MutableTurn = {
-    seq: user.seq,
-    createdAt: user.createdAt,
-    userText: text,
-    images,
-    assistantText: [],
-    calls: [],
-    counts: { commands: 0, edits: 0, reads: 0 },
-  }
-  for (const reply of replies) if (reply.type === "assistant") appendReply(turn, reply)
-  return { ...turn }
+  const turn: MutableTurn = { seq: user.seq, createdAt: user.createdAt, userText: text, images, events: [] }
+  for (const reply of replies) if (reply.type === "assistant") appendParts(turn, reply.parts)
+  return turn
 }
 
 /** Read one user turn and its agent reply with bounded queries, without loading the transcript. */
@@ -81,7 +76,7 @@ export function readUserMessage(db: DB, sessionID: string, value: string): Turn 
 }
 
 /** Turns are returned newest first so offset 0 is always the most recent conversation. */
-export function buildSnapshot(db: DB, sessionID: string, maxTurns = DEFAULT_MAX_TURNS): Snapshot {
+export function buildSnapshot(db: DB, sessionID: string): Snapshot {
   const messages = readMessages(db, sessionID)
   const mutable: MutableTurn[] = []
   let current: MutableTurn | undefined
@@ -89,28 +84,13 @@ export function buildSnapshot(db: DB, sessionID: string, maxTurns = DEFAULT_MAX_
     if (message.type === "user") {
       if (current) mutable.push(current)
       const { text, images } = userContent(message)
-      current = { seq: message.seq, createdAt: message.createdAt, userText: text, images, assistantText: [], calls: [], counts: { commands: 0, edits: 0, reads: 0 } }
+      current = { seq: message.seq, createdAt: message.createdAt, userText: text, images, events: [] }
       continue
     }
     if (message.type !== "assistant" || !current) continue
-    for (const part of message.parts) {
-      if (part.type === "text" && typeof part.text === "string") current.assistantText.push(part.text)
-      else if (part.type === "tool") {
-        const summary = toolSummary(part)
-        if (summary) {
-          current.calls.push(summary)
-          if (count(summary.name, "commands")) current.counts.commands++
-          else if (count(summary.name, "edits")) current.counts.edits++
-          else if (count(summary.name, "reads")) current.counts.reads++
-        }
-      }
-    }
+    appendParts(current, message.parts)
   }
   if (current) mutable.push(current)
-  const turns: Turn[] = mutable.reverse().slice(0, maxTurns).map((turn) => ({ ...turn }))
+  const turns: Turn[] = mutable.reverse()
   return { sessionID, turns, total: mutable.length }
-}
-
-export function findUserMessage(db: DB, sessionID: string, seq: number): DBMessage | undefined {
-  return readMessages(db, sessionID, seq - 1, seq + 1).find((message) => message.type === "user" && message.seq === seq)
 }

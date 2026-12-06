@@ -1,11 +1,8 @@
 import fs from "node:fs/promises"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { openDB, readMessages, resolveDBPath, type DB } from "./db.js"
-import { fitBlocks } from "./budget.js"
-import { buildDetail } from "./detail.js"
-import { renderAgentReply, renderTurn, renderUserMessage } from "./format.js"
-import { exposedIDs } from "./ids.js"
+import { openDB, resolveDBPath, type DB } from "./db.js"
+import { agentDetail, countMemoryBlocks, instructionNeedsRebuild, renderTurn, userDetail } from "./format.js"
 import { cleanupTempImages, recoverImage, sessionImageTempDir } from "./images.js"
 import { buildSnapshot, readAgentReply, readUserMessage } from "./reader.js"
 import { MemoriesRpc } from "./rpc.js"
@@ -19,44 +16,34 @@ import {
 } from "./store.js"
 import {
   AGENT_REPLY_TOOL,
-  DEFAULT_AGENT_MODE,
-  DEFAULT_MAX_DETAIL_CHARS,
-  DEFAULT_MAX_USER_CHARS,
+  DEFAULT_MAX_CHARS,
   IMAGE_TOOL,
   USER_MESSAGE_TOOL,
-  type AgentMode,
 } from "./types.js"
 
 export { MemoriesRpc } from "./rpc.js"
 export { readState, writeState, storageKey } from "./store.js"
 
 const INSTRUCTION_KEY = "memories.important"
-const DEFAULT_MAX_CHARS = 50_000
+const RECALL_INSTRUCTION_KEY = "recall.messages"
 
 type Options = {
   enabled?: boolean
   dbPath?: string
-  maxTurns?: number
   maxChars?: number
-  maxUserChars?: number
-  maxDetailChars?: number
-  agentMode?: AgentMode
-  maxTextChars?: number
-  tempTTLms?: number
 }
 type RPCInput = {
   sessionID: string
   directory: string
   seqs?: number[]
   id?: string
-  note?: string
-  tags?: string[]
-  ttlMs?: number
-  clearExpiry?: boolean
   query?: string
-  imageOnly?: boolean
 }
-type Rendered = { text: string; at: number }
+type Rendered = { text: string; at: number; chars: number }
+type Usage = {
+  memory: { count: number; chars: number }
+  recall: { turns: number; chars: number }
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -113,13 +100,19 @@ export async function setupMemories(context: Context) {
     dbFailure = db === undefined
     return db
   }
-  const maxTurns = Math.max(200, Math.floor(options.maxTurns ?? 5_000))
-  const maxChars = Math.max(512, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS))
-  const maxUserChars = Math.max(512, Math.floor(options.maxUserChars ?? DEFAULT_MAX_USER_CHARS))
-  const maxDetailChars = Math.max(1_000, Math.floor(options.maxDetailChars ?? DEFAULT_MAX_DETAIL_CHARS))
-  const agentMode: AgentMode = options.agentMode ?? DEFAULT_AGENT_MODE
+  const maxChars = Math.max(1024, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS))
   const rendered = new Map<string, Rendered>()
   void cleanupTempImages(options)
+
+  const headerFor = (mode: "text" | "reference") => [
+    "## Important memories (curated by user)",
+    "",
+    ...(mode === "reference"
+      ? [`Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`]
+      : []),
+    `Image placeholders can be recovered with ${IMAGE_TOOL}({ ids: ["U12.0"] }).`,
+    "",
+  ].join("\n") + "\n"
 
   const instruction = async (sessionID: string, directory: string, state: MemoryState) => {
     const key = storageKey(directory, sessionID)
@@ -130,51 +123,65 @@ export async function setupMemories(context: Context) {
     }
     const connection = await database()
     if (!connection) return
-    const snapshot = buildSnapshot(connection, sessionID, maxTurns)
-    const build = (entries: readonly MemoryEntry[]) => {
+    const snapshot = buildSnapshot(connection, sessionID)
+    const build = (mode: "text" | "reference") => {
       const blocks: string[] = []
-      for (const entry of entries) {
-        const selected = snapshot.turns.filter((turn) => entry.seqs.includes(turn.seq)).sort((a, b) => a.seq - b.seq)
-        if (selected.length === 0) continue
-        const tags = entry.tags?.length ? ` [${entry.tags.join(", ")}]` : ""
-        blocks.push(`### Memory ${entry.id}${tags}\n${entry.note ? `${entry.note}\n` : ""}${selected.map((turn) => renderTurn(turn, {
-          maxTextChars: options.maxTextChars,
-          maxUserChars,
-          agentMode,
-        })).join("\n\n")}`)
+      for (const entry of state.entries) {
+        const turn = snapshot.turns.find((item) => item.seq === entry.seqs[0])
+        if (!turn) continue
+        blocks.push(`### Memory ${entry.id}\n${renderTurn(turn, { agent: mode })}`)
       }
-      return blocks
+      const text = `${headerFor(mode)}${blocks.join("\n\n---\n\n")}\n`
+      return { blocks, text, chars: text.length }
     }
-    const header = [
-      "## Important memories (curated by user)",
-      "",
-      `User messages are verbatim. Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`,
-      `A truncated user message can be read with ${USER_MESSAGE_TOOL}({ ids: ["U12"] }).`,
-      `Image placeholders can be recovered with ${IMAGE_TOOL}({ ids: ["U12.0"] }).`,
-      "",
-    ].join("\n") + "\n"
-    const fitted = fitBlocks(build(state.entries), maxChars, header)
-    const blocks = fitted.blocks
-    const omitted = fitted.omitted
-    if (blocks.length === 0) {
+    let mode: "text" | "reference" = "text"
+    let chosen = build(mode)
+    if (chosen.chars > maxChars) {
+      // Manual memories are never dropped. When the full agent text does not fit,
+      // omit every agent reply and keep only stable A<seq> references.
+      mode = "reference"
+      chosen = build(mode)
+    }
+    if (chosen.blocks.length === 0) {
       rendered.delete(key)
       await context.session.instructions.entry.remove({ sessionID, key: INSTRUCTION_KEY }).catch(() => undefined)
       return
     }
-    const note = omitted > 0 ? `\n[${omitted} older memories omitted to fit the context budget.]\n` : ""
-    const text = `${header}${blocks.join("\n\n---\n\n")}${note}\n`
-    await context.session.instructions.entry.put({ sessionID, key: INSTRUCTION_KEY, value: text })
-    rendered.set(key, { text, at: Date.now() })
+    await context.session.instructions.entry.put({ sessionID, key: INSTRUCTION_KEY, value: chosen.text })
+    rendered.set(key, {
+      text: chosen.text,
+      at: Date.now(),
+      chars: chosen.chars,
+    })
   }
 
-  const allowedIDs = async (sessionID: string): Promise<Set<string>> => {
-    if (typeof context.session.instructions.entry.list !== "function") return new Set()
+  const instructionText = async (sessionID: string, key: string): Promise<string> => {
+    if (typeof context.session.instructions.entry.list !== "function") return ""
     try {
       const entries = await context.session.instructions.entry.list({ sessionID }) as readonly { key: string; value: unknown }[]
-      const value = entries.find((entry) => entry.key === INSTRUCTION_KEY)?.value
-      return typeof value === "string" ? exposedIDs(value) : new Set()
+      const value = entries.find((entry) => entry.key === key)?.value
+      return typeof value === "string" ? value : ""
     } catch {
-      return new Set()
+      return ""
+    }
+  }
+
+  const usageOf = async (sessionID: string): Promise<Usage> => {
+    const memoryText = await instructionText(sessionID, INSTRUCTION_KEY)
+    const recallText = await instructionText(sessionID, RECALL_INSTRUCTION_KEY)
+    const recallHeader = /^## Earlier conversation \((\d+) of \d+ user turns\)$/m.exec(recallText)
+    return {
+      memory: {
+        count: countMemoryBlocks(memoryText),
+        chars: memoryText.length,
+      },
+      recall: {
+        // Old recall formats have no counted header; count rendered turn lines until they migrate.
+        turns: recallHeader
+          ? Number(recallHeader[1])
+          : (recallText.match(/^--- \[U\d+\] \d{4}-\d{2}-\d{2}T/gm) ?? []).length,
+        chars: recallText.length,
+      },
     }
   }
 
@@ -189,18 +196,17 @@ export async function setupMemories(context: Context) {
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
       const connection = await database()
       if (!connection) return fail(request, "Session database unavailable")
-      const snapshot = buildSnapshot(connection, input.sessionID, maxTurns)
+      const snapshot = buildSnapshot(connection, input.sessionID)
       const query = input.query?.trim().toLowerCase() ?? ""
       const turns = snapshot.turns
         .filter((turn) => !query || turn.userText.toLowerCase().includes(query))
-        .filter((turn) => !input.imageOnly || turn.images.length > 0)
         .map((turn) => ({
           seq: turn.seq,
           createdAt: turn.createdAt,
           text: turn.userText,
           imageIDs: turn.images.map((image) => image.id),
-          agent: turn.assistantText.join("\n\n").slice(0, 400),
-          tools: turn.calls.map((call) => call.name),
+          agent: turn.events.flatMap((event) => event.type === "text" ? [event.text] : []).join("\n\n").slice(0, 400),
+          tools: turn.events.flatMap((event) => event.type === "tools" ? event.calls.map((call) => call.name) : []),
         }))
       return { turns }
     },
@@ -212,38 +218,16 @@ export async function setupMemories(context: Context) {
       return withLock(storageKey(input.directory, input.sessionID), async () => {
       const state = await readState(context, input.directory, input.sessionID)
       const now = Date.now()
-      const ttl = Number.isFinite(input.ttlMs) && (input.ttlMs ?? 0) > 0 ? input.ttlMs : undefined
-      const entry: MemoryEntry = {
+      const entries: MemoryEntry[] = seqs.map((seq) => ({
         id: crypto.randomUUID(),
-        seqs,
-        ...(input.note ? { note: input.note } : {}),
-        ...(input.tags?.length ? { tags: input.tags.filter((tag) => typeof tag === "string") } : {}),
-        ...(ttl ? { expiresAt: now + ttl } : {}),
+        seqs: [seq],
         createdAt: now,
         updatedAt: now,
-      }
-      state.entries.push(entry)
+      }))
+      state.entries.push(...entries)
       await writeState(context, input.directory, input.sessionID, state)
       await instruction(input.sessionID, input.directory, state)
-      return { entry }
-      })
-    },
-    update: async (raw, request) => {
-      const input = raw as RPCInput
-      if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
-      return withLock(storageKey(input.directory, input.sessionID), async () => {
-      const state = await readState(context, input.directory, input.sessionID)
-      const entry = state.entries.find((item) => item.id === input.id!)
-      if (!entry) return fail(request, "Memory not found")
-      if (typeof input.note === "string") entry.note = input.note
-      if (Array.isArray(input.tags)) entry.tags = input.tags.filter((tag) => typeof tag === "string")
-      const ttl = Number.isFinite(input.ttlMs) && (input.ttlMs ?? 0) > 0 ? input.ttlMs : undefined
-      if (ttl) entry.expiresAt = Date.now() + ttl
-      else if (input.clearExpiry === true) delete entry.expiresAt
-      entry.updatedAt = Date.now()
-      await writeState(context, input.directory, input.sessionID, state)
-      await instruction(input.sessionID, input.directory, state)
-      return { entry }
+      return { entries }
       })
     },
     remove: async (raw, request) => {
@@ -267,17 +251,10 @@ export async function setupMemories(context: Context) {
       return { ok: true }
       })
     },
-    detail: async (raw, request) => {
+    usage: async (raw, request) => {
       const input = raw as RPCInput
       if (!await ownSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
-      const connection = await database()
-      if (!connection) return fail(request, "Session database unavailable")
-      const state = await readState(context, input.directory, input.sessionID)
-      const entry = state.entries.find((item) => item.id === input.id!)
-      if (!entry) return fail(request, "Memory not found")
-      const messages = readMessages(connection, input.sessionID)
-      const tags = entry.tags?.length ? `[${entry.tags.join(", ")}]\n` : ""
-      return { text: `${tags}${buildDetail(messages, entry.seqs, entry.note)}` }
+      return await usageOf(input.sessionID)
     },
     preview: async (raw, request) => {
       const input = raw as RPCInput
@@ -285,14 +262,15 @@ export async function setupMemories(context: Context) {
       const key = storageKey(input.directory, input.sessionID)
       await instruction(input.sessionID, input.directory, await readState(context, input.directory, input.sessionID))
       const state = rendered.get(key)
+      const usage = await usageOf(input.sessionID)
       const text = `${state?.text ?? "No memories are currently injected."}${dbFailure ? "\n[Database unavailable: check OPENCODE_DB or database schema]" : ""}`
       return {
         preview: {
           text,
-          chars: text.length,
-          estimatedTokens: Math.ceil(text.length / 4),
+          chars: state?.chars ?? usage.memory.chars,
+          count: usage.memory.count,
           updatedAt: state?.at ?? 0,
-          count: (text.match(/### Memory /g) ?? []).length,
+          recall: usage.recall,
         },
       }
     },
@@ -305,14 +283,14 @@ export async function setupMemories(context: Context) {
       name: IMAGE_TOOL,
       options: { codemode: false },
       description:
-        "Recover images shown by ID in this session's Important memories instruction. Current session only; returns temporary file paths.",
+        "Recover images by ID from this session. Current session only; returns temporary file paths.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "Image ID in the form U<seq>.<index>." },
-            description: "Image IDs shown in this session's Important memories instruction.",
+            description: "Image IDs in the current session.",
           },
         },
         required: ["ids"],
@@ -324,11 +302,8 @@ export async function setupMemories(context: Context) {
         const result: Record<string, string | null> = {}
         const details: Record<string, { mime: string; name?: string }> = {}
         const connection = await database()
-        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const recovered = connection && allowed.has(id)
-            ? await recoverImage(connection, tool.sessionID, id, options)
-            : undefined
+          const recovered = connection ? await recoverImage(connection, tool.sessionID, id, options) : undefined
           result[id] = recovered?.path ?? null
           if (recovered) details[id] = { mime: recovered.mime, ...(recovered.name ? { name: recovered.name } : {}) }
         }
@@ -339,14 +314,14 @@ export async function setupMemories(context: Context) {
       name: AGENT_REPLY_TOOL,
       options: { codemode: false },
       description:
-        "Read agent replies shown by ID in this session's Important memories instruction. Current session only; returns assistant text and tool call summaries.",
+        "Read agent replies by ID from this session. Current session only; returns full JSON details with assistant text and raw tool call input/output.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "Agent reply ID in the form A<seq>." },
-            description: "Agent reply IDs shown in this session's Important memories instruction.",
+            description: "Agent reply IDs in the current session.",
           },
         },
         required: ["ids"],
@@ -355,12 +330,11 @@ export async function setupMemories(context: Context) {
       execute: async (rawInput, tool) => {
         const ids = (rawInput as { ids?: unknown })?.ids
         const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
-        const result: Record<string, string | null> = {}
+        const result: Record<string, unknown | null> = {}
         const connection = await database()
-        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const turn = connection && allowed.has(id) ? readAgentReply(connection, tool.sessionID, id) : undefined
-          result[id] = turn ? renderAgentReply(turn, maxDetailChars) : null
+          const turn = connection ? readAgentReply(connection, tool.sessionID, id) : undefined
+          result[id] = turn ? agentDetail(turn) : null
         }
         return { content: JSON.stringify(result) }
       },
@@ -369,14 +343,14 @@ export async function setupMemories(context: Context) {
       name: USER_MESSAGE_TOOL,
       options: { codemode: false },
       description:
-        "Read full user messages shown by ID in this session's Important memories instruction. Current session only; use when the displayed text was truncated.",
+        "Read full user messages by ID from this session. Current session only; returns full JSON text and file metadata.",
       input: {
         type: "object",
         properties: {
           ids: {
             type: "array",
             items: { type: "string", description: "User message ID in the form U<seq>." },
-            description: "User message IDs shown in this session's Important memories instruction.",
+            description: "User message IDs in the current session.",
           },
         },
         required: ["ids"],
@@ -385,27 +359,20 @@ export async function setupMemories(context: Context) {
       execute: async (rawInput, tool) => {
         const ids = (rawInput as { ids?: unknown })?.ids
         const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []
-        const result: Record<string, string | null> = {}
+        const result: Record<string, unknown | null> = {}
         const connection = await database()
-        const allowed = await allowedIDs(tool.sessionID)
         for (const id of list) {
-          const turn = connection && allowed.has(id) ? readUserMessage(connection, tool.sessionID, id) : undefined
-          result[id] = turn ? renderUserMessage(turn, maxDetailChars) : null
+          const turn = connection ? readUserMessage(connection, tool.sessionID, id) : undefined
+          result[id] = turn ? userDetail(turn) : null
         }
         return { content: JSON.stringify(result) }
       },
     })
   })
 
-  // TTL expiry is applied on the next model request even when the panel is closed.
   const contextHook = await context.session.hook("context", async (input) => {
     try {
       const directory = context.location.directory
-      const key = storageKey(directory, input.sessionID)
-      const raw = await context.storage.get(key)
-      const rawCount = typeof raw === "object" && raw !== null && Array.isArray((raw as MemoryState).entries)
-        ? (raw as MemoryState).entries.length
-        : 0
       const state = await readState(context, directory, input.sessionID)
       let stale = false
       if (typeof context.session.instructions.entry.list === "function") {
@@ -415,19 +382,15 @@ export async function setupMemories(context: Context) {
           // An old-format instruction, a missing entry with live state, or an entry without state is fixed once.
           stale = state.entries.length === 0
             ? value !== undefined
-            : value === undefined || typeof value !== "string" || !value.includes(AGENT_REPLY_TOOL)
+            : instructionNeedsRebuild(value)
         } catch {
           // A failed read is handled as stale and rebuilt below.
           stale = true
         }
       }
-      const expired = rawCount !== state.entries.length
-      // Persist the TTL-pruned state, otherwise every later request sees the same stale count
-      // and rebuilds the whole instruction again.
-      if (expired) await writeState(context, directory, input.sessionID, state)
-      if (expired || stale) await instruction(input.sessionID, directory, state)
+      if (stale) await instruction(input.sessionID, directory, state)
     } catch {
-      // TTL refresh is best-effort.
+      // Refresh is best-effort.
     }
   })
 
@@ -449,21 +412,12 @@ export async function setupMemories(context: Context) {
               const state = await readState(context, directory, sessionID)
               const connection = await database()
               if (connection) {
-                const alive = new Set(buildSnapshot(connection, sessionID, maxTurns).turns.map((turn) => turn.seq))
-                let changed = false
-                state.entries = state.entries.flatMap((entry) => {
-                  const seqs = entry.seqs.filter((seq) => alive.has(seq))
-                  if (seqs.length === 0) {
-                    changed = true
-                    return []
-                  }
-                  if (seqs.length !== entry.seqs.length) {
-                    changed = true
-                    return [{ ...entry, seqs }]
-                  }
-                  return [entry]
-                })
-                if (changed) await writeState(context, directory, sessionID, state)
+                const alive = new Set(buildSnapshot(connection, sessionID).turns.map((turn) => turn.seq))
+                const kept = state.entries.filter((entry) => alive.has(entry.seqs[0]))
+                if (kept.length !== state.entries.length) {
+                  state.entries = kept
+                  await writeState(context, directory, sessionID, state)
+                }
               }
               await instruction(sessionID, directory, state)
               continue

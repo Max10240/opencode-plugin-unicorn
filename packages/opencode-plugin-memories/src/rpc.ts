@@ -14,10 +14,7 @@ const entry = {
   type: "object",
   properties: {
     id: { type: "string" },
-    seqs: { type: "array", items: { type: "number" } },
-    note: { type: "string" },
-    tags: { type: "array", items: { type: "string" } },
-    expiresAt: { type: "number" },
+    seqs: { type: "array", items: { type: "number" }, minItems: 1, maxItems: 1 },
     createdAt: { type: "number" },
     updatedAt: { type: "number" },
   },
@@ -39,16 +36,44 @@ const turn = {
   additionalProperties: false,
 } as const
 
+const recallUsage = {
+  type: "object",
+  properties: {
+    turns: { type: "number" },
+    chars: { type: "number" },
+  },
+  required: ["turns", "chars"],
+  additionalProperties: false,
+} as const
+
+const usage = {
+  type: "object",
+  properties: {
+    memory: {
+      type: "object",
+      properties: {
+        count: { type: "number" },
+        chars: { type: "number" },
+      },
+      required: ["count", "chars"],
+      additionalProperties: false,
+    },
+    recall: recallUsage,
+  },
+  required: ["memory", "recall"],
+  additionalProperties: false,
+} as const
+
 const preview = {
   type: "object",
   properties: {
     text: { type: "string" },
     chars: { type: "number" },
-    estimatedTokens: { type: "number" },
-    updatedAt: { type: "number" },
     count: { type: "number" },
+    updatedAt: { type: "number" },
+    recall: recallUsage,
   },
-  required: ["text", "chars", "estimatedTokens", "updatedAt", "count"],
+  required: ["text", "chars", "count", "updatedAt", "recall"],
   additionalProperties: false,
 } as const
 
@@ -64,18 +89,13 @@ export const MemoriesRpc = Rpc.define({
       errors: { invalid },
     },
     messages: {
-      input: { ...target, properties: { ...target.properties, query: { type: "string" }, imageOnly: { type: "boolean" } } } as const,
+      input: { ...target, properties: { ...target.properties, query: { type: "string" } } } as const,
       output: { type: "object", properties: { turns: { type: "array", items: turn } }, required: ["turns"], additionalProperties: false },
       errors: { invalid },
     },
     add: {
-      input: { ...target, properties: { ...target.properties, seqs: { type: "array", items: { type: "number" } }, note: { type: "string" }, tags: { type: "array", items: { type: "string" } }, ttlMs: { type: "number" } }, required: [...target.required, "seqs"] } as const,
-      output: { type: "object", properties: { entry }, required: ["entry"], additionalProperties: false },
-      errors: { invalid },
-    },
-    update: {
-      input: { ...target, properties: { ...target.properties, id: { type: "string" }, note: { type: "string" }, tags: { type: "array", items: { type: "string" } }, ttlMs: { type: "number" }, clearExpiry: { type: "boolean" } }, required: [...target.required, "id"] } as const,
-      output: { type: "object", properties: { entry }, required: ["entry"], additionalProperties: false },
+      input: { ...target, properties: { ...target.properties, seqs: { type: "array", items: { type: "number" } } }, required: [...target.required, "seqs"] } as const,
+      output: { type: "object", properties: { entries: { type: "array", items: entry } }, required: ["entries"], additionalProperties: false },
       errors: { invalid },
     },
     remove: {
@@ -88,9 +108,9 @@ export const MemoriesRpc = Rpc.define({
       output: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false },
       errors: { invalid },
     },
-    detail: {
-      input: { ...target, properties: { ...target.properties, id: { type: "string" } }, required: [...target.required, "id"] } as const,
-      output: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false },
+    usage: {
+      input: target,
+      output: usage,
       errors: { invalid },
     },
     preview: {

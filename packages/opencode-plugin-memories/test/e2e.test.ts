@@ -42,33 +42,6 @@ async function call<T>(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, direc
   return JSON.parse(text) as T
 }
 
-function expireMemory(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessionID: string): string {
-  const sqlite = new Database(path.join(e2e.root, "opencode.db"))
-  try {
-    // Storage keys contain a NUL separator, so LIKE cannot cross it reliably. Filter by session
-    // and note in JS instead.
-    const rows = sqlite.prepare("SELECT key, value FROM kv WHERE key LIKE '%memories:%'").all() as Array<{ key: string; value: string }>
-    const row = rows.find((item) => item.key.includes(sessionID) && item.value.includes("short lived"))
-    if (!row) throw new Error(`expected one TTL memory state row, got ${rows.length}`)
-    const state = JSON.parse(row.value) as { entries: Array<Record<string, unknown>> }
-    state.entries = state.entries.map((entry) => ({ ...entry, expiresAt: Date.now() - 1 }))
-    sqlite.prepare("UPDATE kv SET value = ? WHERE key = ?").run(JSON.stringify(state), row.key)
-    return row.key
-  } finally {
-    sqlite.close()
-  }
-}
-
-function memoryState(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, key: string): { entries: unknown[] } | undefined {
-  const sqlite = new Database(path.join(e2e.root, "opencode.db"))
-  try {
-    const row = sqlite.prepare("SELECT value FROM kv WHERE key = ?").get(key) as { value?: string } | undefined
-    return row?.value ? JSON.parse(row.value) as { entries: unknown[] } : undefined
-  } finally {
-    sqlite.close()
-  }
-}
-
 async function compact(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessionID: string) {
   await api(e2e, `/api/session/${sessionID}/compact`, {})
   await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
@@ -101,7 +74,18 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
         const seq = index * 10 + 1
         messages.push({ ...user, id: id(seq), time: { created: 1000 + seq }, text: `${marker}_${index}` })
         messages.push({ ...assistant, id: id(seq + 1), time: { created: 1001 + seq, completed: 1002 + seq }, content: [
-          { type: "text", text: `${marker}_AGENT_FIRST_${index}` },
+          { type: "text", text: `${marker}_AGENT_FIRST_${index}${marker === "MEM_A" && index === 2 ? "Y".repeat(70_000) : ""}` },
+          {
+            type: "tool",
+            id: `call_${marker}_${index}`,
+            name: "shell",
+            state: {
+              status: "completed",
+              input: { command: `echo ${marker}_TOOL_INPUT_${index}` },
+              content: [{ type: "text", text: `${marker}_TOOL_OUTPUT_${index}` }],
+            },
+            time: { created: 1001 + seq, completed: 1002 + seq },
+          },
         ] })
         messages.push({ ...idle, id: id(seq + 2), time: { created: 1003 + seq } })
         messages.push({ ...assistant, id: id(seq + 3), time: { created: 1004 + seq, completed: 1005 + seq }, content: [
@@ -127,32 +111,38 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const listed = await call<{ output: { turns: Array<{ seq: number; text: string }> } }>(e2e, e2e.workspace, "messages", { sessionID: first, directory: e2e.workspace })
     expect(listed.output.turns).toHaveLength(60)
     expect(listed.output.turns.some((turn) => turn.seq === 1 && turn.text === "MEM_A_0")).toBe(true)
+    const foreignSeq = listed.output.turns.find((turn) => turn.seq !== 1 && turn.seq !== 5)?.seq
+    expect(foreignSeq).toBeNumber()
 
-    const added = await call<{ output: { entry: { id: string; seqs: number[] } } }>(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [1, 5], note: "remember these" })
-    expect(added.output.entry.seqs).toEqual([1, 5])
-    await call(e2e, other, "add", { sessionID: second, directory: other, seqs: [21], note: "folder B" })
+    const added = await call<{ output: { entries: Array<{ id: string; seqs: number[] }> } }>(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [1, 5] })
+    expect(added.output.entries.map((entry) => entry.seqs)).toEqual([[1], [5]])
+    const firstEntry = added.output.entries[0]
+    await call(e2e, other, "add", { sessionID: second, directory: other, seqs: [21] })
 
     const preview = await call<{ output: { preview: { text: string; count: number; chars: number } } }>(e2e, e2e.workspace, "preview", { sessionID: first, directory: e2e.workspace })
-    expect(preview.output.preview.count).toBe(1)
+    expect(preview.output.preview.count).toBe(2)
     expect(preview.output.preview.text).toContain("MEM_A_0")
     expect(preview.output.preview.text).toContain("AGENT: A1")
-    expect(preview.output.preview.text).not.toContain("MEM_A_AGENT_FIRST_0")
+    expect(preview.output.preview.text).toContain("MEM_A_AGENT_FIRST_0")
+    expect(preview.output.preview.text).toContain("[1 tool call]")
+    expect(preview.output.preview.text).not.toContain("read_agent_reply_for_important_memory_only")
+    expect(preview.output.preview.text).not.toContain("MEM_A_TOOL_INPUT_0")
+    expect(preview.output.preview.text).not.toContain("MEM_A_TOOL_OUTPUT_0")
     expect(preview.output.preview.chars).toBeGreaterThan(0)
+    const usage = await call<{ output: { memory: { count: number; chars: number }; recall: { turns: number; chars: number } } }>(e2e, e2e.workspace, "usage", { sessionID: first, directory: e2e.workspace })
+    expect(usage.output.memory).toEqual({ count: 2, chars: preview.output.preview.chars })
+    expect(usage.output.recall).toEqual({ turns: 0, chars: 0 })
 
-    // A single oversized memory is dropped rather than blowing past the 50k instruction budget.
-    const hugeNote = "X".repeat(60_000)
-    await call(e2e, e2e.workspace, "update", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id, note: hugeNote })
-    const cappedPreview = await call<{ output: { preview: { text: string; chars: number } } }>(e2e, e2e.workspace, "preview", { sessionID: first, directory: e2e.workspace })
-    expect(cappedPreview.output.preview.chars).toBeLessThanOrEqual(50_000)
-    expect(cappedPreview.output.preview.text).not.toContain("XXXXXXXXXX")
-    // Restore a normal note so the rest of the lifecycle assertions see the instruction again.
-    await call(e2e, e2e.workspace, "update", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id, note: "remember these" })
-
-    const detail = await call<{ output: { text: string } }>(e2e, e2e.workspace, "detail", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id })
-    expect(detail.output.text).toContain("MEM_A_AGENT_FIRST_0")
-    expect(detail.output.text).toContain("MEM_A_AGENT_SECOND_0")
-    expect(detail.output.text).toContain("MEM_A_AGENT_FIRST_1")
-    expect(detail.output.text).not.toContain("MEM_B")
+    // A long agent reply triggers the reference fallback: every agent reply is omitted, no memory is dropped.
+    const longEntry = await call<{ output: { entries: Array<{ id: string }> } }>(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [9] })
+    const fallback = await call<{ output: { preview: { text: string; count: number; chars: number } } }>(e2e, e2e.workspace, "preview", { sessionID: first, directory: e2e.workspace })
+    expect(fallback.output.preview.count).toBe(3)
+    expect(fallback.output.preview.chars).toBeLessThanOrEqual(64 * 1024)
+    expect(fallback.output.preview.text).not.toContain("MEM_A_AGENT_FIRST_0")
+    expect(fallback.output.preview.text).not.toContain("Y".repeat(100))
+    expect(fallback.output.preview.text).toContain("AGENT: A9")
+    expect(fallback.output.preview.text).toContain("read_agent_reply_for_important_memory_only")
+    await call(e2e, e2e.workspace, "remove", { sessionID: first, directory: e2e.workspace, id: longEntry.output.entries[0].id })
 
     await prompt(e2e, first, "MEMORIES_PROBE_A")
     await prompt(e2e, second, "MEMORIES_PROBE_B")
@@ -166,10 +156,13 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     expect(textA).toContain("Important memories")
     expect(textA).toContain("MEM_A_0")
     expect(textA).toContain("AGENT: A1")
-    expect(textA).not.toContain("MEM_A_AGENT_FIRST_0")
-    expect(textA).not.toContain("folder B")
+    expect(textA).toContain("MEM_A_AGENT_FIRST_0")
+    expect(textA).toContain("[1 tool call]")
+    expect(textA).not.toContain("MEM_A_TOOL_INPUT_0")
+    expect(textA).not.toContain("MEM_A_TOOL_OUTPUT_0")
+    expect(textA).not.toContain("MEM_B_")
     expect(textB).toContain("Important memories")
-    expect(textB).toContain("folder B")
+    expect(textB).toContain("MEM_B_")
     expect(textB).not.toContain("MEM_A_0")
 
     // The shared A<seq> tool reads the full agent reply, including both fragments, after compaction.
@@ -184,23 +177,29 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const detailPart = detailExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === detailCallID)
     expect(detailPart?.state.status).toBe("completed")
     const detailText = detailPart.state.content.find((item: any) => item.type === "text").text
-    expect(detailText).toContain("MEM_A_AGENT_FIRST_0")
-    expect(detailText).toContain("MEM_A_AGENT_SECOND_0")
+    const detailJSON = JSON.parse(detailText)
+    expect(detailJSON.A1.events[0]).toEqual({ type: "text", text: "MEM_A_AGENT_FIRST_0" })
+    const toolEvent = detailJSON.A1.events.find((event: any) => event.type === "tools")
+    expect(toolEvent.calls[0]).toMatchObject({ id: "call_MEM_A_0", name: "shell" })
+    expect(toolEvent.calls[0].state.status).toBe("completed")
+    expect(toolEvent.calls[0].state.input).toEqual({ command: "echo MEM_A_TOOL_INPUT_0" })
+    expect(toolEvent.calls[0].state.content).toEqual([{ type: "text", text: "MEM_A_TOOL_OUTPUT_0" }])
+    expect(JSON.stringify(detailJSON)).toContain("MEM_A_AGENT_SECOND_0")
 
-    // A valid A ID for a non-curated turn is not in this instruction and must be rejected.
+    // A valid A ID for a non-curated turn is still readable by ID in this session.
     const foreignCallID = "call_memories_foreign_detail"
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "MEMORIES_FOREIGN_DETAIL", sequenceIndex: 0 },
-      response: { toolCalls: [{ id: foreignCallID, name: "read_agent_reply_for_important_memory_only", arguments: JSON.stringify({ ids: ["A11"] }) }] },
+      response: { toolCalls: [{ id: foreignCallID, name: "read_agent_reply_for_important_memory_only", arguments: JSON.stringify({ ids: [`A${foreignSeq}`] }) }] },
     })
     e2e.proxy.mock.prependFixture({ match: { toolCallId: foreignCallID }, response: { content: "MEMORIES_FOREIGN_OK" } })
     await prompt(e2e, first, "MEMORIES_FOREIGN_DETAIL")
     const foreignExport = await api<any>(e2e, `/api/experimental/session/${first}/export`)
     const foreignPart = foreignExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === foreignCallID)
     expect(foreignPart?.state.status).toBe("completed")
-    expect(JSON.parse(foreignPart.state.content.find((item: any) => item.type === "text").text)).toEqual({ A11: null })
+    expect(JSON.stringify(JSON.parse(foreignPart.state.content.find((item: any) => item.type === "text").text)[`A${foreignSeq}`])).toContain("MEM_A_AGENT")
 
-    // The same valid A ID in another session must not resolve either.
+    // The same A1 in another session resolves to that session's turn, not the first session's.
     const otherSessionCallID = "call_memories_other_session_detail"
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "MEMORIES_OTHER_SESSION_TOOL", sequenceIndex: 0 },
@@ -211,7 +210,9 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const otherExport = await api<any>(e2e, `/api/experimental/session/${second}/export`)
     const otherPart = otherExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === otherSessionCallID)
     expect(otherPart?.state.status).toBe("completed")
-    expect(JSON.parse(otherPart.state.content.find((item: any) => item.type === "text").text)).toEqual({ A1: null })
+    const otherDetail = JSON.stringify(JSON.parse(otherPart.state.content.find((item: any) => item.type === "text").text).A1)
+    expect(otherDetail).toContain("MEM_B_AGENT_FIRST_0")
+    expect(otherDetail).not.toContain("MEM_A_AGENT_FIRST_0")
 
     const wrong = await fetch(`${e2e.baseURL}${rpcURL(other, "list")}`, {
       method: "POST",
@@ -221,38 +222,26 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     expect(wrong.ok).toBe(false)
     expect(await wrong.text()).toContain("Session not in directory")
 
-    await call(e2e, e2e.workspace, "update", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id, note: "updated" })
-    const afterUpdate = await call<{ output: { entries: Array<{ note?: string }> } }>(e2e, e2e.workspace, "list", { sessionID: first, directory: e2e.workspace })
-    expect(afterUpdate.output.entries[0].note).toBe("updated")
-    await call(e2e, e2e.workspace, "remove", { sessionID: first, directory: e2e.workspace, id: added.output.entry.id })
+    for (const entry of added.output.entries) {
+      await call(e2e, e2e.workspace, "remove", { sessionID: first, directory: e2e.workspace, id: entry.id })
+    }
     expect((await call<{ output: { entries: unknown[] } }>(e2e, e2e.workspace, "list", { sessionID: first, directory: e2e.workspace })).output.entries).toEqual([])
     const otherEntries = await call<{ output: { entries: unknown[] } }>(e2e, other, "list", { sessionID: second, directory: other })
     expect(otherEntries.output.entries).toHaveLength(1)
 
     // A third session in the SAME directory must not see memories curated by the first one.
     const sibling = await createSession(e2e, "Memories-Sibling")
-    await call(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [1], note: "private to first" })
+    await call(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [1] })
     const siblingEntries = await call<{ output: { entries: unknown[] } }>(e2e, e2e.workspace, "list", { sessionID: sibling, directory: e2e.workspace })
     expect(siblingEntries.output.entries).toEqual([])
 
     // clear() completes the CRUD lifecycle and leaves other sessions untouched, even in the same directory.
-    await call(e2e, e2e.workspace, "add", { sessionID: sibling, directory: e2e.workspace, seqs: [1], note: "sibling keeps this" })
+    await call(e2e, e2e.workspace, "add", { sessionID: sibling, directory: e2e.workspace, seqs: [1] })
     await call(e2e, e2e.workspace, "clear", { sessionID: first, directory: e2e.workspace })
     expect((await call<{ output: { entries: unknown[] } }>(e2e, e2e.workspace, "list", { sessionID: first, directory: e2e.workspace })).output.entries).toEqual([])
-    const siblingAfter = await call<{ output: { entries: Array<{ note?: string }> } }>(e2e, e2e.workspace, "list", { sessionID: sibling, directory: e2e.workspace })
-    expect(siblingAfter.output.entries.some((entry) => entry.note === "sibling keeps this")).toBe(true)
+    const siblingAfter = await call<{ output: { entries: unknown[] } }>(e2e, e2e.workspace, "list", { sessionID: sibling, directory: e2e.workspace })
+    expect(siblingAfter.output.entries).toHaveLength(1)
     expect((await call<{ output: { entries: unknown[] } }>(e2e, other, "list", { sessionID: second, directory: other })).output.entries).toHaveLength(1)
-
-    // TTL expiry drops the memory from both RPC state and the injected preview. Move the
-    // stored expiry into the past instead of sleeping; the next request must persist the
-    // pruned state once rather than rebuilding it on every request.
-    await call(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [1], note: "short lived", ttlMs: 1 })
-    const ttlKey = expireMemory(e2e, first)
-    expect((await call<{ output: { entries: unknown[] } }>(e2e, e2e.workspace, "list", { sessionID: first, directory: e2e.workspace })).output.entries).toEqual([])
-    await prompt(e2e, first, "MEMORIES_TTL_PROBE")
-    await waitFor(async () => (memoryState(e2e, ttlKey)?.entries.length ?? -1) === 0, "expired state was not persisted")
-    const expiredPreview = await call<{ output: { preview: { count: number } } }>(e2e, e2e.workspace, "preview", { sessionID: first, directory: e2e.workspace })
-    expect(expiredPreview.output.preview.count).toBe(0)
   } finally {
     await e2e.close()
   }
@@ -278,7 +267,7 @@ test("forked child session does not inherit the parent's curated memories", asyn
     })
     const parent = imported.data.id
     await call(e2e, e2e.workspace, "add", {
-      sessionID: parent, directory: e2e.workspace, seqs: [1], note: "PARENT_MEMORY_NOTE",
+      sessionID: parent, directory: e2e.workspace, seqs: [1],
     })
     const forked = await api<any>(e2e, `/api/session/${parent}/fork`, { before: "msg_fork_1" })
     const child = forked.data.id
@@ -288,8 +277,8 @@ test("forked child session does not inherit the parent's curated memories", asyn
       .at(-1)
     expect(probe).toBeDefined()
     const text = JSON.stringify(probe!.messages)
-    expect(text).not.toContain("PARENT_MEMORY_NOTE")
     expect(text).not.toContain("PARENT_ONLY_MARK")
+    expect(text).not.toContain("PARENT_REPLY")
   } finally {
     await e2e.close()
   }
@@ -320,8 +309,7 @@ test("session deletion removes curated state, instruction, and cached images", a
       location: { directory: e2e.workspace },
     })
     const sessionID = imported.data.id
-    const note = "DELETE_TEMP_NOTE"
-    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1], note })
+    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1] })
     await call(e2e, e2e.workspace, "preview", { sessionID, directory: e2e.workspace })
     const callID = "call_mem_delete_image"
     e2e.proxy.mock.prependFixture({
@@ -342,7 +330,7 @@ test("session deletion removes curated state, instruction, and cached images", a
     let stateKey: string | undefined
     try {
       const rows = sqlite.prepare("SELECT key, value FROM kv WHERE key LIKE '%memories:%'").all() as Array<{ key: string; value: string }>
-      stateKey = rows.find((row) => row.key.includes(sessionID) && row.value.includes(note))?.key
+      stateKey = rows.find((row) => row.key.includes(sessionID))?.key
     } finally {
       sqlite.close()
     }
@@ -396,7 +384,7 @@ test("revert across a completed compaction keeps surviving curated turns", async
     })
     const sessionID = imported.data.id
     await compact(e2e, sessionID)
-    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1], note: "CROSS_MEMORY" })
+    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1] })
     const before = await call<{ output: { preview: { text: string } } }>(e2e, e2e.workspace, "preview", { sessionID, directory: e2e.workspace })
     expect(before.output.preview.text).toContain("CROSS_U1")
     expect(before.output.preview.text).toContain("AGENT: A1")
@@ -448,7 +436,7 @@ test("revert prunes curated turns whose user messages were removed", async () =>
       location: { directory: e2e.workspace },
     })
     const sessionID = imported.data.id
-    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1, 3], note: "REVERT_MEMORY_NOTE" })
+    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1, 3] })
     const preview = await call<{ output: { preview: { text: string } } }>(e2e, e2e.workspace, "preview", { sessionID, directory: e2e.workspace })
     expect(preview.output.preview.text).toContain("MEMORY_REVERT_ME")
     expect(preview.output.preview.text).toContain("AGENT: A1")
@@ -497,7 +485,7 @@ test("two OpenCode instances with different databases do not share memories", as
       location: { directory: first.workspace },
     })
     await call(first, first.workspace, "add", {
-      sessionID: imported.data.id, directory: first.workspace, seqs: [1], note: "INSTANCE_A_MEMORY",
+      sessionID: imported.data.id, directory: first.workspace, seqs: [1],
     })
 
     const secondSession = await createSession(second, "Instance-Second")
@@ -507,7 +495,6 @@ test("two OpenCode instances with different databases do not share memories", as
       .at(-1)
     expect(probe).toBeDefined()
     const text = JSON.stringify(probe!.messages)
-    expect(text).not.toContain("INSTANCE_A_MEMORY")
     expect(text).not.toContain("INSTANCE_A_MARK")
   } finally {
     await first.close()
@@ -534,7 +521,7 @@ test("curated memories and their instruction survive a server restart", async ()
       location: { directory: e2e.workspace },
     })
     const sessionID = imported.data.id
-    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1], note: "RESTART_MEMORY_NOTE" })
+    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1] })
     const before = await call<{ output: { preview: { text: string } } }>(e2e, e2e.workspace, "preview", { sessionID, directory: e2e.workspace })
     expect(before.output.preview.text).toContain("RESTART_MEMORY_USER")
     expect(before.output.preview.text).toContain("AGENT: A1")
@@ -542,7 +529,6 @@ test("curated memories and their instruction survive a server restart", async ()
     await e2e.restart()
     await prompt(e2e, sessionID, "MEMORIES_RESTART_PROBE")
     const after = await call<{ output: { preview: { text: string } } }>(e2e, e2e.workspace, "preview", { sessionID, directory: e2e.workspace })
-    expect(after.output.preview.text).toContain("RESTART_MEMORY_NOTE")
     expect(after.output.preview.text).toContain("RESTART_MEMORY_USER")
     expect(after.output.preview.text).toContain("AGENT: A1")
     const state = await call<{ output: { entries: Array<{ seqs: number[] }> } }>(e2e, e2e.workspace, "list", { sessionID, directory: e2e.workspace })
@@ -571,7 +557,7 @@ test("memories instruction format is migrated once after upgrade", async () => {
       location: { directory: e2e.workspace },
     })
     const sessionID = imported.data.id
-    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1], note: "MIGRATE_NOTE" })
+    await call(e2e, e2e.workspace, "add", { sessionID, directory: e2e.workspace, seqs: [1] })
     const entriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
     const readEntry = async () => {
       const result = await api<{ data: Array<{ key: string; value?: unknown }> }>(e2e, entriesPath)
@@ -580,8 +566,18 @@ test("memories instruction format is migrated once after upgrade", async () => {
     expect(String(await readEntry())).toContain("AGENT: A1")
     const sqlite = new Database(path.join(e2e.root, "opencode.db"))
     try {
+      // The header written by the release before the current normal/reference split.
       sqlite.prepare("UPDATE instruction_entry SET value = ? WHERE session_id = ? AND key = 'memories.important'").run(
-        JSON.stringify("## Important memories (curated by user)\nOLD_MEMORY_FORMAT\nAGENT: old-full-text"),
+        JSON.stringify([
+          "## Important memories (curated by user)",
+          "",
+          "User messages are verbatim. Agent replies are referenced by A<seq>; read one with read_agent_reply_for_important_memory_only({ ids: [\"A12\"] }).",
+          "A truncated user message can be read with read_user_message_for_important_memory_only({ ids: [\"U12\"] }).",
+          "Image placeholders can be recovered with recover_image_for_important_memory_only({ ids: [\"U12.0\"] }).",
+          "",
+          "OLD_MEMORY_FORMAT",
+          "AGENT: old-full-text",
+        ].join("\n")),
         sessionID,
       )
     } finally {
@@ -591,7 +587,7 @@ test("memories instruction format is migrated once after upgrade", async () => {
     await prompt(e2e, sessionID, "MEMORIES_MIGRATE_PROBE")
     const migrated = String(await readEntry())
     expect(migrated).toContain("AGENT: A1")
-    expect(migrated).toContain("read_agent_reply_for_important_memory_only")
+    expect(migrated).toContain("Image placeholders can be recovered with")
     expect(migrated).not.toContain("OLD_MEMORY_FORMAT")
     const hash = new Bun.CryptoHasher("sha256").update(migrated).digest("hex")
     await prompt(e2e, sessionID, "MEMORIES_MIGRATE_AFTER")
@@ -607,7 +603,7 @@ test("memories instruction format is migrated once after upgrade", async () => {
     await prompt(e2e, sessionID, "MEMORIES_MISSING_PROBE")
     const rebuilt = String(await readEntry())
     expect(rebuilt).toContain("AGENT: A1")
-    expect(rebuilt).toContain("read_agent_reply_for_important_memory_only")
+    expect(rebuilt).toContain("Image placeholders can be recovered with")
   } finally {
     await e2e.close()
   }
