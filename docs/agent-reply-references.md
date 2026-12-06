@@ -22,8 +22,8 @@
   tool-output 上限时，由 OpenCode 保存到文件，插件不额外写文件，也不提示读取时机。
 - **工具名按 instruction 分开。** recall 和 memories 的 U/A ID 相同，但工具名不同；两个插件各自拥有工具，
   同时启用不会重复注册，模型也能判断 ID 来自哪份 instruction。
-- **Footer 与面板显示占用。** 每个已启用的 TUI 插件贡献自己的 Footer 区域和面板统计；为空时显示
-  `none`，不显示 0。面板顶部只显示本插件的数据。
+- **Footer 与面板显示占用。** 每个已启用的 TUI 插件只在有内容时贡献自己的 Footer 区域；为空时省略
+  Footer。面板顶部显示本插件统计，空面板显示 `none`。
 - **升级迁移。** Recall 的 instruction 格式升到 4，旧版本写下的 instruction 在升级后的第一个 primary
   请求重建一次；Memories 在 context hook 中检测旧格式并重建一次。
 
@@ -68,8 +68,8 @@ ORDER BY m.seq, p.ordinal;
   用户原文不截断。
 - Important memories：整个 instruction 目标 64K 字符。正常模式包含完整 Agent 文案；超限时所有 Agent 文案
   替换为 A ID；用户原文不裁。
-- TUI Footer：每个已启用插件贡献自己的可点击区域，`memories <条数> · <chars> chars` 与
-  `recall <回合> turns · <chars> chars`；为空时写 `none`，点击打开对应面板。
+- TUI Footer：每个插件仅在不为空时贡献自己的可点击区域，`memories <条数> · <chars> chars` 与
+  `recall <回合> turns · <chars> chars`；为空时省略该区域，点击打开对应面板。
 - 被省略的更早 recall 回合仍在 DB 中。已知 `U` ID 时用用户消息工具读取。
 
 ## 工具名

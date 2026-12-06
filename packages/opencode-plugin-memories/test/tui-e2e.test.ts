@@ -88,7 +88,7 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
   }
 })
 
-test("footer opens Saved, ctrl+g toggles instruction, and Memory-only hides recall", async () => {
+test("footer appears with content, opens Saved, and hides empty or Recall footers", async () => {
   const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: PACKAGE_ROOT })
   const sessionID = await createSession(e2e, "Memories-Footer")
   const tui = await createTui(e2e, sessionID, "memories-footer", { width: 180, height: 48 })
@@ -101,13 +101,9 @@ test("footer opens Saved, ctrl+g toggles instruction, and Memory-only hides reca
     await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
     await prompt(e2e, sessionID, "MEMORIES_FOOTER_PROBE")
 
-    // The empty footer is still clickable and opens Saved; a disabled Recall contributes nothing.
-    await tui.waitFor("memories none", "footer did not show the empty memory count")
+    // Empty footer segments are omitted, and a disabled Recall contributes nothing.
+    await tui.waitUntil(() => !tui.pane().includes("memories none"), "empty memory footer was not hidden", 10_000)
     expect(tui.pane()).not.toContain("recall")
-    tui.clickText("memories none")
-    await tui.waitFor("Important memories Saved", "footer click did not open Saved")
-    tui.send(["Escape"])
-    await tui.waitUntil(() => !tui.pane().includes("Important memories Saved"), "empty Saved panel did not close")
 
     // The command palette entry still opens Messages.
     await openMemories(tui)

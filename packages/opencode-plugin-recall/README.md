@@ -52,8 +52,8 @@ See [`docs/agent-reply-references.md`](../../docs/agent-reply-references.md) for
 
 ## Panel and footer
 
-When this plugin is enabled, its TUI contributes a separate footer segment:
-`recall 11 turns · 1104 chars`, or `recall none` when nothing is injected. Clicking it opens the panel.
+When this plugin has injected turns, its TUI contributes a separate footer segment:
+`recall 11 turns · 1104 chars`. Clicking it opens the panel. An empty footer segment is omitted.
 
 - `/recall` also opens the panel.
 - The list is read-only and shows the turns **currently present in the injected instruction**:

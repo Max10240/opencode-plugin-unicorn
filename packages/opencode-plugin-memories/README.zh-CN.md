@@ -30,9 +30,9 @@ ID、revert、fork 行为见[共享设计说明](../../docs/agent-reply-referenc
 
 - 一条记忆就是一个用户回合，所以记忆条数也就是选中的回合数。
 - 面板只显示本插件的记忆条数和 instruction 字符数。
-- TUI Footer 对活动会话显示本插件的独立区域：
-  `memories 3 · 12000 chars`，为空时显示 `memories none`。
-  点击该区域会打开面板并默认进入 Saved；Recall 启用时由 Recall 自己贡献另一段 Footer。
+- TUI Footer 只在本插件有记忆时显示独立区域：
+  `memories 3 · 12000 chars`。点击该区域会打开面板并默认进入 Saved。
+  空 Footer 区域直接省略；Recall 有注入回合时才贡献自己的 Footer 区域。
 - `Ctrl+Shift+M` 或 `/memories` 默认进入 Messages，点击 Footer 默认进入 Saved。
 - 搜索框只过滤当前视图：Messages 按用户文本，Saved 按 `U<seq>`。
 - 只显示精确整数，不显示小数，也不显示 token 估算。

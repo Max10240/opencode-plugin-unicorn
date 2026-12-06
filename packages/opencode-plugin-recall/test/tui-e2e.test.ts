@@ -80,7 +80,7 @@ test("recall footer and /recall open the injected list and exact instruction", a
   }
 })
 
-test("empty recall footer shows none and opens empty list and instruction", async () => {
+test("empty recall footer is hidden and /recall opens the empty list and instruction", async () => {
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
     pluginPackage: PACKAGE_ROOT,
@@ -96,10 +96,9 @@ test("empty recall footer shows none and opens empty list and instruction", asyn
     }
     await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
     expect(tui.pane()).not.toContain("memories")
-    await tui.waitFor("recall none", "empty recall footer was not shown")
-    tui.clickText("recall none")
-    await tui.waitFor("Recall Injected turns", "empty footer click did not open Recall")
-    expect(tui.pane()).toContain("none")
+    await tui.waitUntil(() => !tui.pane().includes("recall none"), "empty recall footer was not hidden", 10_000)
+    await openRecall(tui)
+    expect(tui.pane()).toContain("recall none")
     tui.send(["C-g"])
     await tui.waitFor("Recall Instruction", "ctrl+g did not open the empty instruction")
     expect(tui.pane()).toContain("none")

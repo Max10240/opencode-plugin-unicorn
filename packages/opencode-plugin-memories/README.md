@@ -33,9 +33,10 @@ See [the shared design note](../../docs/agent-reply-references.md) for ID, rever
 
 - One memory is one user turn, so the memory count is also the number of selected turns.
 - The panel shows only the memory count and instruction character count.
-- The TUI footer segment is shown for an active session and only contains this plugin:
-  `memories 3 · 12000 chars`, or `memories none` when empty. Clicking it opens the panel at Saved.
-  The Recall plugin contributes its own separate footer segment when it is enabled.
+- The TUI footer segment is shown only when this plugin has memories:
+  `memories 3 · 12000 chars`. Clicking it opens the panel at Saved.
+  Empty footer segments are omitted. The Recall plugin contributes its own separate footer
+  segment only when it has injected turns.
 - `Ctrl+Shift+M` or `/memories` opens Messages; clicking the footer opens Saved.
 - The search box filters the current view: user text in Messages, `U<seq>` in Saved.
 - Counts are exact integers; no decimal or token estimate is shown.
