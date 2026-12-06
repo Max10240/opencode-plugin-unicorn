@@ -36,5 +36,8 @@
   },
   "answer-directly": {
     "template": "$ARGUMENTS\n\n---\n\n正面回答我所有问题, 说人话, 保持简单明白直接"
+  },
+  "confirm-first": {
+    "template": "$ARGUMENTS\n\n---\n\nConfirm my intent before acting. Do not expand the scope; if something extra is genuinely necessary, ask me first."
   }
 }
