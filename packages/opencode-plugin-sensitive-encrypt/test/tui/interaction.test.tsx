@@ -216,6 +216,18 @@ test("reports empty input and missing keys without opening a panel", async () =>
   }
 })
 
+test("does not bind printable single-character shortcuts in the encryption panel", async () => {
+  const harness = createHarness()
+  const app = await render(harness)
+  try {
+    command(harness, "Encrypt sensitive data")
+    await waitFor(app, () => app.captureCharFrame().includes("Type any text to encrypt"), "encryption panel did not open")
+    expect(harness.layers.flatMap((layer) => layer.commands).some((entry) => entry.bind === "space")).toBe(false)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("does not register when encryption is disabled", () => {
   const harness = createHarness({ enabled: false })
   expect(harness.layers).toEqual([])

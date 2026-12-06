@@ -52,6 +52,10 @@ export function setupRetryTui(context: Context) {
     void controller.run(route.sessionID)
   }
 
+  const stopEvents = context.data?.on?.("session.deleted", (event) => {
+    controller.sessionDeleted(event.data.sessionID)
+  })
+
   context.keymap.layer(() => ({
     priority: 10,
     commands: [
@@ -67,5 +71,8 @@ export function setupRetryTui(context: Context) {
     ],
   }))
 
-  return () => controller.dispose()
+  return () => {
+    stopEvents?.()
+    controller.dispose()
+  }
 }

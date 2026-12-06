@@ -4,6 +4,61 @@ import os from "node:os"
 import path from "node:path"
 import { acquireHub } from "../src/hub.js"
 
+test("a config file disabled for a directory stays disabled", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sensitive-hub-config-"))
+  const file = path.join(root, "config-secret.txt")
+  await writeFile(file, "CONFIG_SECRET_123\n")
+  const hub = await acquireHub(root, 1024 * 1024)
+  try {
+    hub.setLocation("instance-a", root, [{
+      path: file,
+      source: "config",
+      format: "line",
+      keys: ["line"],
+      keyCount: 1,
+      project: root,
+    }])
+    await hub.disable({ path: file, source: "config", project: root })
+    const entry = hub.catalog().find((item) => item.path === file)
+    expect(entry?.disabled).toBe(true)
+  } finally {
+    await hub.release()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("two instances in the same directory keep independent location entries", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "sensitive-hub-locations-"))
+  const first = path.join(root, "first.txt")
+  const second = path.join(root, "second.txt")
+  await writeFile(first, "FIRST_SECRET_123\n")
+  await writeFile(second, "SECOND_SECRET_123\n")
+  const hub = await acquireHub(root, 1024 * 1024)
+  try {
+    hub.setLocation("instance-a", root, [{
+      path: first,
+      source: "config",
+      format: "line",
+      keys: ["line"],
+      keyCount: 1,
+    }])
+    hub.setLocation("instance-b", root, [{
+      path: second,
+      source: "config",
+      format: "line",
+      keys: ["line"],
+      keyCount: 1,
+    }])
+    hub.removeLocation("instance-a")
+    const paths = hub.catalog().map((entry) => entry.path)
+    expect(paths).toContain(second)
+    expect(paths).not.toContain(first)
+  } finally {
+    await hub.release()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("a disabled higher-priority source falls back to an active lower-priority source", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sensitive-hub-"))
   const file = path.join(root, "secret.txt")

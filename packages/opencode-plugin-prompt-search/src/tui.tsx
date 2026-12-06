@@ -31,6 +31,20 @@ export function setupPromptSearch(context: Context) {
       return
     }
     if (
+      details.type === "session.moved" ||
+      details.type === "session.renamed" ||
+      details.type === "session.revert.committed"
+    ) {
+      const sessionID = (details.data as { sessionID?: string }).sessionID
+      if (sessionID) indexer.invalidate(sessionID)
+      scheduleRefresh()
+      return
+    }
+    if (details.type === "session.forked" || details.type === "session.deleted") {
+      scheduleRefresh()
+      return
+    }
+    if (
       details.type === "session.inbox.enqueued" ||
       details.type === "session.inbox.delivered" ||
       details.type === "session.inbox.cancelled" ||

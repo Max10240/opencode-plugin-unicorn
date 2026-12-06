@@ -80,6 +80,22 @@ export function setupSessionSearch(context: Context, selectedKeybind: unknown = 
   }
   const stop = context.data.listen(({ details }) => {
     const data = details.data
+    if (
+      details.type === "session.deleted" &&
+      openSession !== undefined &&
+      (data as { sessionID?: string }).sessionID === openSession
+    ) {
+      context.ui.dialog.clear()
+      lifetime?.abort()
+      openSession = undefined
+      pending.clear()
+      structural = false
+      if (timer) clearTimeout(timer)
+      timer = undefined
+      controller.dispose()
+      navigator.cancel()
+      return
+    }
     const kind = eventForSession(details.type, data, controller.sessionID)
     if (!kind) return
     controller.invalidate(kind === "reload")

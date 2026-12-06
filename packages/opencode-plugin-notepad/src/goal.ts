@@ -1,3 +1,4 @@
+import { withStorageLock } from "./lock.js"
 import { NotepadError, normalizeDirectory } from "./store.js"
 import { MAX_GOAL_BYTES, STORED_VERSION, type Goal, type GoalsFile, type Note } from "./types.js"
 
@@ -53,13 +54,16 @@ export class GoalStore {
   constructor(
     private readonly load: Load,
     private readonly save: Save,
+    private readonly lockKey = "notepad.goals",
   ) {}
 
   private run<T>(operation: (goals: Record<string, Goal>) => Promise<T> | T): Promise<T> {
-    const next = this.queue.then(async () => {
-      const goals = parse(await this.load())
-      return operation(goals)
-    })
+    const next = this.queue.then(() =>
+      withStorageLock(this.lockKey, async () => {
+        const goals = parse(await this.load())
+        return operation(goals)
+      }),
+    )
     this.queue = next.catch(() => undefined)
     return next
   }
@@ -113,6 +117,21 @@ export class GoalStore {
       delete goals[sessionID]
       await this.persist(goals)
       return previous
+    })
+  }
+
+  pruneSessions(live: ReadonlySet<string>, before = Infinity) {
+    return this.run(async (goals) => {
+      let removed = 0
+      for (const sessionID of Object.keys(goals)) {
+        if (live.has(sessionID)) continue
+        const goal = goals[sessionID]
+        if (goal !== undefined && goal.updatedAt >= before) continue
+        delete goals[sessionID]
+        removed++
+      }
+      if (removed > 0) await this.persist(goals)
+      return removed
     })
   }
 

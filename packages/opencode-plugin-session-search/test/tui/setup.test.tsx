@@ -13,11 +13,19 @@ function fixture(options: Record<string, unknown> = {}) {
   let toasts = 0
   let onClose: (() => void) | undefined
   let route: any = { type: "home" }
+  let listener: ((event: any) => void) | undefined
   const commands: any[] = []
   const context = {
     options,
     client: { session: { get: async () => { calls++; return {} } }, message: { list: async () => { calls++; return { data: [], cursor: {} } } } },
-    data: { listen: () => { listeners++; return () => { stopped++ } }, session: {} },
+    data: {
+      listen: (handler: (event: any) => void) => {
+        listeners++
+        listener = handler
+        return () => { stopped++ }
+      },
+      session: {},
+    },
     renderer: {},
     keymap: { layer: (factory: () => any) => commands.push(...factory().commands), commands: () => commands },
     ui: {
@@ -34,7 +42,14 @@ function fixture(options: Record<string, unknown> = {}) {
       },
     },
   } as unknown as Context
-  return { context, commands, route: (value: any) => { route = value }, dialogOpen: () => onClose !== undefined, stats: () => ({ calls, listeners, slots, closed, stopped, toasts }) }
+  return {
+    context,
+    commands,
+    route: (value: any) => { route = value },
+    emit: (event: any) => listener?.(event),
+    dialogOpen: () => onClose !== undefined,
+    stats: () => ({ calls, listeners, slots, closed, stopped, toasts }),
+  }
 }
 
 test("disabled standalone search registers nothing and performs no background indexing", () => {
@@ -78,6 +93,17 @@ test("eager host validation cannot subscribe the slot owner to keymap state", ()
     expect(enabled).toBe(true)
     dispose()
   })
+})
+
+test("deleting the current session closes its search dialog", () => {
+  const current = fixture()
+  current.route({ type: "session", sessionID: "current" })
+  const stop = setupSessionSearch(current.context)
+  current.commands.find((command) => command.id === COMMAND_ID).run()
+  expect(current.dialogOpen()).toBe(true)
+  current.emit({ details: { type: "session.deleted", data: { sessionID: "current" } } })
+  expect(current.dialogOpen()).toBe(false)
+  stop()
 })
 
 test("unloading closes its own search but never closes a replacement dialog", () => {

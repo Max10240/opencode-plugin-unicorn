@@ -15,6 +15,12 @@ function storage() {
     get: async (key: string) => values.get(key),
     set: async (key: string, value: Parameters<Context["storage"]["set"]>[1]) => { values.set(key, value) },
     remove: async (key: string) => { values.delete(key) },
+    scan: async ({ prefix, after, limit = 100 }: { prefix: string; after?: string; limit?: number }) => {
+      const entries = [...values.entries()]
+        .filter(([key]) => key.startsWith(prefix) && (after === undefined || key > after))
+        .sort(([left], [right]) => left.localeCompare(right))
+      return { entries: entries.slice(0, limit).map(([key, value]) => ({ key, value })) }
+    },
   }
 }
 
@@ -45,6 +51,31 @@ test("persists only an opaque reference and transfers bytes through the separate
     await expect(assets.read("session-a", "unknown-id")).rejects.toThrow("unavailable")
     await assets.remove(reference.assetID)
     expect(store.values.size).toBe(0)
+  })
+})
+
+test("fork descendants can read parent assets and deletion collects them only when unreferenced", async () => {
+  await fixture(async (root) => {
+    const file = path.join(root, "forked.png")
+    await writeFile(file, png)
+    const store = storage()
+    const assets = createPreviewAssets(store)
+    const reference = await assets.register("parent", file)
+    await assets.fork("child", "parent")
+    await assets.fork("grandchild", "child")
+
+    expect(await assets.isAncestor("child", "parent")).toBe(true)
+    expect(await assets.isAncestor("grandchild", "parent")).toBe(true)
+    const image = await assets.read("child", reference.assetID, undefined, (owner) => assets.isAncestor("child", owner))
+    expect(Buffer.from(image.data, "base64")).toEqual(png)
+    await expect(assets.read("child", reference.assetID)).rejects.toThrow("unavailable")
+
+    await assets.removeSessionTree("parent", async () => false)
+    expect(store.values.size).toBe(3)
+    await assets.removeSessionTree("child", async (id) => id === "grandchild")
+    expect(store.values.size).toBe(3)
+    await assets.removeSessionTree("grandchild", async () => false)
+    expect([...store.values.keys()]).toEqual([])
   })
 })
 

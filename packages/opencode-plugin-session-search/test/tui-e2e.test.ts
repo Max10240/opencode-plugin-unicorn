@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { createSession, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { createSession, headers, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { createTui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(180_000)
@@ -52,6 +52,37 @@ test.serial("typing stays in the search input and Ctrl actions work", async () =
       await tui.waitFor("user only ·", "Ctrl+T did not switch the message roles")
       tui.send(["C-y"])
       await tui.waitFor("Copied user message", "Ctrl+Y did not copy the selected message")
+    } finally {
+      tui.close()
+    }
+  } finally {
+    await e2e.close()
+  }
+})
+
+test.serial("deleting the current session closes session search", async () => {
+  if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
+  const e2e = await createOpenCodeE2E({
+    plugin: "unicorn",
+    pluginPackage: PACKAGE_ROOT,
+    pluginOptions: { sessionSearch: { keybind: "f8" } },
+  })
+  try {
+    await writeFile(path.join(e2e.configDirectory, "cli.json"), `${JSON.stringify({
+      plugins: [{ package: PACKAGE_ROOT, options: { sessionSearch: { keybind: "f8" } } }],
+    }, null, 2)}\n`)
+    const sessionID = await createSession(e2e, "Session-Search-Delete-E2E")
+    await prompt(e2e, sessionID, "SESSION_SEARCH_DELETE")
+    const tui = await createTui(e2e, sessionID, "session-search-delete", { width: 160, height: 48 })
+    try {
+      await tui.waitFor("Session-Search-Delete-E2E", "the TUI did not start")
+      await Bun.sleep(1_000)
+      tui.send(["F8"])
+      await tui.waitFor("Search current session", "session search did not open")
+
+      const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}`, { method: "DELETE", headers: headers() })
+      expect(response.ok).toBe(true)
+      await tui.waitUntil(() => !tui.pane().includes("Search current session"), "session search stayed open after deletion", 20_000)
     } finally {
       tui.close()
     }

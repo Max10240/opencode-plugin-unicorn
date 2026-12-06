@@ -36,34 +36,39 @@ export default Plugin.define({
   id: "max10240.unicorn",
   async setup(ctx) {
     const cleanups: Array<() => Promise<void>> = []
-    const statusRpc = await ctx.rpc.register(UnicornStatusRpc, {
-      runtime: async () => unicornRuntimeStatus(),
-    })
-    cleanups.push(async () => {
-      await statusRpc.dispose()
-    })
-    cleanups.push(await setupRecommendedOpencodeConfig(
-      childContext(ctx, "recommendedOpencodeConfig"),
-      { apply: recommendedConfigFeatureOption(ctx.options) !== false },
-    ))
-    if (godFeatureEnabled(ctx.options)) cleanups.push(await setupGodAgent(childContext(ctx, "god")))
-    if (sendMessageAcrossSessionsFeatureEnabled(ctx.options))
-      cleanups.push(await setupSendMessageAcrossSessions(childContext(ctx, "sendMessageAcrossSessions")))
-    if (imageGenFeatureEnabled(ctx.options)) cleanups.push(await setupImageGen(childContext(ctx, "imageGen")))
-    if (notepadFeatureEnabled(ctx.options)) cleanups.push(await setupNotepad(childContext(ctx, "notepad")))
-    if (showImgFeatureEnabled(ctx.options)) cleanups.push(await setupShowImg(childContext(ctx, "showImg")))
-    if (opencodeGoUsageFeatureEnabled(ctx.options))
-      cleanups.push(await setupOpencodeGoUsage(childContext(ctx, "opencodeGoUsage")))
-    if (sensitiveProtectionFeatureEnabled(ctx.options))
-      cleanups.push(await setupSensitiveProtection(childContext(ctx, "sensitiveProtection")))
-    if (sensitiveEncryptFeatureEnabled(ctx.options))
-      cleanups.push(await setupSensitiveEncrypt(childContext(ctx, "sensitiveEncrypt")))
-    if (infiniteLoopFeatureEnabled(ctx.options))
-      cleanups.push(await setupInfiniteLoop(childContext(ctx, "infiniteLoop")))
-    if (delayedQueueFeatureEnabled(ctx.options))
-      cleanups.push(await setupDelayedQueue(childContext(ctx, "delayedQueue")))
-    if (recallFeatureEnabled(ctx.options)) cleanups.push(await setupRecall(childContext(ctx, "recall")))
-    if (memoriesFeatureEnabled(ctx.options)) cleanups.push(await setupMemories(childContext(ctx, "memories")))
+    try {
+      const statusRpc = await ctx.rpc.register(UnicornStatusRpc, {
+        runtime: async () => unicornRuntimeStatus(),
+      })
+      cleanups.push(async () => {
+        await statusRpc.dispose()
+      })
+      cleanups.push(await setupRecommendedOpencodeConfig(
+        childContext(ctx, "recommendedOpencodeConfig"),
+        { apply: recommendedConfigFeatureOption(ctx.options) !== false },
+      ))
+      if (godFeatureEnabled(ctx.options)) cleanups.push(await setupGodAgent(childContext(ctx, "god")))
+      if (sendMessageAcrossSessionsFeatureEnabled(ctx.options))
+        cleanups.push(await setupSendMessageAcrossSessions(childContext(ctx, "sendMessageAcrossSessions")))
+      if (imageGenFeatureEnabled(ctx.options)) cleanups.push(await setupImageGen(childContext(ctx, "imageGen")))
+      if (notepadFeatureEnabled(ctx.options)) cleanups.push(await setupNotepad(childContext(ctx, "notepad")))
+      if (showImgFeatureEnabled(ctx.options)) cleanups.push(await setupShowImg(childContext(ctx, "showImg")))
+      if (opencodeGoUsageFeatureEnabled(ctx.options))
+        cleanups.push(await setupOpencodeGoUsage(childContext(ctx, "opencodeGoUsage")))
+      if (sensitiveProtectionFeatureEnabled(ctx.options))
+        cleanups.push(await setupSensitiveProtection(childContext(ctx, "sensitiveProtection")))
+      if (sensitiveEncryptFeatureEnabled(ctx.options))
+        cleanups.push(await setupSensitiveEncrypt(childContext(ctx, "sensitiveEncrypt")))
+      if (infiniteLoopFeatureEnabled(ctx.options))
+        cleanups.push(await setupInfiniteLoop(childContext(ctx, "infiniteLoop")))
+      if (delayedQueueFeatureEnabled(ctx.options))
+        cleanups.push(await setupDelayedQueue(childContext(ctx, "delayedQueue")))
+      if (recallFeatureEnabled(ctx.options)) cleanups.push(await setupRecall(childContext(ctx, "recall")))
+      if (memoriesFeatureEnabled(ctx.options)) cleanups.push(await setupMemories(childContext(ctx, "memories")))
+    } catch (error) {
+      await disposeAll(cleanups).catch(() => undefined)
+      throw error
+    }
 
     if (cleanups.length === 0) return
     return () => disposeAll(cleanups)

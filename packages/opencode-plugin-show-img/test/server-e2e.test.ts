@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdir, rm, symlink, truncate, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { MAX_PREVIEW_BYTES } from "../src/preview-assets.js"
-import { api, createSession, headers, previewEndpoint, readImagePreview, showImage, showImages } from "./e2e-utils.js"
+import { api, createSession, headers, previewEndpoint, readImagePreview, showImage, showImages, waitFor } from "./e2e-utils.js"
 import { rasterFixtures } from "./fixtures.js"
 
 setDefaultTimeout(180_000)
@@ -24,6 +25,20 @@ afterAll(async () => {
 
 function sharedLease() {
   return { ...shared, close: async () => {} }
+}
+
+function assetExists(e2e: Awaited<ReturnType<typeof start>>, assetID: string): boolean {
+  const db = new Database(path.join(e2e.root, "opencode.db"), { readonly: true })
+  try {
+    return db.query("SELECT key FROM kv WHERE key LIKE ?").get(`%show-img/${assetID}`) != null
+  } finally {
+    db.close()
+  }
+}
+
+async function deleteSession(e2e: Awaited<ReturnType<typeof start>>, sessionID: string) {
+  const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}`, { method: "DELETE", headers: headers() })
+  if (!response.ok) throw new Error(`session delete failed: ${response.status} ${await response.text()}`)
 }
 
 test("real tool rejects invalid files, exposes no preview IDs, and recovers on the next valid call", async () => {
@@ -73,6 +88,42 @@ test("one real tool call prepares multiple ordered previews", async () => {
     const bodies = JSON.stringify(e2e.proxy.mock.getRequests().map((request) => request.body))
     for (const fixture of rasterFixtures) expect(bodies).not.toContain(fixture.bytes.toString("base64"))
   } finally { await e2e.close() }
+})
+
+test("forked previews stay readable and deleted sessions collect unreferenced assets", async () => {
+  const e2e = sharedLease()
+  const parent = await createSession(e2e)
+  const file = path.join(e2e.root, "fork-preview.png")
+  await writeFile(file, rasterFixtures[0].bytes)
+  const part = await showImage(e2e, parent, file)
+  expect(part.state.status).toBe("completed")
+  const assetID = part.state.metadata.imagePreview.assetID as string
+
+  // Fork through the completed show_img turn so the child transcript contains the copied
+  // tool metadata that references the parent's asset.
+  const forked = await api<{ data: { id: string } }>(e2e, `/api/session/${parent}/fork`, {})
+  const child = forked.data.id
+
+  await waitFor(async () => {
+    try {
+      await readImagePreview(e2e, child, assetID)
+      return true
+    } catch {
+      return false
+    }
+  }, "forked child could not read the inherited preview", 20_000)
+
+  await deleteSession(e2e, parent)
+  const inherited = await readImagePreview(e2e, child, assetID)
+  expect(Buffer.from(inherited.output.data, "base64")).toEqual(rasterFixtures[0].bytes)
+  expect(assetExists(e2e, assetID)).toBe(true)
+
+  await deleteSession(e2e, child)
+  await waitFor(
+    async () => !assetExists(e2e, assetID),
+    "deleting the last fork descendant did not collect the parent asset",
+    20_000,
+  )
 })
 
 test("real RPC transports all raster formats and rejects malformed input and arbitrary paths", async () => {

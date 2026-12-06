@@ -3,7 +3,7 @@ import { beforeEach, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool"
 import { MESSAGE_PREFIX, MESSAGE_SUFFIX, REPLY_REQUEST, SEND_TOOL_DESCRIPTION, setupSendMessageAcrossSessions } from "../src/setup.js"
-import { listOnlineSessionsAcrossContexts, resetSessionDirectoryForTests } from "../src/session-directory.js"
+import { acquireSessionDirectory, listOnlineSessions, listOnlineSessionsAcrossContexts, resetSessionDirectoryForTests } from "../src/session-directory.js"
 
 beforeEach(() => resetSessionDirectoryForTests())
 
@@ -232,6 +232,94 @@ test("a stalled session.list cannot block the list tool", async () => {
   } finally {
     await cleanup()
   }
+})
+
+test("a deletion in one location is not resurrected by another location's seed", async () => {
+  const channel = () => {
+    const queue: any[] = []
+    let wake: (() => void) | undefined
+    return {
+      push(event: any) {
+        queue.push(event)
+        wake?.()
+      },
+      subscribe: async function* ({ signal }: { signal: AbortSignal }) {
+        while (!signal.aborted) {
+          if (queue.length > 0) {
+            yield queue.shift()
+            continue
+          }
+          await new Promise<void>((resolve) => {
+            wake = resolve
+            signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+        }
+      },
+    }
+  }
+  const make = (directory: string, sessionID: string) => {
+    const events = channel()
+    return {
+      events,
+      context: {
+        location: { directory },
+        event: { subscribe: events.subscribe },
+        storage: {
+          scan: async () => ({ entries: [] }),
+          set: async () => {},
+          remove: async () => {},
+        },
+      },
+    }
+  }
+  const a = make("/a", "ses_a")
+  const b = make("/b", "ses_b")
+  const releaseA = acquireSessionDirectory(a.context as never)
+  const releaseB = acquireSessionDirectory(b.context as never)
+  a.events.push({ type: "session.created", created: 10, data: { sessionID: "ses_a", location: { directory: "/a" } } })
+  b.events.push({ type: "session.created", created: 10, data: { sessionID: "ses_b", location: { directory: "/b" } } })
+  await waitUntil(() => listOnlineSessions().length === 2, "both locations were not listed")
+
+  b.events.push({ type: "session.deleted", created: 20, data: { sessionID: "ses_b" } })
+  await waitUntil(() => !listOnlineSessions().some((session) => session.id === "ses_b"), "deleted location B session stayed visible")
+  expect(listOnlineSessions().map((session) => session.id)).toEqual(["ses_a"])
+  releaseA()
+  releaseB()
+})
+
+test("each location keeps its own watcher and teardown leaves the others live", async () => {
+  const context = (directory: string, sessionID: string) => ({
+    location: { directory },
+    event: {
+      subscribe: async function* ({ signal }: { signal: AbortSignal }) {
+        yield {
+          type: "session.created",
+          created: 10,
+          data: { sessionID, title: sessionID, location: { directory } },
+        }
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
+      },
+    },
+    storage: {
+      scan: async () => ({ entries: [] }),
+      set: async () => {},
+      remove: async () => {},
+    },
+  })
+
+  const releaseA = acquireSessionDirectory(context("/a", "ses_a") as never)
+  const releaseB = acquireSessionDirectory(context("/b", "ses_b") as never)
+  await waitUntil(() => listOnlineSessions().some((session) => session.id === "ses_a"), "location A session was not recorded")
+  await waitUntil(() => listOnlineSessions().some((session) => session.id === "ses_b"), "location B session was not recorded")
+  expect(listOnlineSessions().map((session) => session.id).sort()).toEqual(["ses_a", "ses_b"])
+
+  releaseA()
+  // Sessions are server-side and remain online after one location unloads; B must stay live.
+  await waitUntil(() => listOnlineSessions().some((session) => session.id === "ses_b"), "location B disappeared after A unloaded")
+  expect(listOnlineSessions().map((session) => session.id)).toContain("ses_b")
+
+  releaseB()
+  expect(listOnlineSessions()).toEqual([])
 })
 
 test("compacts long titles and directories and strips control characters", async () => {

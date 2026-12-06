@@ -86,6 +86,8 @@ export async function setupSensitiveProtection(context: PluginContext) {
     })
   }
 
+  const instanceID = crypto.randomUUID()
+  const locationKey = `${context.location.workspaceID ?? ""}\u0000${context.location.directory}\u0000${instanceID}`
   const configExclusions: string[] = []
   for (const value of options.exclusions) {
     const expanded = expandProtectedPath(value, context.location.directory)
@@ -101,7 +103,7 @@ export async function setupSensitiveProtection(context: PluginContext) {
     managedFiles,
     options.maxContentBytes,
     hub,
-    context.location.directory,
+    locationKey,
     context.location.directory,
     notifyError,
   )

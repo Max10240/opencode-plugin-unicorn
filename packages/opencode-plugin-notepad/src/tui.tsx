@@ -53,7 +53,16 @@ export function setupNotepadTui(context: Context) {
       run: () => void openNotepad(context),
     }],
   }))
-  return () => slotCleanup?.()
+  const stopEvents = context.data?.on?.("session.deleted", (event) => {
+    const sessionID = event.data.sessionID
+    for (const key of deletedNotes.keys()) {
+      if (key.endsWith(`\u0000${sessionID}`)) deletedNotes.delete(key)
+    }
+  })
+  return () => {
+    stopEvents?.()
+    slotCleanup?.()
+  }
 }
 
 export function resolveKeybind(value: unknown): string | false {
@@ -357,7 +366,7 @@ function NotepadList(props: {
     if (goal()?.noteID === note.id) {
       try {
         await props.context.client.rpc(NotepadRpc).clearGoal(
-          { sessionID: props.target.sessionID },
+          { sessionID: props.target.sessionID, directory: props.target.directory },
           { location: props.context.location },
         )
         setGoal(undefined)
@@ -391,7 +400,12 @@ function NotepadList(props: {
     const note = selectedNote()
     if (!note) return
     const state = snapshot()
-    await editDialog(props.context, { id: note.id, text: note.text })
+    await editDialog(props.context, {
+      id: note.id,
+      text: note.text,
+      directory: props.target.directory,
+      ...(props.target.sessionID === undefined ? {} : { session: props.target.sessionID }),
+    })
     await openList(props.context, props.target, { ...state, selected: note.id })
   }
 
@@ -417,7 +431,14 @@ function NotepadList(props: {
     }
     clearPendingDelete()
     try {
-      await props.context.client.rpc(NotepadRpc).remove({ id: note.id }, { location: props.context.location })
+      await props.context.client.rpc(NotepadRpc).remove(
+        {
+          id: note.id,
+          directory: props.target.directory,
+          ...(props.target.sessionID === undefined ? {} : { session: props.target.sessionID }),
+        },
+        { location: props.context.location },
+      )
       deletedNotes.set(undoKey, note)
       setNotes((values) => values.filter((item) => item.id !== note.id))
       setSelected(undefined)
@@ -457,7 +478,12 @@ function NotepadList(props: {
     const pinned = note.pinned !== true
     try {
       const result = await props.context.client.rpc(NotepadRpc).setPinned(
-        { id: note.id, pinned },
+        {
+          id: note.id,
+          pinned,
+          directory: props.target.directory,
+          ...(props.target.sessionID === undefined ? {} : { session: props.target.sessionID }),
+        },
         { location: props.context.location },
       ) as { note: Note }
       setNotes((values) => values.map((item) => item.id === note.id ? result.note : item))
@@ -634,7 +660,7 @@ function moveSelection(entries: readonly Note[], selected: string | undefined, s
   setSelected(entries[Math.min(entries.length - 1, Math.max(0, index + delta))]?.id)
 }
 
-type EditorInput = { id: string; text: string }
+type EditorInput = { id: string; text: string; directory: string; session?: string }
 
 function editDialog(context: Context, initial: EditorInput) {
   return new Promise<void>((resolve) => {
@@ -679,7 +705,12 @@ function NotepadEditor(props: { context: Context; initial: EditorInput; onDone: 
     setSaving(true)
     try {
       const updated = await props.context.client.rpc(NotepadRpc).update(
-        { id: props.initial.id, text },
+        {
+          id: props.initial.id,
+          text,
+          directory: props.initial.directory,
+          ...(props.initial.session === undefined ? {} : { session: props.initial.session }),
+        },
         { location: props.context.location },
       ) as { note: Note; goalCleared?: boolean }
       if (updated.goalCleared) {

@@ -5,11 +5,73 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import type { PreviewImage } from "./preview-rpc.js"
 
 const PREFIX = "show-img/"
+const FORK_PREFIX = "show-img/fork/"
 export const MAX_PREVIEW_BYTES = 20 * 1024 * 1024
 
 type Asset = { sessionID: string; path: string; mime: string; name: string }
+type Storage = Pick<Context["storage"], "get" | "set" | "remove"> & Partial<Pick<Context["storage"], "scan">>
 
-export function createPreviewAssets(storage: Pick<Context["storage"], "get" | "set" | "remove">) {
+export function createPreviewAssets(storage: Storage) {
+  const parentOf = async (sessionID: string): Promise<string | undefined> => {
+    const value = await storage.get(`${FORK_PREFIX}${sessionID}`)
+    return typeof value === "string" ? value : undefined
+  }
+  const ancestors = async (sessionID: string): Promise<string[]> => {
+    const result: string[] = []
+    const seen = new Set<string>([sessionID])
+    let current = await parentOf(sessionID)
+    while (current !== undefined && !seen.has(current) && result.length < 64) {
+      result.push(current)
+      seen.add(current)
+      current = await parentOf(current)
+    }
+    return result
+  }
+  const hasDescendant = async (sessionID: string): Promise<boolean> => {
+    if (typeof storage.scan !== "function") return false
+    let after: string | undefined
+    const seen = new Set<string>()
+    for (let page = 0; page < 100; page++) {
+      const result = await storage.scan({
+        prefix: FORK_PREFIX,
+        limit: 200,
+        ...(after === undefined ? {} : { after }),
+      })
+      for (const entry of result.entries) {
+        if (typeof entry.value !== "string") continue
+        const child = entry.key.slice(FORK_PREFIX.length)
+        if (child === sessionID) continue
+        if ((await ancestors(child)).includes(sessionID)) return true
+      }
+      const next = typeof result.next === "string" && result.next ? result.next : undefined
+      if (!next || next === after || seen.has(next) || result.entries.length === 0) break
+      seen.add(next)
+      after = next
+    }
+    return false
+  }
+  const removeSession = async (sessionID: string) => {
+    if (typeof storage.scan !== "function") return
+    let after: string | undefined
+    const seen = new Set<string>()
+    for (let page = 0; page < 100; page++) {
+      const result = await storage.scan({
+        prefix: PREFIX,
+        limit: 200,
+        ...(after === undefined ? {} : { after }),
+      })
+      for (const entry of result.entries) {
+        const value = entry.value
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue
+        if ((value as Partial<Asset>).sessionID !== sessionID) continue
+        await storage.remove(entry.key)
+      }
+      const next = typeof result.next === "string" && result.next ? result.next : undefined
+      if (!next || next === after || seen.has(next) || result.entries.length === 0) break
+      seen.add(next)
+      after = next
+    }
+  }
   return {
     async remove(assetID: string) {
       await storage.remove(`${PREFIX}${assetID}`)
@@ -24,14 +86,50 @@ export function createPreviewAssets(storage: Pick<Context["storage"], "get" | "s
       await storage.set(`${PREFIX}${assetID}`, { sessionID, path: resolved, mime, name })
       return { assetID, name }
     },
-    async read(sessionID: string, assetID: string, signal?: AbortSignal): Promise<PreviewImage> {
+    async read(
+      sessionID: string,
+      assetID: string,
+      signal?: AbortSignal,
+      allowOwner?: (ownerSessionID: string) => Promise<boolean>,
+    ): Promise<PreviewImage> {
       const asset = await storage.get(`${PREFIX}${assetID}`) as Asset | undefined
-      if (!asset || asset.sessionID !== sessionID) throw new Error("Image preview is unavailable for this session")
+      if (!asset) throw new Error("Image preview is unavailable for this session")
+      if (asset.sessionID !== sessionID && !(allowOwner && await allowOwner(asset.sessionID))) {
+        throw new Error("Image preview is unavailable for this session")
+      }
       const mime = await inspectImage(asset.path)
       if (mime !== asset.mime) throw new Error("The image file type has changed")
       const data = await readFile(asset.path, { signal })
       if (data.length > MAX_PREVIEW_BYTES) throw new Error("Image exceeds the 20 MiB preview limit")
       return { mime, data: data.toString("base64"), name: asset.name }
+    },
+    async fork(childSessionID: string, parentSessionID: string) {
+      await storage.set(`${FORK_PREFIX}${childSessionID}`, parentSessionID)
+    },
+    async unfork(childSessionID: string) {
+      await storage.remove(`${FORK_PREFIX}${childSessionID}`)
+    },
+    async isAncestor(descendant: string, ancestor: string): Promise<boolean> {
+      return (await ancestors(descendant)).includes(ancestor)
+    },
+    /**
+     * Removes a deleted session's assets once no live fork descendant still references them.
+     * A parent deleted before its child keeps its assets; deleting the child later collects them.
+     */
+    async removeSessionTree(sessionID: string, exists: (sessionID: string) => Promise<boolean>) {
+      const chain = await ancestors(sessionID)
+      // Keep the fork edge while descendants exist: a grandchild still needs the deleted
+      // middle session to trace its way back to the root that owns the assets.
+      if (!(await hasDescendant(sessionID))) {
+        await storage.remove(`${FORK_PREFIX}${sessionID}`)
+        await removeSession(sessionID)
+      }
+      for (const ancestor of chain) {
+        if (await exists(ancestor)) continue
+        if (await hasDescendant(ancestor)) continue
+        await removeSession(ancestor)
+        await storage.remove(`${FORK_PREFIX}${ancestor}`)
+      }
     },
   }
 }

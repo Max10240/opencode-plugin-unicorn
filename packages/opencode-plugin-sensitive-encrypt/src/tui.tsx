@@ -236,7 +236,6 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
       ...commands(),
       { bind: "left", title: "Previous encryption key", run: () => cycleKey(-1) },
       { bind: "right", title: "Next encryption key", run: () => cycleKey(1) },
-      { bind: "space", title: "Next encryption key", run: () => cycleKey(1) },
       { bind: "tab", title: "Focus text or file input", run: focusPrimary },
     ],
   }))

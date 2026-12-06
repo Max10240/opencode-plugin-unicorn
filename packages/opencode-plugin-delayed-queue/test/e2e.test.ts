@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 
 setDefaultTimeout(180_000)
 
@@ -493,4 +493,24 @@ test("waits for a real subagent before delivering", async () => {
   } finally {
     await e2e.close()
   }
+})
+
+test("deleting a session removes its persisted queue", async () => {
+  const e2e = sharedLease()
+  const sessionID = await createSession(e2e, "Delayed-Queue-Delete")
+  await rpc(e2e, "pause", { sessionID })
+  await rpc(e2e, "enqueue", { sessionID, text: "DELETE_QUEUE_MUST_NOT_SURVIVE" })
+  expect(storedQueue(e2e, sessionID)).toBeDefined()
+
+  const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}`, {
+    method: "DELETE",
+    headers: headers(),
+  })
+  expect(response.ok).toBe(true)
+
+  await waitFor(
+    async () => storedQueue(e2e, sessionID) === undefined,
+    "deleted session left its delayed queue in storage",
+    20_000,
+  )
 })

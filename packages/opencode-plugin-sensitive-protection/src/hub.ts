@@ -217,7 +217,7 @@ export class ProtectionHub {
   setLocation(key: string, directory: string, files: readonly LocationFile[]) {
     const next = new Map(files.map((file) => [file.path, file]))
     const previous = this.locations.get(key)
-    if (previous && sameLocation(previous, next)) return
+    if (previous && previous.directory === directory && sameLocation(previous, next)) return
     this.locations.set(key, { directory, files: next })
     this.notify()
   }

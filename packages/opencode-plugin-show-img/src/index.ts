@@ -18,12 +18,19 @@ export async function setupShowImg(context: Context) {
     read: async (rawInput, request) => {
       const input = rawInput as { sessionID: string; assetID: string }
       try {
-        return await assets.read(input.sessionID, input.assetID, request.signal)
+        return await assets.read(
+          input.sessionID,
+          input.assetID,
+          request.signal,
+          (ownerSessionID) => assets.isAncestor(input.sessionID, ownerSessionID),
+        )
       } catch {
         return request.error("unavailable", "Image preview is unavailable", {})
       }
     },
   })
+  const abort = new AbortController()
+  void watchLifecycle(context, assets, abort.signal)
   try {
     const registration = await context.tool.transform((editor) => {
       editor.add({
@@ -76,10 +83,45 @@ export async function setupShowImg(context: Context) {
       })
     })
     return async () => {
+      abort.abort()
       try { await registration.dispose() } finally { await rpc.dispose() }
     }
   } catch (error) {
+    abort.abort()
     await rpc.dispose()
     throw error
+  }
+}
+
+async function watchLifecycle(
+  context: Context,
+  assets: ReturnType<typeof createPreviewAssets>,
+  signal: AbortSignal,
+) {
+  try {
+    for await (const event of context.event.subscribe({
+      signal,
+      types: ["session.forked", "session.deleted"],
+    })) {
+      const data = event.data as { sessionID?: unknown; parentID?: unknown }
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      if (sessionID === undefined) continue
+      if (event.type === "session.forked") {
+        if (typeof data.parentID === "string") await assets.fork(sessionID, data.parentID)
+        continue
+      }
+      if (event.type === "session.deleted") {
+        await assets.removeSessionTree(sessionID, async (id) => {
+          try {
+            await context.session.get({ sessionID: id as never })
+            return true
+          } catch {
+            return false
+          }
+        })
+      }
+    }
+  } catch {
+    // A dropped stream keeps the existing assets; a later deletion cleans them.
   }
 }

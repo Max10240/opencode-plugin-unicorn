@@ -282,7 +282,7 @@ export function DelayedQueueDock(props: { context: Context; sessionID: string; o
             ? await rpc.status({ sessionID }, { location })
             : await rpc.syncJobs({ sessionID, jobs: jobs as never }, { location })
         apply(value as DelayedQueueStatusPayload, order)
-      }, () => {})
+      }, () => {}).catch(() => {})
     }
     refresh()
     const timer = setInterval(refresh, 1_000)

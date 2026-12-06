@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import path from "node:path"
+import { withStorageLock } from "./lock.js"
 import { MAX_NOTE_BYTES, MAX_NOTES, STORED_VERSION, type Note, type NoteScope, type NotesFile } from "./types.js"
 
 export class NotepadError extends Error {}
@@ -85,13 +86,16 @@ export class NoteStore {
     private readonly load: Load,
     private readonly save: Save,
     private readonly now: () => number = Date.now,
+    private readonly lockKey = "notepad.notes",
   ) {}
 
   private run<T>(operation: (notes: Note[]) => Promise<T> | T): Promise<T> {
-    const next = this.queue.then(async () => {
-      const notes = parse(await this.load())
-      return operation(notes)
-    })
+    const next = this.queue.then(() =>
+      withStorageLock(this.lockKey, async () => {
+        const notes = parse(await this.load())
+        return operation(notes)
+      }),
+    )
     this.queue = next.catch(() => undefined)
     return next
   }
@@ -102,6 +106,38 @@ export class NoteStore {
 
   list(directory: string, session?: string) {
     return this.run((notes) => visibleNotes(notes, directory, session))
+  }
+
+  find(id: unknown) {
+    return this.run((notes) => {
+      if (typeof id !== "string" || !id) throw new NotepadError("A note id is required")
+      return notes.find((item) => item.id === id)
+    })
+  }
+
+  /** Session-scoped notes belong to one session; deletion must not leave them invisible forever. */
+  removeSession(sessionID: string) {
+    return this.run(async (notes) => {
+      const kept = notes.filter((note) => note.scope !== "session" || note.session !== sessionID)
+      if (kept.length === notes.length) return 0
+      await this.persist(kept)
+      return notes.length - kept.length
+    })
+  }
+
+  /** Drops session notes whose session was deleted while the plugin was not running. */
+  pruneSessions(live: ReadonlySet<string>, before = Infinity) {
+    return this.run(async (notes) => {
+      const kept = notes.filter((note) =>
+        note.scope !== "session" ||
+        note.session === undefined ||
+        live.has(note.session) ||
+        note.updatedAt >= before
+      )
+      if (kept.length === notes.length) return 0
+      await this.persist(kept)
+      return notes.length - kept.length
+    })
   }
 
   add(input: { text: unknown; scope: unknown; directory?: unknown; session?: unknown; pinned?: unknown }) {

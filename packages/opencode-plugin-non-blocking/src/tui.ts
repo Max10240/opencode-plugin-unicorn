@@ -76,6 +76,7 @@ export function setupNonBlocking(context: Context, selectedOptions: unknown = co
     }),
     context.data.on("shell.deleted", (event) => controller.shellSettled(event.data.id)),
     context.data.on("session.deleted", (event) => controller.sessionDeleted(event.data.sessionID)),
+    context.data.on("session.revert.committed", (event) => controller.sessionReverted(event.data.sessionID)),
   ]
 
   controller.reconcile(snapshot(context))

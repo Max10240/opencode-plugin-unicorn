@@ -20,7 +20,7 @@ export const TOOL_NAME = "encrypt_sensitive"
 export const DECRYPT_TOOL_NAME = "decrypt_sensitive"
 export const KEY_INFO_TOOL_NAME = "sensitive_key_info"
 
-export const TOOL_DESCRIPTION = `Encrypt a single file under $TMPDIR with the configured public key only when the user explicitly requests it. Create it with \`mktemp\` and a shell redirect or pipe; never use the write/read tools, cat, or any other method that puts its contents in context. If \`out\` is used, keep it under $TMPDIR. Example: \`tmp=$(mktemp "\${TMPDIR:-/tmp}/secret.XXXXXX") && printf '%s' "$SECRET" > "$tmp" && echo "$tmp"\`, then call \`{"file":"<printed path>","out":"$TMPDIR/secret.ocsec"}\`.`
+export const TOOL_DESCRIPTION = "Encrypt a single file under $TMPDIR with the configured public key only when the user explicitly requests it."
 
 export const DECRYPT_TOOL_DESCRIPTION = `Decrypt a single ocsec1 file under $TMPDIR into a new file with the configured private key only when the user explicitly requests it. Never output plaintext or key material; always write the result to out and report only its path. Keep out under $TMPDIR.`
 
@@ -188,7 +188,7 @@ function createEncryptTool(context: PluginContext, options: ResolvedSensitiveEnc
     input: {
       type: "object",
       properties: {
-        file: { type: "string", description: "Secret file under $TMPDIR; use $TMPDIR/path." },
+        file: { type: "string", description: "Secret file under $TMPDIR; use $TMPDIR/path. Create it with `mktemp` and a shell redirect or pipe; never put its contents in context." },
         out: { type: "string", description: "Optional ciphertext path under $TMPDIR; overwrites a regular file atomically." },
       },
       required: ["file"],

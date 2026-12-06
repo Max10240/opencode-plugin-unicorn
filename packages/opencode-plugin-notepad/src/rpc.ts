@@ -73,7 +73,7 @@ export const NotepadRpc = Rpc.define({
     update: {
       input: {
         type: "object",
-        properties: { id: { type: "string" }, text: { type: "string" } },
+        properties: { id: { type: "string" }, text: { type: "string" }, directory: { type: "string" }, session: { type: "string" } },
         required: ["id", "text"],
         additionalProperties: false,
       },
@@ -88,7 +88,7 @@ export const NotepadRpc = Rpc.define({
     remove: {
       input: {
         type: "object",
-        properties: { id: { type: "string" } },
+        properties: { id: { type: "string" }, directory: { type: "string" }, session: { type: "string" } },
         required: ["id"],
         additionalProperties: false,
       },
@@ -103,7 +103,7 @@ export const NotepadRpc = Rpc.define({
     setPinned: {
       input: {
         type: "object",
-        properties: { id: { type: "string" }, pinned: { type: "boolean" } },
+        properties: { id: { type: "string" }, pinned: { type: "boolean" }, directory: { type: "string" }, session: { type: "string" } },
         required: ["id", "pinned"],
         additionalProperties: false,
       },
@@ -127,7 +127,7 @@ export const NotepadRpc = Rpc.define({
     clearGoal: {
       input: {
         type: "object",
-        properties: { sessionID: { type: "string" } },
+        properties: { sessionID: { type: "string" }, directory: { type: "string" } },
         required: ["sessionID"],
         additionalProperties: false,
       },

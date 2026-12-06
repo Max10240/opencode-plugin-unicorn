@@ -171,6 +171,22 @@ test("overlapping retries for one session run once", async () => {
   expect(sends).toBe(1)
 })
 
+test("deleting the session aborts settlement and never sends Continue", async () => {
+  const fx = fixture({
+    status: () => "running",
+    waitIdle: async (_sessionID, signal) => {
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+      })
+    },
+  })
+  const running = fx.controller.run("session")
+  fx.controller.sessionDeleted("session")
+  expect(await running).toEqual({ status: "ignored" })
+  expect(fx.calls).toEqual(["interrupt"])
+  expect(fx.sent).toEqual([])
+})
+
 test("disposing during settlement prevents the Continue send", async () => {
   const pending = Promise.withResolvers<void>()
   const fx = fixture({

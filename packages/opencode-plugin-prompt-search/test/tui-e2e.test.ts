@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { createSession, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { createTui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(180_000)
@@ -52,6 +52,55 @@ test.serial("typing stays in the search input and Ctrl actions work", async () =
       await tui.waitFor("Copied prompt", "Ctrl+Y did not copy the selected prompt")
       tui.send(["C-p"])
       await tui.waitFor("current project ·", "Ctrl+P did not switch the scope while the dialog was open")
+    } finally {
+      tui.close()
+    }
+  } finally {
+    await e2e.close()
+  }
+})
+
+test.serial("a committed revert refreshes the open prompt index", async () => {
+  if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
+  const e2e = await createOpenCodeE2E({
+    plugin: "unicorn",
+    pluginPackage: PACKAGE_ROOT,
+    pluginOptions: { promptSearch: { keybind: "f7" } },
+  })
+  try {
+    await writeFile(path.join(e2e.configDirectory, "cli.json"), `${JSON.stringify({
+      plugins: [{ package: PACKAGE_ROOT, options: { promptSearch: { keybind: "f7" } } }],
+    }, null, 2)}\n`)
+    for (const [index, marker] of ["PROMPT_REVERT_OLD", "PROMPT_REVERT_NEW"].entries()) {
+      e2e.proxy.mock.prependFixture({
+        match: { userMessage: marker, sequenceIndex: 0 },
+        response: { content: `${marker}_OK_${index}` },
+      })
+    }
+    const sessionID = await createSession(e2e, "Prompt-Search-Revert-E2E")
+    await prompt(e2e, sessionID, "PROMPT_REVERT_OLD")
+    await prompt(e2e, sessionID, "PROMPT_REVERT_NEW")
+    const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(
+      e2e,
+      `/api/experimental/session/${sessionID}/export`,
+    )
+    const boundary = exported.data.messages
+      .filter((message) => message.type === "user")
+      .find((message) => typeof message.text === "string" && message.text.includes("PROMPT_REVERT_NEW"))?.id
+    expect(boundary).toBeString()
+
+    const tui = await createTui(e2e, sessionID, "prompt-search-revert", { width: 160, height: 48 })
+    try {
+      await tui.waitFor("Prompt-Search-Revert-E2E", "the TUI did not start")
+      await Bun.sleep(1_000)
+      tui.send(["F7"])
+      await tui.waitFor("Search previous prompts", "prompt search did not open")
+      tui.type("PROMPT_REVERT_")
+      await tui.waitFor("2 matches", "both prompts were not indexed before the revert")
+
+      await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: boundary })
+      await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
+      await tui.waitFor("1 matches", "the open prompt index did not drop the reverted prompt", 20_000)
     } finally {
       tui.close()
     }

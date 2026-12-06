@@ -157,7 +157,7 @@ test("non-blocking is wired through Unicorn's independent feature gate", async (
       keymap: { layer: () => {} },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(subscriptions).toBe(enabled ? 9 : 0)
+    expect(subscriptions).toBe(enabled ? 10 : 0)
     if (cleanup) await cleanup()
   }
 })

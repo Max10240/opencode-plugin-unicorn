@@ -123,6 +123,16 @@ export class InfiniteLoopController {
     return this.emit(sessionID)
   }
 
+  /** A deleted session cannot be nudged; drop every trace without recording an outcome. */
+  onSessionDeleted(sessionID: string): void {
+    const task = this.tasks.get(sessionID)
+    if (task) this.clearTimer(task)
+    this.tasks.delete(sessionID)
+    this.backgrounds.delete(sessionID)
+    this.outcomes.delete(sessionID)
+    this.emit(sessionID)
+  }
+
   hasTask(sessionID: string): boolean {
     return this.tasks.has(sessionID)
   }

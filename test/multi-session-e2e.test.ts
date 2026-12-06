@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../packages/opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, prompt, waitFor } from "../packages/opencode-plugin-show-img/test/e2e-utils.js"
+import { api, headers, prompt, waitFor } from "../packages/opencode-plugin-show-img/test/e2e-utils.js"
 import { MESSAGE_SUFFIX } from "../packages/opencode-plugin-send-message-across-sessions/src/setup.js"
 import { createTui, type Tui } from "./tui-support.js"
 
@@ -69,6 +69,15 @@ async function rpc<T>(directory: string, method: string, input: unknown): Promis
   const query = `?location[directory]=${encodeURIComponent(directory)}`
   const response = await api<{ output?: T }>(e2e, `/api/rpc/${RPC}/${method}${query}`, { input })
   return response.output as T
+}
+
+async function moveSession(sessionID: string, directory: string) {
+  const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}/move`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ directory }),
+  })
+  if (!response.ok) throw new Error(`session move failed: ${response.status} ${await response.text()}`)
 }
 
 type Status = { items: Array<{ text: string }>; paused: boolean; pauseReason?: string }
@@ -180,6 +189,36 @@ test("sessions in different folders consume only their own delayed messages", as
     await tuiB.close()
     await tuiBystander.close()
   }
+})
+
+test("a moved session keeps its queue and delivers it from the new folder", async () => {
+  const sessionID = await createSession(folderA, "Multi-Move-A")
+  e2e.proxy.mock.prependFixture({
+    match: { userMessage: "MULTI_MOVE_DELIVER" },
+    response: { content: "MULTI_MOVE_OK" },
+  })
+  await rpc<Status>(folderA, "pause", { sessionID })
+  await rpc<Status>(folderA, "enqueue", { sessionID, text: "MULTI_MOVE_DELIVER" })
+  expect((await rpc<Status>(folderA, "status", { sessionID })).items).toHaveLength(1)
+
+  await moveSession(sessionID, folderB)
+
+  await waitFor(async () => {
+    try {
+      const status = await rpc<Status>(folderB, "status", { sessionID })
+      return status.paused && status.items.some((item) => item.text === "MULTI_MOVE_DELIVER")
+    } catch {
+      return false
+    }
+  }, "the moved session's queue was not hydrated in the destination folder", 30_000)
+
+  await rpc<Status>(folderB, "resume", { sessionID })
+  await waitFor(
+    async () => (await userTexts(sessionID)).filter((text) => text === "MULTI_MOVE_DELIVER").length === 1,
+    "the moved session did not deliver its queue exactly once",
+    30_000,
+  )
+  expect((await rpc<Status>(folderB, "status", { sessionID })).items).toEqual([])
 })
 
 test("after a server restart only the session with waiting messages is paused", async () => {

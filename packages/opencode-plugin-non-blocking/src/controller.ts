@@ -197,6 +197,14 @@ export class NonBlockingController {
     this.retries.delete(sessionID)
   }
 
+  /** Revert removes the tool rows from the transcript; they must not be backgrounded afterwards. */
+  sessionReverted(sessionID: string) {
+    for (const candidate of [...this.candidates.values()]) {
+      if (candidate.sessionID === sessionID) this.remove(candidate)
+    }
+    this.retries.delete(sessionID)
+  }
+
   reconcile(sessions: readonly SessionSnapshot[]) {
     if (this.stopped) return
     for (const session of sessions) {

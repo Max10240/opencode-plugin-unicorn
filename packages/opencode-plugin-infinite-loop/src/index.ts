@@ -274,6 +274,10 @@ function handleEvent(
   const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
   if (!sessionID) return
 
+  if (type === "session.deleted") {
+    controller.onSessionDeleted(sessionID)
+    return
+  }
   if (type === "session.execution.failed") {
     controller.onAborted(sessionID, { type: "failed" })
     return

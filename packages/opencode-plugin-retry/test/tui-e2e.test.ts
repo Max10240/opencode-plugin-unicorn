@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, headers, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { commandIsListed } from "../../opencode-plugin-prompt-search/test/palette.js"
 import { createTui, type Tui } from "../../../test/tui-support.js"
 
@@ -227,6 +227,27 @@ test("keybind false keeps slash only and uses the configured Continue text", asy
       tui.send(["Enter"])
       await tui.waitFor("CUSTOM_CONTINUE_OK", "the slash command did not use the configured Continue text", 20_000)
       expect(await userTexts(e2e, sessionID)).toContain("Keep going")
+    } finally {
+      tui.close()
+    }
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("deleting the session while retry waits never sends Continue", async () => {
+  if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
+  const continueText = "RETRY_DELETE_CONTINUE"
+  const e2e = await start({ retry: { continueText, timeoutMs: 30_000 } })
+  try {
+    const { sessionID, tui } = await open(e2e, "Retry-Delete-E2E", "retry-delete")
+    try {
+      await holdBusyTurn(e2e, tui, "E2E_RETRY_DELETE_BUSY", "call_retry_delete_busy", "RETRY_DELETE_BUSY")
+      tui.send(["F5"])
+      const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}`, { method: "DELETE", headers: headers() })
+      expect(response.ok).toBe(true)
+      await tui.waitUntil(() => !tui.pane().includes("Retry-Delete-E2E"), "the TUI did not leave the deleted session", 20_000)
+      expect(JSON.stringify(e2e.proxy.mock.getRequests().map((request) => request.body))).not.toContain(continueText)
     } finally {
       tui.close()
     }

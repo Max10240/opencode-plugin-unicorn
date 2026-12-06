@@ -233,6 +233,15 @@ test("a tool that starts during an in-flight background call keeps its own deadl
   expect(fx.calls).toEqual(["s", "s"])
 })
 
+test("revert clears pending work for that session", async () => {
+  const fx = fixture()
+  shell(fx.controller, "s", "a")
+  shell(fx.controller, "other", "b")
+  fx.controller.sessionReverted("s")
+  await fx.advance(20_000)
+  expect(fx.calls).toEqual(["other"])
+})
+
 test("session deletion and stop clear pending work", async () => {
   const deleted = fixture()
   shell(deleted.controller, "s", "a")

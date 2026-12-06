@@ -14,6 +14,8 @@ import { DelayedQueueRpc, toJobPayload, toStatusPayload } from "./rpc.js"
 
 const STORAGE_PREFIX = "state:"
 const MAX_SCAN_PAGES = 100
+const SESSION_PAGE_SIZE = 200
+const MAX_SESSION_PAGES = 100
 let processBoot: string | undefined
 const boot = () => (processBoot ??= crypto.randomUUID())
 
@@ -124,13 +126,24 @@ export async function setupDelayedQueue(context: PluginContext) {
     void controller.onPrompt(event.sessionID, own)
   })
 
+  const owns = async (sessionID: string) => {
+    try {
+      return ownsSession(context, await context.session.get({ sessionID: sessionID as never }))
+    } catch {
+      return false
+    }
+  }
+  const invalid = (request: { error: (code: "invalid", message: string, metadata: Record<string, unknown>) => unknown }) =>
+    request.error("invalid", "Session is not in this directory", {})
   const registration = await context.rpc.register(DelayedQueueRpc, {
-    status: async (input) => {
+    status: async (input, request) => {
       const value = input as RpcStatusInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(controller.status(value.sessionID))
     },
-    enqueue: async (input) => {
+    enqueue: async (input, request) => {
       const value = input as RpcEnqueueInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(
         await controller.enqueue(
           value.sessionID,
@@ -145,28 +158,34 @@ export async function setupDelayedQueue(context: PluginContext) {
         ),
       )
     },
-    syncJobs: async (input) => {
+    syncJobs: async (input, request) => {
       const value = input as RpcSyncJobsInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(await controller.syncJobs(value.sessionID, value.jobs.map(toJobPayload)))
     },
-    remove: async (input) => {
+    remove: async (input, request) => {
       const value = input as RpcRemoveInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(await controller.remove(value.sessionID, value.ids))
     },
-    clear: async (input) => {
+    clear: async (input, request) => {
       const value = input as RpcStatusInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(await controller.clear(value.sessionID))
     },
-    pause: async (input) => {
+    pause: async (input, request) => {
       const value = input as RpcStatusInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(await controller.pause(value.sessionID, "manual"))
     },
-    resume: async (input) => {
+    resume: async (input, request) => {
       const value = input as RpcStatusInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(await controller.resume(value.sessionID))
     },
-    deliver: async (input) => {
+    deliver: async (input, request) => {
       const value = input as RpcDeliverInput
+      if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(await controller.deliverNow(value.sessionID, value.id))
     },
   })
@@ -233,17 +252,20 @@ function isSessionBusy(info: { readonly time?: { readonly busy?: number; readonl
 /**
  * Plugin storage is shared across folders, so a queue entry found in storage may belong to a
  * session owned by a different OpenCode instance. Only the instance loaded at that session's
- * directory may hydrate or deliver it.
+ * exact directory may hydrate or deliver it. Matching the project root would also claim sessions
+ * opened in a nested folder, so two live instances would both try to deliver the same queue.
  */
-function ownsSession(
+export function ownsSession(
   context: Pick<PluginContext, "location">,
-  info: { readonly location?: { readonly directory?: string } } | undefined | null,
+  info: { readonly location?: { readonly directory?: string; readonly workspaceID?: string } } | undefined | null,
 ): boolean {
   const own = context.location
   if (own === undefined) return true
   const directory = info?.location?.directory
   if (directory === undefined) return false
-  return directory === own.directory || directory === own.project?.canonical
+  if (directory !== own.directory) return false
+  const workspaceID = info?.location?.workspaceID
+  return workspaceID === undefined || own.workspaceID === undefined || workspaceID === own.workspaceID
 }
 
 function storageKey(sessionID: string): string {
@@ -269,10 +291,10 @@ function storageValue(state: PersistedDelayedQueue) {
   }
 }
 
-async function loadStored(context: PluginContext, controller: DelayedQueueController): Promise<number> {
+export async function loadStored(context: PluginContext, controller: DelayedQueueController): Promise<number> {
   let after: string | undefined
   const seen = new Set<string>()
-  let loaded = 0
+  const stored = new Map<string, PersistedDelayedQueue>()
   for (let pageIndex = 0; pageIndex < MAX_SCAN_PAGES; pageIndex++) {
     const page = await context.storage.scan({
       prefix: STORAGE_PREFIX,
@@ -284,23 +306,60 @@ async function loadStored(context: PluginContext, controller: DelayedQueueContro
       if (!state) continue
       const sessionID = entry.key.slice(STORAGE_PREFIX.length)
       if (!sessionID) continue
-      let info: Awaited<ReturnType<typeof context.session.get>>
-      try {
-        info = await context.session.get({ sessionID: sessionID as never })
-      } catch (error) {
-        console.warn(`Delayed queue skipped a missing session ${sessionID}: ${describe(error)}`)
-        continue
-      }
-      if (!ownsSession(context, info)) continue
-      controller.hydrate(sessionID, state)
-      loaded++
+      stored.set(sessionID, state)
     }
     const next = page.next === undefined || page.next === "" ? undefined : page.next
     if (!next || next === after || seen.has(next) || page.entries.length === 0) break
     seen.add(next)
     after = next
   }
+
+  // A session deleted while the plugin was stopped must not leave its queue behind forever.
+  // The server's session list is global, so one pass removes every stale entry we can prove gone.
+  const live = await liveSessionIDs(context).catch(() => undefined)
+  let loaded = 0
+  for (const [sessionID, state] of stored) {
+    let info: Awaited<ReturnType<typeof context.session.get>>
+    try {
+      info = await context.session.get({ sessionID: sessionID as never })
+    } catch (error) {
+      // Only a session missing from both the read and the authoritative list is deleted. A
+      // startup list can be briefly empty before the session service is ready.
+      if (live !== undefined && live.size > 0 && !live.has(sessionID)) {
+        await context.storage.remove(storageKey(sessionID)).catch((removeError) => {
+          console.warn(`Delayed queue could not remove a deleted session ${sessionID}: ${describe(removeError)}`)
+        })
+        continue
+      }
+      console.warn(`Delayed queue skipped a missing session ${sessionID}: ${describe(error)}`)
+      continue
+    }
+    if (!ownsSession(context, info)) continue
+    controller.hydrate(sessionID, state)
+    loaded++
+  }
   return loaded
+}
+
+async function liveSessionIDs(context: PluginContext): Promise<Set<string> | undefined> {
+  if (typeof context.session?.list !== "function") return undefined
+  const ids = new Set<string>()
+  let cursor: string | undefined
+  for (let pageIndex = 0; pageIndex < MAX_SESSION_PAGES; pageIndex++) {
+    const page = await context.session.list({
+      limit: SESSION_PAGE_SIZE,
+      order: "desc",
+      // Omit `archived` to include both active and archived sessions; this set is only used to
+      // prove that a stored queue's session is really gone.
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+    if (!page || !Array.isArray(page.data)) return undefined
+    for (const info of page.data) if (typeof info.id === "string") ids.add(info.id)
+    const next = page.cursor?.next
+    if (typeof next !== "string" || !next) return ids
+    cursor = next
+  }
+  return ids
 }
 
 function decodeMention(value: unknown): { readonly mention: { readonly start: number; readonly end: number; readonly text: string } } | Record<string, never> {
@@ -409,13 +468,56 @@ async function watchEvents(
         void controller.onExecutionInterrupted(sessionID, typeof data.reason === "string" ? data.reason : "")
         continue
       }
+      if (type === "session.moved") {
+        const location = isRecord(data.location) ? data.location : undefined
+        const directory =
+          typeof location?.directory === "string" ? location.directory : event.location?.directory
+        void handleMoved(context, controller, sessionID, directory)
+        continue
+      }
       if (type === "session.deleted") {
-        void controller.onSessionDeleted(sessionID).then(() => context.storage.remove(storageKey(sessionID)))
+        void controller
+          .onSessionDeleted(sessionID)
+          .then(() => context.storage.remove(storageKey(sessionID)))
+          .catch((error) => console.warn(`Delayed queue could not clear ${sessionID}: ${describe(error)}`))
       }
     }
   } catch (error) {
     if (!signal.aborted) console.warn(`Delayed queue event stream failed: ${describe(error)}`)
   }
+}
+
+/**
+ * A moved session keeps its queue. The old location drops its in-memory copy without deleting the
+ * stored queue; the new location hydrates that queue and runs the normal idle kick.
+ */
+async function handleMoved(
+  context: PluginContext,
+  controller: DelayedQueueController,
+  sessionID: string,
+  directory: string | undefined,
+) {
+  if (directory !== undefined && directory !== context.location.directory) {
+    await controller.detach(sessionID)
+    return
+  }
+  if (directory === undefined) {
+    let owned = false
+    try {
+      owned = ownsSession(context, await context.session.get({ sessionID: sessionID as never }))
+    } catch {
+      owned = false
+    }
+    if (!owned) {
+      await controller.detach(sessionID)
+      return
+    }
+  }
+  if (!controller.hasState(sessionID)) {
+    const stored = decodeState(await context.storage.get(storageKey(sessionID)).catch(() => undefined))
+    if (stored) controller.hydrate(sessionID, stored)
+  }
+  await controller.wake(sessionID)
 }
 
 function toBackground(work: IdleWork): DelayedQueueBackground {

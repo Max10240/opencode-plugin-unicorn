@@ -32,6 +32,41 @@ test("Unicorn honors both its feature gate and show-img's own nested options on 
   }
 })
 
+test("Unicorn rolls back earlier registrations when a child setup throws", async () => {
+  let calls = 0
+  let disposals = 0
+  const context = {
+    options: {
+      features: {
+        recommendedOpencodeConfig: false,
+        sendMessageAcrossSessions: false,
+        imageGen: false,
+        notepad: false,
+        showImg: true,
+        sensitiveEncrypt: false,
+        sensitiveProtection: false,
+        delayedQueue: false,
+        recall: false,
+        memories: false,
+      },
+    },
+    rpc: {
+      register: async () => {
+        calls++
+        if (calls === 3) throw new Error("child setup failed")
+        return { dispose: async () => { disposals++ } }
+      },
+    },
+    tool: {
+      transform: async () => ({ dispose: async () => {} }),
+      list: async () => [],
+    },
+  } as unknown as Context
+
+  await expect(unicorn.setup(context)).rejects.toThrow("child setup failed")
+  expect(disposals).toBe(2)
+})
+
 test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
   for (const enabled of [false, true]) {
     let rpc = 0

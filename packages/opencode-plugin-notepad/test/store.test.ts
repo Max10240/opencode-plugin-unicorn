@@ -19,6 +19,28 @@ function createStore() {
   return { store, data: () => data }
 }
 
+test("two store instances sharing plugin storage do not lose concurrent notes", async () => {
+  let data: unknown
+  const storage = {
+    get: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      return data
+    },
+    set: async (value: unknown) => {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      data = value
+    },
+  }
+  const first = new NoteStore(storage.get, storage.set as never)
+  const second = new NoteStore(storage.get, storage.set as never)
+  const directory = folder("concurrent")
+  await Promise.all([
+    first.add({ text: "from first", scope: "folder", directory }),
+    second.add({ text: "from second", scope: "folder", directory }),
+  ])
+  expect((await first.list(directory)).map((note) => note.text).sort()).toEqual(["from first", "from second"])
+})
+
 test("folder notes stay in their folder and global notes are visible everywhere", async () => {
   const { store } = createStore()
   const a = folder("a")

@@ -504,6 +504,16 @@ test("stop reports the outcome and is idempotent", async () => {
   expect(fx.sent).toEqual([])
 })
 
+test("deleting a session stops its loop without recording a stop outcome", async () => {
+  const fx = fixture()
+  fx.controller.start("s1", 60 * 60_000, true)
+  fx.controller.onSessionDeleted("s1")
+  expect(fx.controller.status("s1")).toEqual({ active: false })
+  await fx.advance(DAY_MS)
+  expect(fx.sent).toEqual([])
+  expect(fx.states.at(-1)).toMatchObject({ sessionID: "s1", status: { active: false } })
+})
+
 test("activeStatuses lists only active tasks", async () => {
   const fx = fixture()
   fx.controller.start("s1", 60 * 60_000, true)

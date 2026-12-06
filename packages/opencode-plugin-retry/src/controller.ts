@@ -25,6 +25,8 @@ export type RetryControllerOptions = {
 
 export class RetryController {
   private readonly inFlight = new Set<string>()
+  private readonly aborts = new Map<string, AbortController>()
+  private readonly deleted = new Set<string>()
   private readonly timeoutMs: number
   private readonly createTimeoutSignal: (timeoutMs: number) => AbortSignal
   private disposed = false
@@ -35,8 +37,10 @@ export class RetryController {
   }
 
   async run(sessionID: string): Promise<RetryOutcome> {
-    if (this.disposed || this.inFlight.has(sessionID)) return { status: "ignored" }
+    if (this.disposed || this.deleted.has(sessionID) || this.inFlight.has(sessionID)) return { status: "ignored" }
     this.inFlight.add(sessionID)
+    const abort = new AbortController()
+    this.aborts.set(sessionID, abort)
     try {
       let running: boolean
       try {
@@ -66,10 +70,12 @@ export class RetryController {
       }
 
       if (needsWait) {
-        const signal = this.createTimeoutSignal(this.timeoutMs)
+        if (abort.signal.aborted || this.deleted.has(sessionID)) return { status: "ignored" }
+        const signal = AbortSignal.any([this.createTimeoutSignal(this.timeoutMs), abort.signal])
         try {
           await this.options.waitIdle(sessionID, signal)
         } catch {
+          if (abort.signal.aborted || this.deleted.has(sessionID)) return { status: "ignored" }
           if (!signal.aborted) {
             return this.fail("wait", "Retry failed: could not finish interrupting the current turn")
           }
@@ -83,21 +89,31 @@ export class RetryController {
             return this.fail("status", "Retry failed: could not read the session state")
           }
           if (stillRunning) {
-            if (this.disposed) return { status: "ignored" }
+            if (this.disposed || this.deleted.has(sessionID)) return { status: "ignored" }
             return await this.enqueue(sessionID, interrupted)
           }
         }
       }
 
-      if (this.disposed) return { status: "ignored" }
+      if (this.disposed || this.deleted.has(sessionID)) return { status: "ignored" }
       return await this.send(sessionID, interrupted)
     } finally {
       this.inFlight.delete(sessionID)
+      if (this.aborts.get(sessionID) === abort) this.aborts.delete(sessionID)
     }
+  }
+
+  /** A deleted session must never receive the queued Continue. */
+  sessionDeleted(sessionID: string): void {
+    this.deleted.add(sessionID)
+    this.aborts.get(sessionID)?.abort()
+    this.aborts.delete(sessionID)
   }
 
   dispose(): void {
     this.disposed = true
+    for (const abort of this.aborts.values()) abort.abort()
+    this.aborts.clear()
   }
 
   private async send(sessionID: string, interrupted: boolean): Promise<RetryOutcome> {

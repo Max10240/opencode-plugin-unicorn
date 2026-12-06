@@ -1,7 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { DEFAULT_MESSAGE } from "../src/options.js"
 
 setDefaultTimeout(180_000)
@@ -422,6 +422,43 @@ test("infinite loop expires at the configured deadline", async () => {
     // confirming no further nudges were delivered.
     await waitForSessionIdle(e2e, sessionID)
     expect((await rpcCall<Status>(e2e, "status", { sessionID })).sentCount).toBe(sentCount)
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("deleting a session stops its active loop", async () => {
+  const e2e = await createOpenCodeE2E({
+    plugin: "unicorn",
+    pluginPackage: PACKAGE_ROOT,
+    pluginOptions: { ...LOOP_OPTIONS, delayMs: 200, cooldownMs: 0 },
+  })
+  try {
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: DEFAULT_MESSAGE },
+      response: { content: "NUDGE_ACK" },
+    })
+    const sessionID = await createSession(e2e, "Infinite-Loop-E2E-Delete")
+    await prompt(e2e, sessionID, "E2E_DELETE_BEGIN")
+    await rpcCall<Status>(e2e, "start", { sessionID, durationMs: 60_000 })
+    await waitFor(
+      async () => ((await rpcCall<Status>(e2e, "status", { sessionID })).sentCount ?? 0) >= 1,
+      "the loop never nudged before deletion",
+      20_000,
+    )
+
+    const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}`, {
+      method: "DELETE",
+      headers: headers(),
+    })
+    expect(response.ok).toBe(true)
+
+    await waitFor(
+      async () => (await rpcCall<Status>(e2e, "status", { sessionID })).active === false,
+      "the loop kept running after its session was deleted",
+      10_000,
+    )
+    expect((await rpcCall<Status>(e2e, "status", { sessionID })).outcome).toBeUndefined()
   } finally {
     await e2e.close()
   }

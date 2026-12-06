@@ -171,6 +171,8 @@ export class DelayedQueueController {
 
   hydrate(sessionID: string, stored: PersistedDelayedQueue): void {
     if (this.disposed) return
+    // A session that moved back keeps its live state; never overwrite it with an older snapshot.
+    if (this.states.has(sessionID)) return
     const restarted = stored.boot !== this.options.boot
     const hasWaiting = stored.items.length > 0
     // A restart only protects sessions that actually had messages waiting: those prompts must
@@ -208,6 +210,18 @@ export class DelayedQueueController {
     const state = this.states.get(sessionID)
     if (!state) return this.emptyStatus(sessionID)
     return this.snapshot(state)
+  }
+
+  hasState(sessionID: string): boolean {
+    return this.states.has(sessionID)
+  }
+
+  /** Runs the normal idle kick without changing the persisted queue. */
+  async wake(sessionID: string): Promise<void> {
+    await this.withLock(sessionID, async () => {
+      const state = this.states.get(sessionID)
+      if (state) await this.kickLocked(state)
+    })
   }
 
   async enqueue(
@@ -490,13 +504,23 @@ export class DelayedQueueController {
   }
 
   async onSessionDeleted(sessionID: string): Promise<void> {
+    await this.clearSession(sessionID)
+  }
+
+  /** Stops managing a session that moved to another folder without deleting its stored queue. */
+  async detach(sessionID: string): Promise<void> {
+    await this.clearSession(sessionID)
+  }
+
+  private async clearSession(sessionID: string): Promise<void> {
     await this.withLock(sessionID, async () => {
       this.cancelRecheck(sessionID)
-      this.states.delete(sessionID)
+      const existed = this.states.delete(sessionID)
       for (const [id, job] of this.jobs) {
         if (job.sessionID === sessionID || job.childSessionID === sessionID) this.jobs.delete(id)
       }
       this.parents.delete(sessionID)
+      if (existed) this.options.onChange(this.emptyStatus(sessionID))
     })
   }
 

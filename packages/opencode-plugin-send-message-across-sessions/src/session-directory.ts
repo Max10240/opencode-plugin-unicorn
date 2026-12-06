@@ -11,9 +11,12 @@ export interface OnlineSession {
   readonly updatedAt: number
 }
 
-type EventContext = Pick<Context, "event" | "storage">
+type EventContext = Pick<Context, "event" | "storage"> & {
+  readonly location?: Context["location"]
+}
 type StorageContext = Pick<Context, "storage"> & {
   readonly session?: Pick<Context["session"], "list">
+  readonly location?: Context["location"]
 }
 
 type SessionRecord = {
@@ -25,116 +28,168 @@ type SessionRecord = {
   updatedAt: number
 }
 
-const sessions = new Map<string, SessionRecord>()
-const deleted = new Set<string>()
+type Watcher = {
+  readonly key: string
+  readonly controller: AbortController
+  references: number
+  seeded: boolean
+  seeding?: Promise<void>
+  generation: number
+}
+
+type Registry = {
+  /** One merged view for the whole process: this feature is explicitly cross-folder. */
+  readonly sessions: Map<string, SessionRecord>
+  readonly deleted: Set<string>
+  readonly watchers: Map<string, Watcher>
+  /** The last authoritative server-wide session list. */
+  live: Set<string>
+}
+
+const REGISTRY = Symbol.for("max10240.send-message-across-sessions.directory")
 const SESSION_STORAGE_PREFIX = "online-sessions/"
 const SEED_TIMEOUT_MS = 2_000
 const TOOL_WAIT_MS = 250
 const MAX_SCAN_PAGES = 200
-let watcher:
-  | {
-      readonly controller: AbortController
-      references: number
-    }
-  | undefined
-let seeded = false
-let seeding: Promise<void> | undefined
-let generation = 0
+
+function registry(): Registry {
+  const value = globalThis as typeof globalThis & { [REGISTRY]?: Registry }
+  return value[REGISTRY] ??= { sessions: new Map(), deleted: new Set(), watchers: new Map(), live: new Set() }
+}
+
+function watcherKey(context: Pick<StorageContext, "location">): string {
+  return `${context.location?.directory ?? ""}\u0000${context.location?.workspaceID ?? ""}`
+}
 
 export function acquireSessionDirectory(context: EventContext): () => void {
+  const state = registry()
+  const key = watcherKey(context)
+  let watcher = state.watchers.get(key)
   if (!watcher) {
     const controller = new AbortController()
-    watcher = { controller, references: 0 }
-    void watchEvents(context, controller.signal)
+    watcher = { key, controller, references: 0, seeded: false, generation: 0 }
+    state.watchers.set(key, watcher)
+    void watchEvents(context, watcher, controller.signal)
     // Seed outside the tool path. The first list call only waits briefly for it.
-    void seed(context)
+    void seed(context, watcher)
   }
   watcher.references += 1
   let released = false
   return () => {
     if (released) return
     released = true
-    if (!watcher) return
-    watcher.references -= 1
-    if (watcher.references <= 0) {
-      watcher.controller.abort()
-      watcher = undefined
-      seeded = false
-      seeding = undefined
-      generation += 1
-      sessions.clear()
-      deleted.clear()
-    }
+    const current = state.watchers.get(key)
+    if (!current) return
+    current.references -= 1
+    if (current.references > 0) return
+    current.controller.abort()
+    state.watchers.delete(key)
+    if (state.watchers.size > 0) return
+    state.sessions.clear()
+    state.deleted.clear()
+    state.live.clear()
   }
 }
 
 export function listOnlineSessions(excludeSessionID?: string): OnlineSession[] {
+  return onlineFrom(registry().sessions, excludeSessionID)
+}
+
+function onlineFrom(sessions: ReadonlyMap<string, SessionRecord>, excludeSessionID?: string): OnlineSession[] {
   return [...sessions.values()]
     .filter((session) => session.id !== excludeSessionID)
     .sort((left, right) => right.updatedAt - left.updatedAt)
 }
 
 /**
- * Returns the in-memory directory. It never queries the session database: the initial seed and
- * the event watcher own that work, so a busy turn can never deadlock a tool call.
+ * Returns the merged in-memory directory. It never queries the session database on the tool path:
+ * each location's initial seed and event watcher own that work, so a busy turn cannot deadlock a
+ * tool call.
  */
 export async function listOnlineSessionsAcrossContexts(
   context: StorageContext,
   excludeSessionID?: string,
   timeoutMs = TOOL_WAIT_MS,
 ): Promise<OnlineSession[]> {
-  const empty = sessions.size === 0
-  if (!seeded || empty) {
-    if (!seeding) void seed(context, SEED_TIMEOUT_MS, seeded && empty)
-    if (seeding) await withTimeout(seeding, timeoutMs).catch(() => {})
+  const state = registry()
+  const key = watcherKey(context)
+  const watcher = state.watchers.get(key)
+  if (!watcher) {
+    // Direct callers (tests, or a tool before activation) still get a seed.
+    const created: Watcher = { key, controller: new AbortController(), references: 0, seeded: false, generation: 0 }
+    state.watchers.set(key, created)
+    void seed(context, created)
+    await withTimeout(created.seeding ?? Promise.resolve(), timeoutMs).catch(() => {})
+  } else if (!watcher.seeded || state.sessions.size === 0) {
+    if (!watcher.seeding) void seed(context, watcher, SEED_TIMEOUT_MS, watcher.seeded && state.sessions.size === 0)
+    if (watcher.seeding) await withTimeout(watcher.seeding, timeoutMs).catch(() => {})
   }
-  return listOnlineSessions(excludeSessionID)
+  const merged = new Map(state.sessions)
+  const live = state.live
+  if (live.size > 0 && typeof context.storage?.scan === "function") {
+    await withTimeout(scanStoredSessions(context, merged), timeoutMs).catch(() => {})
+    for (const id of merged.keys()) if (!live.has(id)) merged.delete(id)
+  }
+  return onlineFrom(merged, excludeSessionID)
 }
 
-/** Test isolation: drop the process-wide directory and watcher. */
+/** Test isolation: drop every process-wide watcher and record. */
 export function resetSessionDirectoryForTests(): void {
-  watcher?.controller.abort()
-  watcher = undefined
-  seeded = false
-  seeding = undefined
-  generation += 1
-  sessions.clear()
-  deleted.clear()
+  const state = registry()
+  for (const watcher of state.watchers.values()) watcher.controller.abort()
+  state.watchers.clear()
+  state.sessions.clear()
+  state.deleted.clear()
+  state.live.clear()
 }
 
-async function seed(context: StorageContext, timeoutMs = SEED_TIMEOUT_MS, force = false): Promise<void> {
-  if (seeding) return seeding
-  if (seeded && !force) return
-  const run = generation
+async function seed(
+  context: StorageContext,
+  watcher: Watcher,
+  timeoutMs = SEED_TIMEOUT_MS,
+  force = false,
+): Promise<void> {
+  if (watcher.seeding) return watcher.seeding
+  if (watcher.seeded && !force) return
+  const state = registry()
+  const run = watcher.generation
+  const started = Date.now()
   const current = (async () => {
-    const all = new Map(sessions)
+    const all = new Map(state.sessions)
     const merge = () => {
-      if (generation !== run) return
-      // Merge without resurrecting a session deleted while the seed was running.
+      if (watcher.generation !== run) return
       for (const [id, record] of all) {
-        if (deleted.has(id)) continue
-        const existing = sessions.get(id)
-        if (!existing || record.updatedAt >= existing.updatedAt) sessions.set(id, record)
+        if (state.deleted.has(id)) continue
+        const existing = state.sessions.get(id)
+        if (!existing || record.updatedAt > existing.updatedAt) state.sessions.set(id, record)
       }
     }
     if (typeof context.storage?.scan === "function") {
       await withTimeout(scanStoredSessions(context, all), timeoutMs).catch(() => undefined)
-      // Make durable records available even if the session API is slow or stalled.
       merge()
     }
     const authoritative = await withTimeout(listFromSessionApi(context), timeoutMs).catch(() => undefined)
-    if (generation !== run) return
+    if (watcher.generation !== run) return
     if (authoritative !== undefined) {
-      for (const record of authoritative) all.set(record.id, record)
+      for (const record of authoritative) {
+        all.set(record.id, record)
+        // The authoritative row wins even when a stored copy has the same timestamp.
+        state.sessions.set(record.id, record)
+      }
       const live = new Set(authoritative.map((session) => session.id))
-      void withTimeout(pruneStoredSessions(context, live, run), timeoutMs).catch(() => {})
+      // Keep sessions that appeared while the authoritative list was being read.
+      for (const [id, record] of state.sessions) {
+        if (record.updatedAt >= started) live.add(id)
+      }
+      if (live.size > 0) state.live = live
+      void withTimeout(pruneStoredSessions(context, live, started), timeoutMs).catch(() => {})
     }
     merge()
-    if (generation === run) seeded = true
+    if (watcher.generation === run) watcher.seeded = true
   })()
-  seeding = current
+  watcher.seeding = current
   void current.finally(() => {
-    if (seeding === current) seeding = undefined
+    if (watcher.seeding === current) watcher.seeding = undefined
   }).catch(() => {})
   return current
 }
@@ -195,12 +250,13 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | und
   })
 }
 
-async function pruneStoredSessions(context: StorageContext, live: ReadonlySet<string>, generationAtStart: number) {
+async function pruneStoredSessions(context: StorageContext, live: ReadonlySet<string>, started: number) {
   if (typeof context.storage?.scan !== "function") return
+  const state = registry()
   let after: string | undefined
   const seen = new Set<string>()
   for (let pageIndex = 0; pageIndex < MAX_SCAN_PAGES; pageIndex++) {
-    if (generation !== generationAtStart) return
+    if (state.watchers.size === 0) return
     const page = await context.storage.scan({
       prefix: SESSION_STORAGE_PREFIX,
       limit: 200,
@@ -208,9 +264,10 @@ async function pruneStoredSessions(context: StorageContext, live: ReadonlySet<st
     })
     if (!page || !Array.isArray(page.entries)) return
     for (const entry of page.entries) {
-      if (generation !== generationAtStart) return
       if (!isSessionRecord(entry.value) || live.has(entry.value.id)) continue
-      sessions.delete(entry.value.id)
+      // A session created while the authoritative list was being read must not be pruned.
+      if (entry.value.updatedAt >= started) continue
+      state.sessions.delete(entry.value.id)
       try { await context.storage.remove(entry.key) } catch {}
     }
     const next = typeof page.next === "string" && page.next ? page.next : undefined
@@ -232,9 +289,8 @@ async function scanStoredSessions(context: StorageContext, all: Map<string, Sess
     if (!page || !Array.isArray(page.entries)) return
     for (const entry of page.entries) {
       if (!isSessionRecord(entry.value)) continue
-      if (deleted.has(entry.value.id)) continue
       const current = all.get(entry.value.id)
-      if (!current || entry.value.updatedAt >= current.updatedAt) all.set(entry.value.id, entry.value)
+      if (!current || entry.value.updatedAt > current.updatedAt) all.set(entry.value.id, entry.value)
     }
     const next = typeof page.next === "string" && page.next ? page.next : undefined
     if (!next || next === after || seen.has(next) || page.entries.length === 0) return
@@ -243,7 +299,7 @@ async function scanStoredSessions(context: StorageContext, all: Map<string, Sess
   }
 }
 
-async function watchEvents(context: EventContext, signal: AbortSignal) {
+async function watchEvents(context: EventContext, watcher: Watcher, signal: AbortSignal) {
   while (!signal.aborted) {
     try {
       for await (const event of context.event.subscribe({ signal })) {
@@ -270,8 +326,15 @@ async function watchEvents(context: EventContext, signal: AbortSignal) {
       // Reconnect and re-seed to recover events missed during the gap.
     }
     if (signal.aborted) return
-    await new Promise((resolve) => setTimeout(resolve, 1_000))
-    void seed(context, SEED_TIMEOUT_MS, true)
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1_000)
+      signal.addEventListener("abort", () => {
+        clearTimeout(timer)
+        resolve()
+      }, { once: true })
+    })
+    if (signal.aborted) return
+    void seed(context, watcher, SEED_TIMEOUT_MS, true)
   }
 }
 
@@ -281,22 +344,25 @@ function updateFromEvent(event: {
   readonly location?: { readonly directory?: string }
   readonly data?: unknown
 }): SessionRecord | undefined {
+  const state = registry()
   const data = isRecord(event.data) ? event.data : {}
   const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
   if (!sessionID) return
   const now = typeof event.created === "number" ? event.created : Date.now()
 
   if (event.type === "session.deleted") {
-    sessions.delete(sessionID)
-    deleted.add(sessionID)
+    state.sessions.delete(sessionID)
+    state.deleted.add(sessionID)
+    state.live.delete(sessionID)
     return { id: sessionID, status: "idle", createdAt: now, updatedAt: now }
   }
 
-  deleted.delete(sessionID)
-  const current = sessions.get(sessionID)
+  state.deleted.delete(sessionID)
+  state.live.add(sessionID)
+  const current = state.sessions.get(sessionID)
   if (event.type === "session.created") {
     const location = isRecord(data.location) ? data.location : undefined
-    sessions.set(sessionID, {
+    const record: SessionRecord = {
       id: sessionID,
       title: typeof data.title === "string" ? data.title : undefined,
       directory:
@@ -304,8 +370,9 @@ function updateFromEvent(event: {
       status: "idle",
       createdAt: now,
       updatedAt: now,
-    })
-    return sessions.get(sessionID)
+    }
+    state.sessions.set(sessionID, record)
+    return record
   }
 
   const next: SessionRecord = {
@@ -330,7 +397,7 @@ function updateFromEvent(event: {
     if (typeof location?.directory === "string") next.directory = location.directory
   }
 
-  sessions.set(sessionID, next)
+  state.sessions.set(sessionID, next)
   return next
 }
 
