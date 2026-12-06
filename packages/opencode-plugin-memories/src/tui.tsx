@@ -10,25 +10,15 @@ export const COMMAND_ID = "max10240.memories.open"
 
 type Target = { directory: string; sessionID: string }
 type Turn = { seq: number; createdAt: number; text: string; imageIDs: string[]; agent: string; tools: string[] }
-type RecallUsage = { turns: number; chars: number }
-type Usage = { memory: { count: number; chars: number }; recall: RecallUsage }
-type Preview = { text: string; chars: number; count: number; updatedAt: number; recall: RecallUsage }
+type Usage = { memory: { count: number; chars: number } }
+type Preview = { text: string; chars: number; count: number; updatedAt: number }
 type View = "messages" | "memories" | "preview"
+type OpenView = "messages" | "memories"
 
-type UsageShape = { memory: { count: number; chars: number }; recall: RecallUsage }
-
-function usageLabel(usage: UsageShape | undefined): string {
-  const memory = usage && usage.memory.count > 0
-    ? `memories ${usage.memory.count} · ${usage.memory.chars} chars`
+function memoryUsageLabel(memory: { count: number; chars: number } | undefined): string {
+  return memory && memory.count > 0
+    ? `memories ${memory.count} · ${memory.chars} chars`
     : "memories none"
-  const recall = usage && usage.recall.turns > 0
-    ? `recall ${usage.recall.turns} turns · ${usage.recall.chars} chars`
-    : "recall none"
-  return `${memory}   ${recall}`
-}
-
-function previewUsage(preview: Preview | undefined): UsageShape | undefined {
-  return preview ? { memory: { count: preview.count, chars: preview.chars }, recall: preview.recall } : undefined
 }
 
 export default Plugin.define({ id: "max10240.memories.tui", setup: setupMemoriesTui })
@@ -56,7 +46,7 @@ export function setupMemoriesTui(context: Context) {
       bind: keybind,
       palette: true,
       slash: { name: "memories" },
-      run: () => void open(context),
+      run: () => void open(context, "messages"),
     }],
   }))
   return () => slotCleanup?.()
@@ -74,13 +64,13 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function open(context: Context) {
+async function open(context: Context, initialView: OpenView) {
   const target = await currentTarget(context)
   if (!target) {
     void context.ui.toast.show({ message: "Open a session first", variant: "warning" })
     return
   }
-  context.ui.dialog.show(() => <MemoriesPanel context={context} target={target} />)
+  context.ui.dialog.show(() => <MemoriesPanel context={context} target={target} initialView={initialView} />)
 }
 
 function MemoryFooter(props: { context: Context }) {
@@ -115,13 +105,18 @@ function MemoryFooter(props: { context: Context }) {
   })
   return (
     <Show when={sessionID()}>
-      <text fg={props.context.theme.surface("dialog").text.muted}>{usageLabel(usage())}</text>
+      <text
+        fg={props.context.theme.surface("dialog").text.muted}
+        onMouseUp={() => void open(props.context, "memories")}
+      >
+        {memoryUsageLabel(usage()?.memory)}
+      </text>
     </Show>
   )
 }
 
-function MemoriesPanel(props: { context: Context; target: Target }) {
-  const [view, setView] = createSignal<View>("messages")
+function MemoriesPanel(props: { context: Context; target: Target; initialView: OpenView }) {
+  const [view, setView] = createSignal<View>(props.initialView)
   const [entries, setEntries] = createSignal<MemoryEntry[]>([])
   const [turns, setTurns] = createSignal<Turn[]>([])
   const [preview, setPreview] = createSignal<Preview>()
@@ -289,10 +284,14 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
       { bind: "ctrl+u", title: "Clear selection", enabled: () => view() === "messages", run: clearSelection },
       { bind: "ctrl+a", title: "Save selected as Important memories", enabled: () => view() === "messages", run: () => void add() },
       { bind: "ctrl+d", title: "Delete memory", enabled: () => view() === "memories", run: () => void remove() },
-      { bind: "ctrl+g", title: "Show injected instruction preview", run: () => { setView("preview"); void fetchPreview() } },
+      { bind: "ctrl+g", title: "Toggle list and instruction", run: () => {
+        if (view() === "preview") { setView("memories"); return }
+        setView("preview")
+        void fetchPreview()
+      } },
       { bind: "ctrl+r", title: "Refresh", run: () => void refresh() },
-      { bind: "tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setPendingDelete(undefined) } },
-      { bind: "shift+tab", title: "Switch view", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setPendingDelete(undefined) } },
+      { bind: "tab", title: "Switch view", enabled: () => view() !== "preview", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setPendingDelete(undefined) } },
+      { bind: "shift+tab", title: "Switch view", enabled: () => view() !== "preview", run: () => { setView(view() === "messages" ? "memories" : "messages"); setCursor(0); setPendingDelete(undefined) } },
       { bind: "up", title: "Previous row", run: () => move(-1) },
       { bind: "down", title: "Next row", run: () => move(1) },
       { bind: "f1", title: "Toggle help", run: () => setHelp((value) => !value) },
@@ -313,12 +312,14 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
         </text>
       </box>
       <text fg={theme.text.muted}>{props.context.ui.format.path(props.target.directory)} · {props.target.sessionID}</text>
-      <text fg={theme.text.muted}>{usageLabel(previewUsage(preview()))}</text>
+      <text fg={theme.text.muted}>
+        {memoryUsageLabel(preview() ? { count: preview()!.count, chars: preview()!.chars } : undefined)}
+      </text>
       <Show when={help()}>
         <box flexDirection="column" paddingLeft={1} backgroundColor={theme.background.raised.high}>
           <text fg={theme.text.base}>ctrl+x select · ctrl+b select all · ctrl+u clear · ctrl+a save</text>
           <text fg={theme.text.muted}>ctrl+d twice delete</text>
-          <text fg={theme.text.muted}>ctrl+g instruction preview · ctrl+r refresh · tab messages/saved · ↑/↓ move · f1 help · esc close</text>
+          <text fg={theme.text.muted}>ctrl+g list/instruction · ctrl+r refresh · tab messages/saved · ↑/↓ move · f1 help · esc close</text>
         </box>
       </Show>
       <Show when={view() === "messages" || view() === "memories"}>
@@ -369,17 +370,14 @@ function MemoriesPanel(props: { context: Context; target: Target }) {
           </For>
         </Show>
         <Show when={view() === "preview"}>
-          <text fg={theme.text.muted}>
-            {`${usageLabel(previewUsage(preview()))} · updated ${preview()?.updatedAt ? new Date(preview()!.updatedAt).toISOString() : "never"}`}
-          </text>
-          <text fg={theme.text.base} wrapMode="word">{preview()?.text ?? "No instruction preview available."}</text>
+          <text fg={theme.text.base} wrapMode="word">{preview()?.text || "none"}</text>
         </Show>
       </scrollbox>
       <text fg={theme.text.muted}>
         {view() === "messages"
           ? "ctrl+x select · ctrl+b all · ctrl+u clear · ctrl+a save · tab saved · esc close"
           : view() === "memories"
-            ? "ctrl+d twice delete · ctrl+g preview · ctrl+r refresh · esc close"
+            ? "ctrl+d twice delete · ctrl+g instruction · ctrl+r refresh · esc close"
             : "esc return to saved list · f1 help"}
       </text>
     </box>

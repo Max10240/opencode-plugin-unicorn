@@ -36,16 +36,6 @@ const turn = {
   additionalProperties: false,
 } as const
 
-const recallUsage = {
-  type: "object",
-  properties: {
-    turns: { type: "number" },
-    chars: { type: "number" },
-  },
-  required: ["turns", "chars"],
-  additionalProperties: false,
-} as const
-
 const usage = {
   type: "object",
   properties: {
@@ -58,9 +48,8 @@ const usage = {
       required: ["count", "chars"],
       additionalProperties: false,
     },
-    recall: recallUsage,
   },
-  required: ["memory", "recall"],
+  required: ["memory"],
   additionalProperties: false,
 } as const
 
@@ -71,9 +60,8 @@ const preview = {
     chars: { type: "number" },
     count: { type: "number" },
     updatedAt: { type: "number" },
-    recall: recallUsage,
   },
-  required: ["text", "chars", "count", "updatedAt", "recall"],
+  required: ["text", "chars", "count", "updatedAt"],
   additionalProperties: false,
 } as const
 

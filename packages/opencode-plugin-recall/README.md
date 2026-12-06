@@ -50,6 +50,20 @@ See [`docs/agent-reply-references.md`](../../docs/agent-reply-references.md) for
 - `recover_image_for_recall_message_only({ ids: string[] })` — restores `Image-U<seq>.<index>` images into
   temporary files.
 
+## Panel and footer
+
+When this plugin is enabled, its TUI contributes a separate footer segment:
+`recall 11 turns · 1104 chars`, or `recall none` when nothing is injected. Clicking it opens the panel.
+
+- `/recall` also opens the panel.
+- The list is read-only and shows the turns **currently present in the injected instruction**:
+  `U<seq>`, the user's text, and the date. Agent text and tools are not shown.
+- `Ctrl+G` toggles the list and the exact stored `recall.messages` instruction, including its heading
+  and tool notes. The instruction view also shows the plugin's turn and character counts; it never
+  includes the `<context>` wrapper.
+- This plugin never renders the Memories footer or panel; enabling only one plugin shows only that
+  plugin's footer.
+
 ## Options
 
 ```jsonc

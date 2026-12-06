@@ -32,13 +32,15 @@ See [the shared design note](../../docs/agent-reply-references.md) for ID, rever
 ## Panel and footer
 
 - One memory is one user turn, so the memory count is also the number of selected turns.
-- The panel shows the memory count and instruction character count in the header and preview.
-- The TUI footer shows both plugins and is always present for an active session:
-  `memories 3 · 12000 chars   recall 18 turns · 31000 chars`.
-  When a side is empty it says `none`: `memories none   recall none`.
+- The panel shows only the memory count and instruction character count.
+- The TUI footer segment is shown for an active session and only contains this plugin:
+  `memories 3 · 12000 chars`, or `memories none` when empty. Clicking it opens the panel at Saved.
+  The Recall plugin contributes its own separate footer segment when it is enabled.
+- `Ctrl+Shift+M` or `/memories` opens Messages; clicking the footer opens Saved.
 - The search box filters the current view: user text in Messages, `U<seq>` in Saved.
 - Counts are exact integers; no decimal or token estimate is shown.
-- The preview view shows the exact injected `memories.important` text and the same numbers.
+- `Ctrl+G` toggles the list and the exact injected `memories.important` instruction. Returning from
+  the instruction always goes to Saved.
 
 ## Panel shortcuts
 
@@ -48,7 +50,7 @@ See [the shared design note](../../docs/agent-reply-references.md) for ID, rever
 | `Ctrl+B` / `Ctrl+U` | Select all visible / clear selection |
 | `Ctrl+A` | Save selected turns |
 | `Ctrl+D` | Delete memory (press twice to confirm) |
-| `Ctrl+G` | Show the exact instruction preview (text, usage, last update) |
+| `Ctrl+G` | Toggle the list and the exact injected instruction |
 | `Ctrl+R` | Refresh |
 | `Tab` | Switch between messages and saved memories |
 | `F1` / `Esc` | Help / close |

@@ -88,6 +88,62 @@ test("memories panel ignores printable action keys and needs a second ctrl+d to 
   }
 })
 
+test("footer opens Saved, ctrl+g toggles instruction, and Memory-only hides recall", async () => {
+  const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: PACKAGE_ROOT })
+  const sessionID = await createSession(e2e, "Memories-Footer")
+  const tui = await createTui(e2e, sessionID, "memories-footer", { width: 180, height: 48 })
+  try {
+    await tui.waitFor("Memories-Footer", "TUI did not start")
+    if (tui.pane().includes("Connect an integration")) {
+      tui.send(["Escape"])
+      await tui.waitUntil(() => !tui.pane().includes("Connect an integration"), "integration dialog did not close", 5_000)
+    }
+    await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
+    await prompt(e2e, sessionID, "MEMORIES_FOOTER_PROBE")
+
+    // The empty footer is still clickable and opens Saved; a disabled Recall contributes nothing.
+    await tui.waitFor("memories none", "footer did not show the empty memory count")
+    expect(tui.pane()).not.toContain("recall")
+    tui.clickText("memories none")
+    await tui.waitFor("Important memories Saved", "footer click did not open Saved")
+    tui.send(["Escape"])
+    await tui.waitUntil(() => !tui.pane().includes("Important memories Saved"), "empty Saved panel did not close")
+
+    // The command palette entry still opens Messages.
+    await openMemories(tui)
+    await tui.waitFor("MEMORIES_FOOTER_PROBE", "messages did not load")
+    tui.send(["C-g"])
+    await tui.waitFor("Instruction preview", "ctrl+g did not open the instruction")
+    expect(tui.pane()).toContain("memories none")
+    expect(tui.pane()).toContain("none")
+    tui.send(["C-g"])
+    await tui.waitFor("Important memories Saved", "ctrl+g did not return to Saved")
+
+    tui.send(["Tab"])
+    await tui.waitFor("Important memories Messages", "tab did not return to Messages")
+    tui.send(["C-x"])
+    await tui.waitFor("Selected 1 user turn(s)", "ctrl+x did not select the turn")
+    tui.send(["C-a"])
+    await tui.waitFor("Important memories Saved", "ctrl+a did not save the selection")
+    await tui.waitUntil(() => tui.pane().includes("memories 1"), "footer did not show one memory", 10_000)
+
+    tui.send(["Escape"])
+    await tui.waitUntil(() => !tui.pane().includes("Important memories Saved"), "panel did not close")
+    await tui.waitUntil(() => tui.pane().includes("memories 1"), "footer did not update after saving", 10_000)
+    tui.clickText("memories 1")
+    await tui.waitFor("Important memories Saved", "footer click did not reopen Saved")
+    tui.send(["C-g"])
+    await tui.waitFor("Instruction preview", "ctrl+g did not reopen the instruction")
+    expect(tui.pane()).toContain("## Important memories (curated by user)")
+    expect(tui.pane()).toContain("memories 1 ·")
+    tui.send(["C-g"])
+    await tui.waitFor("Important memories Saved", "ctrl+g did not return to Saved again")
+  } finally {
+    await tui.close()
+    await e2e.close()
+  }
+})
+
 test("arrow navigation keeps the highlighted row inside the scroll view", async () => {
   const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: PACKAGE_ROOT })
   try {
@@ -120,7 +176,6 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       await openMemories(tui)
       await tui.waitFor("SCROLL_MARK_59", "messages did not load into the panel", 10_000)
       expect(tui.pane()).toContain("memories none")
-      expect(tui.pane()).toContain("recall none")
       expect(tui.pane()).toContain("shell x3")
 
       // Route through a view that unmounts the search input, then return to Saved.
@@ -148,7 +203,6 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       tui.send(["C-g"])
       await tui.waitFor("Instruction preview", "ctrl+g did not open the preview", 10_000)
       expect(tui.pane()).toContain("memories none")
-      expect(tui.pane()).toContain("recall none")
       tui.send(["Escape"])
       await tui.waitFor("Important memories Saved", "escape did not return from preview", 10_000)
     } finally {

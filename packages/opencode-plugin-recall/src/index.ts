@@ -5,6 +5,7 @@ import { latestCompaction, openDB, resolveDBPath, type CompactionBoundary, type 
 import { RECALL_HEADER, agentDetail, renderRecall, userDetail } from "./format.js"
 import { cleanupTempImages, recoverImage, sessionImageTempDir } from "./images.js"
 import { buildSnapshot, keptImageRefs, readAgentReply, readUserMessage, userSeqByMessageID } from "./reader.js"
+import { RecallRpc } from "./rpc.js"
 import {
   AGENT_REPLY_TOOL,
   IMAGE_TOOL,
@@ -25,6 +26,30 @@ const MEMORIES_INSTRUCTION_KEY = "memories.important"
 function owns(context: Context, info: { location?: { directory?: string } } | undefined): boolean {
   const directory = info?.location?.directory
   return typeof directory === "string" && directory === context.location.directory
+}
+
+async function ownsSession(context: Context, sessionID: string, directory: string): Promise<boolean> {
+  try {
+    const info = await context.session.get({ sessionID })
+    return info?.location?.directory === directory
+  } catch {
+    return false
+  }
+}
+
+function fail(request: { error: (code: "invalid", message: string, metadata: Record<string, unknown>) => unknown }, message: string) {
+  return request.error("invalid", message, {})
+}
+
+function turnSeqs(text: string): number[] {
+  // Match rendered turn headers (anchor immediately followed by USER:), not a user message
+  // that happens to contain a similar line.
+  return [...new Set([...text.matchAll(/^--- \[U(\d+)\] \d{4}-\d{2}-\d{2}T[^\n]* ---\nUSER:/gm)].map((match) => Number(match[1])))].filter((seq) => Number.isSafeInteger(seq) && seq > 0)
+}
+
+function turnCount(text: string): number {
+  const header = /^## Earlier conversation \((\d+) of \d+ user turns\)$/m.exec(text)
+  return header ? Number(header[1]) : turnSeqs(text).length
 }
 
 function sleep(ms: number) {
@@ -109,6 +134,28 @@ export async function setupRecall(context: Context) {
       // Persistence is best-effort; memory still prevents repeats in this process.
     }
   }
+
+  const rpc = typeof context.rpc?.register === "function"
+    ? await context.rpc.register(RecallRpc, {
+      usage: async (raw, request) => {
+        const input = raw as { sessionID: string; directory: string }
+        if (!await ownsSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
+        const text = await currentInstructionText(input.sessionID) ?? ""
+        return { turns: turnCount(text), chars: text.length }
+      },
+      panel: async (raw, request) => {
+        const input = raw as { sessionID: string; directory: string }
+        if (!await ownsSession(context, input.sessionID, input.directory)) return fail(request, "Session not in directory")
+        const text = await currentInstructionText(input.sessionID) ?? ""
+        const connection = await database()
+        const turns = turnSeqs(text).map((seq) => {
+          const turn = connection ? readUserMessage(connection, input.sessionID, `U${seq}`) : undefined
+          return { seq, createdAt: turn?.createdAt ?? 0, text: turn?.userText ?? "" }
+        })
+        return { text, chars: text.length, turns }
+      },
+    })
+    : undefined
 
   const tools = await context.tool.list()
   const hasTool = (name: string) => tools.some((tool) => tool.name === name)
@@ -407,6 +454,7 @@ export async function setupRecall(context: Context) {
     abort.abort()
     hook.dispose()
     toolRegistration.dispose()
+    rpc?.dispose()
     void watcher
     db?.close()
   }

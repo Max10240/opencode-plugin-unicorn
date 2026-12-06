@@ -62,6 +62,20 @@ export async function createTui(e2e: OpenCodeE2E, sessionID: string, name: strin
     pane: () => tmux(["capture-pane", "-p", "-t", target], false).stdout.toString(),
     send: (keys: string[]) => tmux(["send-keys", "-t", target, ...keys]),
     type: (text: string) => tmux(["send-keys", "-t", target, "-l", text]),
+    clickText(text: string) {
+      const lines = handle.pane().split("\n")
+      for (let index = lines.length - 1; index >= 0; index--) {
+        const column = lines[index].indexOf(text)
+        if (column < 0) continue
+        const x = column + 1
+        const y = index + 1
+        // SGR mouse press and release at the cell; tmux forwards these bytes to the TUI.
+        tmux(["send-keys", "-t", target, "-l", `\u001b[<0;${x};${y}M`])
+        tmux(["send-keys", "-t", target, "-l", `\u001b[<0;${x};${y}m`])
+        return
+      }
+      throw new Error(`could not find clickable text: ${text}\n--- ${target} ---\n${handle.pane()}`)
+    },
     async waitFor(text: string, message: string, timeout = 30_000) {
       try {
         await waitFor(async () => handle.pane().includes(text), message, timeout)

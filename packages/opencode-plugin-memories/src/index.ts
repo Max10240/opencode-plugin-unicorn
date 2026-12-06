@@ -25,7 +25,6 @@ export { MemoriesRpc } from "./rpc.js"
 export { readState, writeState, storageKey } from "./store.js"
 
 const INSTRUCTION_KEY = "memories.important"
-const RECALL_INSTRUCTION_KEY = "recall.messages"
 
 type Options = {
   enabled?: boolean
@@ -42,7 +41,6 @@ type RPCInput = {
 type Rendered = { text: string; at: number; chars: number }
 type Usage = {
   memory: { count: number; chars: number }
-  recall: { turns: number; chars: number }
 }
 
 function sleep(ms: number) {
@@ -93,11 +91,9 @@ export async function setupMemories(context: Context) {
   ) return async () => {}
 
   let db: DB | undefined = await openDB(resolveDBPath(options))
-  let dbFailure = db === undefined
   const database = async () => {
     if (db) return db
     db = await openDB(resolveDBPath(options))
-    dbFailure = db === undefined
     return db
   }
   const maxChars = Math.max(1024, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS))
@@ -168,19 +164,10 @@ export async function setupMemories(context: Context) {
 
   const usageOf = async (sessionID: string): Promise<Usage> => {
     const memoryText = await instructionText(sessionID, INSTRUCTION_KEY)
-    const recallText = await instructionText(sessionID, RECALL_INSTRUCTION_KEY)
-    const recallHeader = /^## Earlier conversation \((\d+) of \d+ user turns\)$/m.exec(recallText)
     return {
       memory: {
         count: countMemoryBlocks(memoryText),
         chars: memoryText.length,
-      },
-      recall: {
-        // Old recall formats have no counted header; count rendered turn lines until they migrate.
-        turns: recallHeader
-          ? Number(recallHeader[1])
-          : (recallText.match(/^--- \[U\d+\] \d{4}-\d{2}-\d{2}T/gm) ?? []).length,
-        chars: recallText.length,
       },
     }
   }
@@ -263,14 +250,12 @@ export async function setupMemories(context: Context) {
       await instruction(input.sessionID, input.directory, await readState(context, input.directory, input.sessionID))
       const state = rendered.get(key)
       const usage = await usageOf(input.sessionID)
-      const text = `${state?.text ?? "No memories are currently injected."}${dbFailure ? "\n[Database unavailable: check OPENCODE_DB or database schema]" : ""}`
       return {
         preview: {
-          text,
+          text: state?.text ?? "",
           chars: state?.chars ?? usage.memory.chars,
           count: usage.memory.count,
           updatedAt: state?.at ?? 0,
-          recall: usage.recall,
         },
       }
     },

@@ -129,9 +129,8 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     expect(preview.output.preview.text).not.toContain("MEM_A_TOOL_INPUT_0")
     expect(preview.output.preview.text).not.toContain("MEM_A_TOOL_OUTPUT_0")
     expect(preview.output.preview.chars).toBeGreaterThan(0)
-    const usage = await call<{ output: { memory: { count: number; chars: number }; recall: { turns: number; chars: number } } }>(e2e, e2e.workspace, "usage", { sessionID: first, directory: e2e.workspace })
+    const usage = await call<{ output: { memory: { count: number; chars: number } } }>(e2e, e2e.workspace, "usage", { sessionID: first, directory: e2e.workspace })
     expect(usage.output.memory).toEqual({ count: 2, chars: preview.output.preview.chars })
-    expect(usage.output.recall).toEqual({ turns: 0, chars: 0 })
 
     // A long agent reply triggers the reference fallback: every agent reply is omitted, no memory is dropped.
     const longEntry = await call<{ output: { entries: Array<{ id: string }> } }>(e2e, e2e.workspace, "add", { sessionID: first, directory: e2e.workspace, seqs: [9] })

@@ -7,6 +7,7 @@ import { CHECK_CACHE_VERSION, cacheKey, checkCacheDirectory, checkRuntime, distH
 import { BUILD_MANIFEST, buildFingerprint, buildLevels, concurrency, mapLimit, treeFiles, workspacePackages } from "./workspace.mjs"
 import { packWorkspace, verifyBuild } from "./test-artifacts.mjs"
 import { runCommand, timed } from "./process.mjs"
+import { acquireWorkspaceLock } from "./workspace-lock.mjs"
 
 const repository = fileURLToPath(new URL("../", import.meta.url))
 export { BUILD_MANIFEST } from "./workspace.mjs"
@@ -17,7 +18,7 @@ export { BUILD_MANIFEST } from "./workspace.mjs"
  */
 export function e2eTestLimit(file) {
   // These TUI suites depend on terminal focus/command palette; serialize them to avoid input races.
-  if (/opencode-plugin-(memories|notepad)[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return 1
+  if (/opencode-plugin-(memories|notepad|recall)[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return 1
   if (file.endsWith("test/warm-tui-e2e.test.ts")) return 1
   // Each delayed-queue TUI test spawns its own tmux server; 4 at once can starve the
   // terminal/process table when other E2E suites run in parallel.
@@ -120,7 +121,27 @@ export async function testSuites(root) {
   return groups
 }
 
-export async function executeWorkflow(mode, { root = repository, run = runCommand, fresh = false, pack = packWorkspace, cache = !fresh, cacheRoot = checkCacheDirectory(), e2eFilter } = {}) {
+const LOCKED_MODES = new Set(["build", "packaged", "e2e", "e2e-changed", "test", "check"])
+
+export async function executeWorkflow(mode, options = {}) {
+  const root = options.root ?? repository
+  // Unit/render/typecheck only read sources. Everything that reads or rewrites build output is
+  // serialized across sessions in the same checkout, because a build removes dist before
+  // recreating it and readers would otherwise observe missing workspace packages.
+  if (path.resolve(root) !== path.resolve(repository) || !LOCKED_MODES.has(mode)) return runWorkflow(mode, options)
+  const release = await acquireWorkspaceLock({ root, label: `${mode} ${process.pid}` })
+  const previousLock = process.env.UNICORN_WORKSPACE_LOCK
+  process.env.UNICORN_WORKSPACE_LOCK = "held"
+  try {
+    return await runWorkflow(mode, options)
+  } finally {
+    if (previousLock === undefined) delete process.env.UNICORN_WORKSPACE_LOCK
+    else process.env.UNICORN_WORKSPACE_LOCK = previousLock
+    await release()
+  }
+}
+
+async function runWorkflow(mode, { root = repository, run = runCommand, fresh = false, pack = packWorkspace, cache = !fresh, cacheRoot = checkCacheDirectory(), e2eFilter } = {}) {
   if (!["build", "typecheck", "test", "unit", "e2e", "packaged", "quick", "check", "e2e-changed"].includes(mode)) throw new Error(`Unknown workflow: ${mode}`)
   const started = performance.now()
   const environment = { ...process.env }

@@ -40,6 +40,17 @@
   文本和文件元数据。
 - `recover_image_for_recall_message_only({ ids })`：把 `Image-U<seq>.<index>` 图片写到临时文件。
 
+## 面板与 Footer
+
+插件启用时会贡献自己的 Footer 区域：
+`recall 11 turns · 1104 chars`，没有注入内容时显示 `recall none`。点击该区域打开面板。
+
+- `/recall` 也可以打开面板。
+- 列表只读，展示**当前实际注入**的回合：`U<seq>`、用户原文和日期；不显示 Agent 文案或工具。
+- `Ctrl+G` 在列表和保存的 `recall.messages` 完整 instruction 之间切换，包含标题和工具说明；
+  instruction 视图上方只显示本插件的回合数和字符数，不包含 `<context>` 外层包装。
+- 本插件不渲染 Memories 的 Footer 或面板；只启用一个插件时只显示该插件的 Footer。
+
 ## 配置
 
 ```jsonc

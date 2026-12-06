@@ -60,6 +60,17 @@ function messagesFor(base: any, scenario: Scenario) {
   return { info: base.info, messages }
 }
 
+async function rpcRecall<T>(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, method: string, input: Record<string, unknown>): Promise<T> {
+  const response = await fetch(`${e2e.baseURL}/api/rpc/max10240.recall/${method}?${new URLSearchParams({ "location[directory]": e2e.workspace })}`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ input }),
+  })
+  const text = await response.text()
+  if (!response.ok) throw new Error(`recall RPC ${method} failed (${response.status}): ${text}`)
+  return JSON.parse(text) as T
+}
+
 async function compact(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>, sessionID: string) {
   await api(e2e, `/api/session/${sessionID}/compact`, {})
   await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
@@ -1047,6 +1058,53 @@ test("recall migrates old instruction format exactly once", async () => {
     }
     await prompt(e2e, sessionID, "MIGRATE_AFTER")
     expect(new Bun.CryptoHasher("sha256").update(JSON.stringify(await readEntry())).digest("hex")).toBe(firstHash)
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("recall panel RPC returns the exact instruction and currently injected turns", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const conversation = await seedConversation(e2e, { turns: 12, prefix: "RRPC" })
+    await prompt(e2e, conversation.sessionID, "--- [U999] 2026-01-01T00:00:00.000Z --- FAKE_ANCHOR")
+    await compact(e2e, conversation.sessionID)
+    await prompt(e2e, conversation.sessionID, "RRPC_AFTER")
+    const entries = await api<{ data: Array<{ key: string; value?: string }> }>(
+      e2e,
+      `/api/experimental/session/${conversation.sessionID}/instructions/entries`,
+    )
+    const instruction = entries.data.find((entry) => entry.key === "recall.messages")?.value ?? ""
+    expect(instruction).toContain("## Earlier conversation")
+
+    const panel = await rpcRecall<{ output: { text: string; chars: number; turns: Array<{ seq: number; text: string; createdAt: number }> } }>(
+      e2e,
+      "panel",
+      { sessionID: conversation.sessionID, directory: e2e.workspace },
+    )
+    expect(panel.output.text).toBe(instruction)
+    expect(panel.output.chars).toBe(instruction.length)
+    const anchors = [...instruction.matchAll(/^--- \[U(\d+)\] /gm)].map((match) => Number(match[1]))
+    expect(panel.output.turns.map((turn) => turn.seq)).toEqual(anchors)
+    expect(panel.output.turns.length).toBeGreaterThan(0)
+    expect(panel.output.turns.some((turn) => turn.seq === 999)).toBe(false)
+    expect(panel.output.turns.some((turn) => turn.text.includes("RRPC_USER_"))).toBe(true)
+    expect(panel.output.turns[0].createdAt).toBeGreaterThan(0)
+
+    const usage = await rpcRecall<{ output: { turns: number; chars: number } }>(
+      e2e,
+      "usage",
+      { sessionID: conversation.sessionID, directory: e2e.workspace },
+    )
+    expect(usage.output).toEqual({ turns: anchors.length, chars: instruction.length })
+
+    const wrongSession = await fetch(`${e2e.baseURL}/api/rpc/max10240.recall/panel?${new URLSearchParams({ "location[directory]": e2e.workspace })}`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ input: { sessionID: "ses_missing", directory: e2e.workspace } }),
+    })
+    expect(wrongSession.ok).toBe(false)
+    expect(await wrongSession.text()).toContain("Session not in directory")
   } finally {
     await e2e.close()
   }

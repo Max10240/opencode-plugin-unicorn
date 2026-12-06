@@ -76,8 +76,8 @@ the same name:
 | OpenCode Go usage | `features.opencodeGoUsage` | Shows 5-hour, weekly, and monthly usage for every signed-in OpenCode Go account |
 | Infinite loop | `features.infiniteLoop` | Keeps an activated session working with idle nudges until its time window ends |
 | Retry | `features.retry` | Interrupts a running turn and sends a configurable Continue prompt, or sends it immediately when idle |
-| Recall | `features.recall` | Restores summarized turns after compaction; keeps user text and references agent replies by ID |
-| Important memories | `features.memories` | Curates selected turns; keeps user and agent text, falls back to A IDs above 64K characters |
+| Recall | `features.recall` | Restores summarized turns after compaction; keeps user text, references agent replies by ID, and adds a read-only panel |
+| Important memories | `features.memories` | Curates selected turns; keeps user and agent text, falls back to A IDs above 64K characters, and adds a clickable footer panel |
 | Notepad | `features.notepad` | Session goals and session, folder, and global notes that never interrupt the conversation |
 | Sensitive encryption | `features.sensitiveEncrypt` | Encrypts secrets with a public key and decrypts only to a file |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
