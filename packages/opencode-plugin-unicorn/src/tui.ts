@@ -13,8 +13,9 @@ import { setupDelayedQueueTui } from "@max10240/opencode-plugin-delayed-queue/tu
 import { setupRetryTui } from "@max10240/opencode-plugin-retry/tui"
 import { setupMemoriesTui } from "@max10240/opencode-plugin-memories/tui"
 import { setupRecallTui } from "@max10240/opencode-plugin-recall/tui"
+import { setupCollapseTranscript } from "@max10240/opencode-plugin-collapse-transcript/tui"
 import { unicornStatusCommand } from "./status-dialog.js"
-import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled } from "./options.js"
+import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled } from "./options.js"
 import { disposeAllSync } from "./cleanup.js"
 
 export default Plugin.define({
@@ -58,6 +59,10 @@ export default Plugin.define({
     }
     if (recallFeatureEnabled(context.options)) {
       const cleanup = setupRecallTui(childContext(context, "recall"))
+      if (cleanup) cleanups.push(cleanup)
+    }
+    if (collapseTranscriptFeatureEnabled(context.options)) {
+      const cleanup = setupCollapseTranscript(childContext(context, "collapseTranscript"))
       if (cleanup) cleanups.push(cleanup)
     }
     return () => disposeAllSync(cleanups)

@@ -12,6 +12,7 @@ import { setupInfiniteLoop } from "@max10240/opencode-plugin-infinite-loop"
 import { setupDelayedQueue } from "@max10240/opencode-plugin-delayed-queue"
 import { setupRecall } from "@max10240/opencode-plugin-recall"
 import { setupMemories } from "@max10240/opencode-plugin-memories"
+import { setupCollapseTranscript } from "@max10240/opencode-plugin-collapse-transcript"
 import { disposeAll } from "./cleanup.js"
 import { UnicornStatusRpc } from "./status-rpc.js"
 import { unicornRuntimeStatus } from "./status.js"
@@ -30,6 +31,7 @@ import {
   delayedQueueFeatureEnabled,
   recallFeatureEnabled,
   memoriesFeatureEnabled,
+  collapseTranscriptFeatureEnabled,
 } from "./options.js"
 
 export default Plugin.define({
@@ -65,6 +67,8 @@ export default Plugin.define({
         cleanups.push(await setupDelayedQueue(childContext(ctx, "delayedQueue")))
       if (recallFeatureEnabled(ctx.options)) cleanups.push(await setupRecall(childContext(ctx, "recall")))
       if (memoriesFeatureEnabled(ctx.options)) cleanups.push(await setupMemories(childContext(ctx, "memories")))
+      if (collapseTranscriptFeatureEnabled(ctx.options))
+        cleanups.push(await setupCollapseTranscript(childContext(ctx, "collapseTranscript")))
     } catch (error) {
       await disposeAll(cleanups).catch(() => undefined)
       throw error
@@ -92,4 +96,5 @@ export {
   retryFeatureEnabled,
   recallFeatureEnabled,
   memoriesFeatureEnabled,
+  collapseTranscriptFeatureEnabled,
 } from "./options.js"

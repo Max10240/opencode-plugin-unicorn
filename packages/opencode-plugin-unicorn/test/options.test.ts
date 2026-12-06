@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, type ChildPlugin } from "../src/options.js"
+import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, type ChildPlugin } from "../src/options.js"
 
 test("prompt search is enabled by default and can be disabled independently", () => {
   expect(promptSearchFeatureEnabled({})).toBe(true)
@@ -62,8 +62,17 @@ test("dead loop is enabled by default and can be disabled independently", () => 
   expect(infiniteLoopFeatureEnabled({ features: { imageGen: false } })).toBe(true)
 })
 
+test("collapse transcript is enabled by default and disables independently", () => {
+  expect(collapseTranscriptFeatureEnabled({})).toBe(true)
+  expect(collapseTranscriptFeatureEnabled({ features: { collapseTranscript: false } })).toBe(false)
+  expect(collapseTranscriptFeatureEnabled({ features: { memories: false } })).toBe(true)
+  expect(memoriesFeatureEnabled({ features: { collapseTranscript: false } })).toBe(true)
+  // The nested option object configures the plugin; only the features map toggles it.
+  expect(collapseTranscriptFeatureEnabled({ collapseTranscript: { enabled: false } })).toBe(true)
+})
+
 test("every child receives exactly its own options, including unknown nested fields", () => {
-  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeGoUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry"]
+  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeGoUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry", "recall", "memories", "collapseTranscript"]
   const options = Object.freeze({
     features: Object.freeze({ imageGen: false }), model: "legacy-model", keybind: "legacy-key", maxPrompts: 99, sessionSearchKeybind: "legacy-search-key",
     ...Object.fromEntries(names.map((name) => [name, Object.freeze({ marker: name, future: { values: [1, 2] } })])),

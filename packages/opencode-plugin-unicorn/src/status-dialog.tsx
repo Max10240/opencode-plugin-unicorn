@@ -68,6 +68,7 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Retry", !isFalse(options.features, "retry"), "interrupt and send Continue", "features.retry=false"),
     feature("Recall", !isFalse(options.features, "recall"), "post-compaction conversation restore", "features.recall=false"),
     feature("Important memories", !isFalse(options.features, "memories"), "user-curated session memories", "features.memories=false"),
+    feature("Collapse transcript", !isFalse(options.features, "collapseTranscript"), "one-click transcript folding", "features.collapseTranscript=false"),
   ]
   const defaults = () => [
     `Prompt search scope: ${options.promptSearch?.defaultScope === "project" ? "current project" : "all projects"}`,

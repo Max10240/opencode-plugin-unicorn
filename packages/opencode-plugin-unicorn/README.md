@@ -78,6 +78,7 @@ the same name:
 | Retry | `features.retry` | Interrupts a running turn and sends a configurable Continue prompt, or sends it immediately when idle |
 | Recall | `features.recall` | Restores summarized turns after compaction; keeps user text, references agent replies by ID, and adds a read-only panel |
 | Important memories | `features.memories` | Curates selected turns; keeps user and agent text, falls back to A IDs above 64K characters, and adds a clickable footer panel |
+| Collapse transcript | `features.collapseTranscript` | Folds every expanded thought and tool group from one hint in the transcript |
 | Notepad | `features.notepad` | Session goals and session, folder, and global notes that never interrupt the conversation |
 | Sensitive encryption | `features.sensitiveEncrypt` | Encrypts secrets with a public key and decrypts only to a file |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
@@ -108,6 +109,7 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 | Notepad | `notepad` | `keybind` (default `ctrl+shift+n`), `enabled`, `defaultSort` (`updated` or `created`) |
 | Recall | `recall` | `maxChars` |
 | Important memories | `memories` | `maxChars`, `keybind` |
+| Collapse transcript | `collapseTranscript` | Toggle with `features.collapseTranscript`; no required options |
 | Sensitive encryption | `sensitiveEncrypt` | `publicKeyFileForEncrypt`, `privateKeyFileForDecrypt`, `maxBytes` |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
 | Recommended config | `recommendedOpencodeConfig` | `enabled` |
@@ -169,6 +171,7 @@ Each feature has its own README with usage examples and edge cases:
 - [Retry](../opencode-plugin-retry/README.md)
 - [Recall](../opencode-plugin-recall/README.md)
 - [Important memories](../opencode-plugin-memories/README.md)
+- [Collapse transcript](../opencode-plugin-collapse-transcript/README.md)
 - [Notepad](../opencode-plugin-notepad/README.md)
 - [Sensitive encryption](../opencode-plugin-sensitive-encrypt/README.md)
 - [Sensitive protection](../opencode-plugin-sensitive-protection/README.md)

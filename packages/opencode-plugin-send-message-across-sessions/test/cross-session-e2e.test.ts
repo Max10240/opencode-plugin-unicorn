@@ -274,6 +274,7 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     delayedQueue: path.resolve(import.meta.dir, "../../opencode-plugin-delayed-queue"),
     recall: path.resolve(import.meta.dir, "../../opencode-plugin-recall"),
     memories: path.resolve(import.meta.dir, "../../opencode-plugin-memories"),
+    collapseTranscript: path.resolve(import.meta.dir, "../../opencode-plugin-collapse-transcript"),
   }
   const nodeModules = path.join(root, "node_modules")
   await mkdir(nodeModules, { recursive: true })
@@ -310,6 +311,7 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     sensitiveProtection: string
     recall: string
     memories: string
+    collapseTranscript: string
   }
 }
 
