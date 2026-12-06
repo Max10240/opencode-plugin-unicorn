@@ -104,7 +104,7 @@ function MemoryFooter(props: { context: Context }) {
     onCleanup(() => clearInterval(timer))
   })
   return (
-    <Show when={sessionID()}>
+    <Show when={sessionID() && (usage()?.memory.count ?? 0) > 0}>
       <text
         fg={props.context.theme.surface("dialog").text.muted}
         onMouseUp={() => void open(props.context, "memories")}

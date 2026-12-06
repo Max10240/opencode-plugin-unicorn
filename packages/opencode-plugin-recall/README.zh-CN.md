@@ -42,8 +42,8 @@
 
 ## 面板与 Footer
 
-插件启用时会贡献自己的 Footer 区域：
-`recall 11 turns · 1104 chars`，没有注入内容时显示 `recall none`。点击该区域打开面板。
+只有存在注入回合时插件才贡献自己的 Footer 区域：
+`recall 11 turns · 1104 chars`。点击该区域打开面板；空 Footer 区域直接省略。
 
 - `/recall` 也可以打开面板。
 - 列表只读，展示**当前实际注入**的回合：`U<seq>`、用户原文和日期；不显示 Agent 文案或工具。
