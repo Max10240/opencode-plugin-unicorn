@@ -136,15 +136,26 @@ type State = {
   deliveryAdmitted: boolean
   deliveringID?: string
   deliveringCommand: boolean
+  /**
+   * Set while an admitted prompt has not been promoted into a turn yet. `isBusy` cannot cover
+   * this window: the server reports busy only when the execution starts, one scheduler tick
+   * after admission, and a slow or jittery server widens that window. Any trigger that lands in
+   * it would admit the next item too, and the runner promotes every steer prompt of one boundary
+   * together. `id` is unknown only for a command whose expanded prompt has not been observed.
+   */
+  pendingDelivery?: { readonly at: number; readonly id?: string }
   lastSnapshot?: string
 }
 
 const MAX_DELIVERY_FAILURES = 3
+/** A promotion observed later than this means the event was missed, not that delivery is pending. */
+const PROMOTION_TIMEOUT_MS = 10_000
 
 /**
  * Owns the delayed queue per Session. The runner's `experimental.idle` hook is the
- * authoritative boundary; the controller never waits inside that hook. It either
- * admits the next item, or returns and lets a wake or a recheck run again.
+ * authoritative boundary. The controller awaits only that hook's admission so the runner can
+ * pick the message up in the same execution; it never waits for background work there. It
+ * either admits the next item, or returns and lets a wake or a recheck run again.
  */
 export class DelayedQueueController {
   private readonly states = new Map<string, State>()
@@ -272,6 +283,25 @@ export class DelayedQueueController {
     })
   }
 
+  /** Moves one message by one position. The selection follows the item, not the index. */
+  async move(sessionID: string, id: string, direction: "up" | "down"): Promise<DelayedQueueStatus> {
+    return this.withLock(sessionID, async () => {
+      const state = this.states.get(sessionID)
+      if (!state) return this.emptyStatus(sessionID)
+      const index = state.items.findIndex((item) => item.id === id)
+      if (index < 0) return this.snapshot(state)
+      const target = index + (direction === "up" ? -1 : 1)
+      if (target < 0 || target >= state.items.length) return this.snapshot(state)
+      const next = [...state.items]
+      const [item] = next.splice(index, 1)
+      next.splice(target, 0, item!)
+      state.items = next
+      state.updatedAt = this.now()
+      await this.changed(state)
+      return this.snapshot(state)
+    })
+  }
+
   async remove(sessionID: string, ids: readonly string[]): Promise<DelayedQueueStatus> {
     return this.withLock(sessionID, async () => {
       const state = this.states.get(sessionID)
@@ -281,6 +311,7 @@ export class DelayedQueueController {
       state.updatedAt = this.now()
       if (state.items.length === 0) {
         this.cancelRecheck(sessionID)
+        state.pendingDelivery = undefined
         this.releaseEmptyQueuePause(state)
       }
       await this.changed(state)
@@ -295,6 +326,7 @@ export class DelayedQueueController {
       state.items = []
       state.updatedAt = this.now()
       this.cancelRecheck(sessionID)
+      state.pendingDelivery = undefined
       this.releaseEmptyQueuePause(state)
       await this.changed(state)
       return this.snapshot(state)
@@ -332,7 +364,7 @@ export class DelayedQueueController {
       if (!state) return this.emptyStatus(sessionID)
       const item = state.items.find((entry) => entry.id === id)
       if (!item || state.delivering) return this.snapshot(state)
-      await this.deliverLocked(state, item, true)
+      await this.deliverLocked(state, item, true, true)
       return this.snapshot(state)
     })
   }
@@ -350,12 +382,32 @@ export class DelayedQueueController {
     // ours. A plain delivery must match the stable id it passed to the server.
     if (state?.delivering && (state.deliveringCommand || messageID === state.deliveringID)) {
       state.deliveryAdmitted = true
+      // A command's inbox id is only known from the prompt it expanded into. Recording it lets
+      // the promotion event release the delivery barrier for that exact item.
+      if (state.pendingDelivery !== undefined && state.pendingDelivery.id === undefined) {
+        state.pendingDelivery = { at: state.pendingDelivery.at, id: messageID }
+      }
     }
     // Bound the set; ids are only needed across a single delivery attempt.
     if (this.admitted.size > 1_000) {
       const cutoff = this.now() - 60_000
       for (const [id, at] of this.admitted) if (at < cutoff) this.admitted.delete(id)
     }
+  }
+
+  /**
+   * The server promoted a prompt from its inbox into a turn. A delivery that was only admitted
+   * is now the work of a running execution, so `isBusy` becomes authoritative again and the
+   * next message may wait for the ordinary idle boundary.
+   */
+  onInboxDelivered(sessionID: string, inboxID: string): void {
+    if (this.disposed) return
+    const pending = this.states.get(sessionID)?.pendingDelivery
+    if (pending === undefined) return
+    // A command may not have reported its expanded prompt yet; any promotion then belongs to it.
+    if (pending.id !== undefined && pending.id !== inboxID) return
+    const state = this.states.get(sessionID)
+    if (state !== undefined) state.pendingDelivery = undefined
   }
 
   /** Runs at the runner's idle boundary. Never awaits background work. */
@@ -377,6 +429,14 @@ export class DelayedQueueController {
       }
       if (state.paused || state.items.length === 0 || state.delivering) {
         await this.changed(state)
+        return
+      }
+      if (this.deliveryBlocked(state)) {
+        // The previous message is admitted but has not been promoted into a turn yet. This
+        // boundary may precede that promotion, so admitting the next item here would let the
+        // runner promote both together. Recheck so a missed promotion event cannot stall.
+        await this.changed(state)
+        this.scheduleRecheck(sessionID)
         return
       }
       const relevant = this.relevantBackground(state, background)
@@ -654,6 +714,11 @@ export class DelayedQueueController {
 
   private async kickLocked(state: State): Promise<void> {
     if (this.disposed || state.paused || state.items.length === 0 || state.delivering) return
+    if (this.deliveryBlocked(state)) {
+      // A poll or recheck landing between admission and promotion must not admit the next item.
+      this.scheduleRecheck(state.sessionID)
+      return
+    }
     if (await this.safeBusy(state.sessionID)) {
       this.scheduleRecheck(state.sessionID)
       return
@@ -669,8 +734,10 @@ export class DelayedQueueController {
     await this.deliverLocked(state, state.items[0]!)
   }
 
-  private async deliverLocked(state: State, item: DelayedQueueItem, atIdle = false): Promise<void> {
+  private async deliverLocked(state: State, item: DelayedQueueItem, atIdle = false, manual = false): Promise<void> {
     if (this.disposed || state.delivering) return
+    // Only an explicit steer-now action may pass a delivery that is still waiting to be promoted.
+    if (!manual && this.deliveryBlocked(state)) return
     if (!(await this.safeOwns(state.sessionID))) {
       // A session opened in another folder is never consumed by this instance.
       this.cancelRecheck(state.sessionID)
@@ -684,6 +751,10 @@ export class DelayedQueueController {
     state.deliveryAdmitted = false
     state.deliveringID = item.id
     state.deliveringCommand = item.command !== undefined
+    state.pendingDelivery = {
+      at: this.now(),
+      ...(item.command === undefined ? { id: item.id } : {}),
+    }
     // Claim the item before calling the server. Delivery reuses the stable item id, which the
     // server inbox deduplicates, so a rejected call can never leave an accepted prompt queued
     // for a second send.
@@ -706,23 +777,28 @@ export class DelayedQueueController {
       this.options.onError(error, state.sessionID)
       if (accepted) {
         // Already admitted: leave it claimed so it is never delivered a second time, and do not
-        // carry a stale failure count into the next item.
+        // carry a stale failure count into the next item. It will be promoted like any other
+        // admitted prompt, so the delivery barrier stays until that promotion is observed.
         state.failures = 0
         state.lastError = undefined
-      } else if (item.command !== undefined) {
-        // Not admitted, so re-queuing is safe. Do not auto-retry a command (it has no stable id
-        // for dedupe); keep it visible so the user can steer or delete it deliberately.
-        state.items.unshift(item)
-        state.paused = true
-        state.pauseReason = "delivery"
-      } else if (state.failures < MAX_DELIVERY_FAILURES) {
-        // Retry with the same id so an already-accepted prompt is not sent twice.
-        state.items.unshift(item)
-        this.scheduleRecheck(state.sessionID)
       } else {
-        state.items.unshift(item)
-        state.paused = true
-        state.pauseReason = "delivery"
+        // Nothing reached the server's inbox, so there is no turn to wait for.
+        state.pendingDelivery = undefined
+        if (item.command !== undefined) {
+          // Not admitted, so re-queuing is safe. Do not auto-retry a command (it has no stable id
+          // for dedupe); keep it visible so the user can steer or delete it deliberately.
+          state.items.unshift(item)
+          state.paused = true
+          state.pauseReason = "delivery"
+        } else if (state.failures < MAX_DELIVERY_FAILURES) {
+          // Retry with the same id so an already-accepted prompt is not sent twice.
+          state.items.unshift(item)
+          this.scheduleRecheck(state.sessionID)
+        } else {
+          state.items.unshift(item)
+          state.paused = true
+          state.pauseReason = "delivery"
+        }
       }
       // An admitted delivery that fails on the client side is already claimed above. If that
       // was the last item, an automatic pause must not outlive the queue it was protecting.
@@ -767,6 +843,10 @@ export class DelayedQueueController {
     await this.withLock(sessionID, async () => {
       const state = this.states.get(sessionID)
       if (this.disposed || !state || state.paused || state.items.length === 0 || state.delivering) return
+      if (this.deliveryBlocked(state)) {
+        this.scheduleRecheck(sessionID)
+        return
+      }
       if (await this.safeBusy(sessionID)) {
         this.scheduleRecheck(sessionID)
         return
@@ -868,6 +948,20 @@ export class DelayedQueueController {
       this.options.onError(error, sessionID)
       return true
     }
+  }
+
+  /**
+   * True while an admitted delivery has not been promoted into a turn. The timeout only exists so
+   * a missed promotion event (a dropped event stream) cannot stop the queue forever.
+   */
+  private deliveryBlocked(state: State): boolean {
+    const pending = state.pendingDelivery
+    if (pending === undefined) return false
+    if (this.now() - pending.at >= PROMOTION_TIMEOUT_MS) {
+      state.pendingDelivery = undefined
+      return false
+    }
+    return true
   }
 
   private async changed(state: State): Promise<void> {

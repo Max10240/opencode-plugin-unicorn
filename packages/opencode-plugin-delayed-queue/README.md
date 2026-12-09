@@ -13,7 +13,7 @@ descendant is quiet.
 - `/delayed-queue <message>` or `/delay <message>` adds a message to the current session's delayed queue.
 - The pending bar appears above the composer, in the same place and style as the official queued-prompt bar.
 - Click the bar, or run `/delayed-queue` with no message, to open the management panel.
-- In the panel, press `enter` or `ctrl+s` to steer now, `ctrl+d` twice to delete the selected message, `ctrl+shift+d` to clear the whole queue (confirmed), and `ctrl+p` to pause or resume. Typing letters stays in the search field.
+- In the panel, press `enter` or `ctrl+s` to steer now, `ctrl+↑`/`ctrl+↓` to move the selected message one position (the cursor stays on it), `ctrl+d` twice to delete the selected message, `ctrl+shift+d` to clear the whole queue (confirmed), and `ctrl+p` to pause or resume. Typing letters stays in the search field. Reordering is disabled while a search hides rows.
 - A queued slash command such as `/answer-directly <text>` is expanded through the same official command path used by the composer, so the queue holds the expanded text (and any `@file`/`@agent`/`@skill` attachments) just like the official Queue. If the official expansion cannot be borrowed (for example the session is idle or the client lacks the inbox API), the raw text is queued and expanded by the server at delivery instead.
 
 ## Pausing
@@ -32,7 +32,8 @@ only protects a non-empty queue: on an empty queue it is cleared on restart, plu
 when a new message is enqueued. Only the `ctrl+p` manual pause survives an empty queue.
 
 A delayed message is delivered as a normal user prompt, so it appears in the transcript like an official queued
-message. The queue is stored per session and survives hot reloads and server restarts. After a restart, only sessions
+message. Messages are delivered one per turn in queue order; the order can be changed in the panel and is persisted
+with the queue. The queue is stored per session and survives hot reloads and server restarts. After a restart, only sessions
 that had messages waiting are restored paused; a session with an empty queue stays running, so a message queued after
 the restart is delivered normally.
 
@@ -43,11 +44,13 @@ Delivers when all of these are true:
 - the session completed a turn normally, or the session is already idle and a new message was queued;
 - no relevant background job owned by the session is running;
 - no relevant background job owned by a descendant is still running (optional, on by default);
-- the queue is not paused.
+- the queue is not paused;
+- the previous message has already been promoted into its own turn.
 
 Does not deliver:
 
 - while the session is running;
+- between admitting one message and the server promoting it into a turn, so two queued messages can never share a turn;
 - while a watched background job is running;
 - after a user interrupt or an execution failure, until the next normal user prompt or an explicit resume;
 - for control-only idle boundaries such as a manual compaction;
@@ -80,5 +83,5 @@ Does not deliver:
 ## Notes
 
 - Uses the experimental `experimental.idle` session hook. On versions without it, the plugin disables itself.
-- The plugin does not hold the idle hook open while waiting; it returns and lets the runner wake it again.
+- The plugin awaits the admission inside the idle hook so the runner picks the message up in the same execution. It never waits for background work there; rechecks and the next idle boundary do that.
 - A daemon that never exits keeps its queue waiting. Delete the message or steer it now from the panel.

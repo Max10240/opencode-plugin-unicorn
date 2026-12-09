@@ -112,7 +112,9 @@ export function runWithAuthLinks(args, {
     let settled = false
     let resolved = false
     let announced = false
+    let approvalCarry = ""
     const seen = new Set()
+    const approvedUrls = new Set()
     const monitors = new Set()
     const expiryTimers = new Set()
 
@@ -184,7 +186,7 @@ export function runWithAuthLinks(args, {
       const marked = EXIT_MARKER.exec(stripAnsi(output))
       const status = marked ? Number(marked[1]) : code
       if (status === 0) {
-        for (const url of seen) record({ type: "approved", url })
+        for (const url of seen) if (!approvedUrls.has(url)) record({ type: "approved", url })
         settle()
         resolve(output)
       } else {
@@ -206,8 +208,8 @@ export function runWithAuthLinks(args, {
 
     const handle = (chunk) => {
       const text = stripAnsi(chunk.toString())
-      output = `${output}${text}`.slice(-16_000)
-      for (const url of extractAuthUrls(output)) {
+      const combined = `${output}${text}`
+      for (const url of extractAuthUrls(combined)) {
         if (seen.has(url)) continue
         seen.add(url)
         // Publish approvals expire server-side in about a minute; keep advertising that short
@@ -229,6 +231,21 @@ export function runWithAuthLinks(args, {
           log(authMessage(url, expiresAt))
         }
       }
+      output = combined.slice(-16_000)
+      // npm reports the token exchange at verbose level right after the browser approves the
+      // link, before the first upload finishes. Record it so the active resume can return.
+      // Keep a short carry so the marker is still found when the PTY splits it across chunks.
+      const approvalScan = approvalCarry + text
+      if (authEventFile && /web auth done-check finished/.test(approvalScan) && seen.size > 0) {
+        const url = [...seen].at(-1)
+        if (url && !approvedUrls.has(url)) {
+          approvedUrls.add(url)
+          record({ type: "approved", url })
+        }
+        approvalCarry = ""
+      } else {
+        approvalCarry = approvalScan.slice(-64)
+      }
       if (seen.size > 0 && /npm notice Publishing to|Publishing to https?:\/\//.test(text)) {
         for (const monitor of monitors) monitor.closed = true
         for (const handle of expiryTimers) clearTimeout(handle)
@@ -239,7 +256,14 @@ export function runWithAuthLinks(args, {
     try {
       child = spawnImpl(invocation.command, invocation.args, {
         cwd,
-        env: { ...env, ...invocation.environment, npm_config_progress: "false", NO_COLOR: "1" },
+        env: {
+          ...env,
+          ...invocation.environment,
+          npm_config_progress: "false",
+          npm_config_loglevel: "verbose",
+          NPM_CONFIG_LOGLEVEL: "verbose",
+          NO_COLOR: "1",
+        },
         stdio: ["ignore", "pipe", "pipe"],
       })
     } catch (error) {

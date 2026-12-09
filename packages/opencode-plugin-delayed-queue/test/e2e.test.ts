@@ -514,3 +514,128 @@ test("deleting a session removes its persisted queue", async () => {
     20_000,
   )
 })
+
+/** Ordered transcript entries with their text, used to prove turn boundaries. */
+async function timeline(e2e: Awaited<ReturnType<typeof createE2E>>, sessionID: string) {
+  const messages = await exported(e2e, sessionID)
+  return messages.map((message) => {
+    const text =
+      typeof message.text === "string"
+        ? message.text
+        : Array.isArray(message.content)
+          ? message.content.filter((part: Record<string, any>) => part.type === "text").map((part: any) => part.text as string).join("")
+          : ""
+    return { type: String(message.type), text }
+  })
+}
+
+test("a dock poll between admission and promotion does not admit two delayed messages in one turn", async () => {
+  const e2e = sharedLease()
+  try {
+    const sessionID = await createSession(e2e, "Delayed-Queue-Repro-Window")
+    const markers = ["DQ_REPRO_ALPHA", "DQ_REPRO_BRAVO", "DQ_REPRO_CHARLIE", "DQ_REPRO_DELTA"]
+    for (const marker of markers) {
+      e2e.proxy.mock.prependFixture({ match: { userMessage: marker }, response: { content: `${marker}_OK` } })
+    }
+    const release = await hold(e2e, sessionID, "DQ_REPRO_HOLD", "DQ_REPRO_HOLD_OK")
+    const queued = await rpc<Status>(e2e, "enqueue", { sessionID, text: markers[0]! })
+    expect(queued.items.map((item) => item.text)).toEqual(markers.slice(0, 1))
+    for (const marker of markers.slice(1)) await rpc<Status>(e2e, "enqueue", { sessionID, text: marker })
+    expect((await rpc<Status>(e2e, "status", { sessionID })).items).toHaveLength(4)
+
+    // The TUI dock calls syncJobs every second. Keep one poll in flight so it is already queued
+    // behind the delivery when the idle hook admits the first message, which is exactly the
+    // loaded-TUI window that admits a second message before its promotion lands.
+    let polling = true
+    const pollers = Array.from({ length: 1 }, () =>
+      (async () => {
+        while (polling) {
+          await rpc<Status>(e2e, "syncJobs", { sessionID, jobs: [] }).catch(() => undefined)
+        }
+      })(),
+    )
+    // Let the polls overlap the release instead of starting after it.
+    await Bun.sleep(100)
+    await release()
+    try {
+      await waitFor(
+        async () => {
+          const texts = await userTexts(e2e, sessionID)
+          return markers.every((marker) => texts.includes(marker))
+        },
+        "queued messages were not all delivered",
+        90_000,
+      )
+    } finally {
+      polling = false
+      await Promise.all(pollers)
+    }
+
+    const rows = await timeline(e2e, sessionID)
+    const delayed = rows
+      .map((row, index) => ({ ...row, index }))
+      .filter((row) => row.type === "user" && markers.includes(row.text))
+    expect(delayed).toHaveLength(4)
+    for (let index = 1; index < delayed.length; index++) {
+      const from = delayed[index - 1]!.index
+      const to = delayed[index]!.index
+      const between = rows.slice(from + 1, to)
+      // Two delayed messages promoted at one boundary are adjacent user rows with no assistant turn between them.
+      expect(between.some((row) => row.type === "assistant")).toBe(true)
+    }
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("reorders pending messages and keeps the order across a restart", async () => {
+  const e2e = await createE2E()
+  try {
+    const sessionID = await createSession(e2e, "Delayed-Queue-Reorder")
+    await waitFor(async () => {
+      try {
+        await rpc<Status>(e2e, "status", { sessionID })
+        return true
+      } catch {
+        return false
+      }
+    }, "delayed queue RPC did not become available", 20_000)
+    await rpc<Status>(e2e, "pause", { sessionID })
+    await rpc<Status>(e2e, "enqueue", { sessionID, text: "DQ_ORDER_ALPHA" })
+    await rpc<Status>(e2e, "enqueue", { sessionID, text: "DQ_ORDER_BRAVO" })
+    await rpc<Status>(e2e, "enqueue", { sessionID, text: "DQ_ORDER_CHARLIE" })
+    let state = await rpc<Status>(e2e, "status", { sessionID })
+    expect(state.items.map((item) => item.text)).toEqual(["DQ_ORDER_ALPHA", "DQ_ORDER_BRAVO", "DQ_ORDER_CHARLIE"])
+    const bravo = state.items[1]!.id
+
+    // Moving the middle message twice reaches the top; the third move is a boundary no-op.
+    state = await rpc<Status>(e2e, "move", { sessionID, id: bravo, direction: "up" })
+    expect(state.items.map((item) => item.text)).toEqual(["DQ_ORDER_BRAVO", "DQ_ORDER_ALPHA", "DQ_ORDER_CHARLIE"])
+    await rpc<Status>(e2e, "move", { sessionID, id: bravo, direction: "up" })
+    const atTop = await rpc<Status>(e2e, "move", { sessionID, id: bravo, direction: "up" })
+    expect(atTop.items.map((item) => item.text)).toEqual(["DQ_ORDER_BRAVO", "DQ_ORDER_ALPHA", "DQ_ORDER_CHARLIE"])
+
+    // An unknown id is ignored instead of throwing or reordering something else.
+    const unknown = await rpc<Status>(e2e, "move", { sessionID, id: "msg_missing", direction: "down" })
+    expect(unknown.items.map((item) => item.text)).toEqual(["DQ_ORDER_BRAVO", "DQ_ORDER_ALPHA", "DQ_ORDER_CHARLIE"])
+
+    const stored = storedQueue(e2e, sessionID)
+    expect((stored?.value.items as Array<{ text: string }>).map((item) => item.text)).toEqual([
+      "DQ_ORDER_BRAVO",
+      "DQ_ORDER_ALPHA",
+      "DQ_ORDER_CHARLIE",
+    ])
+
+    await e2e.restart()
+    await waitFor(async () => {
+      try {
+        const after = await rpc<Status>(e2e, "status", { sessionID })
+        return after.items.map((item) => item.text).join(",") === "DQ_ORDER_BRAVO,DQ_ORDER_ALPHA,DQ_ORDER_CHARLIE"
+      } catch {
+        return false
+      }
+    }, "reordered queue was not restored after restart", 20_000)
+  } finally {
+    await e2e.close()
+  }
+})

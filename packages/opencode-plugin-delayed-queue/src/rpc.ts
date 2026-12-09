@@ -199,6 +199,20 @@ export const DelayedQueueRpc = Rpc.define({
       output: status,
       errors: { invalid },
     },
+    move: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          id: { type: "string" },
+          direction: { type: "string", enum: ["up", "down"] },
+        },
+        required: ["sessionID", "id", "direction"],
+        additionalProperties: false,
+      },
+      output: status,
+      errors: { invalid },
+    },
     clear: {
       input: sessionInput,
       output: status,

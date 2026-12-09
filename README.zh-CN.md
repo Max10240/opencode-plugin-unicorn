@@ -101,5 +101,5 @@ bun run check
 ```
 
 `check` 是日常使用的完整检查；`check:release` 是无缓存的发布检查。所有包共享同一个版本。发布统一通过
-`npm run release -- --release-type=<type>` 进行。本地发布在每个 npm 浏览器认证链接处停止，并输出
+`npm run release -- --release-type=<type>` 进行。本地发布在每个 npm 浏览器认证链接处以及认证批准后停止，并输出
 `--resume <session-id>` 命令；在浏览器完成授权后再次运行该命令。完整流程和发布规则见 [AGENTS.md](AGENTS.md)。

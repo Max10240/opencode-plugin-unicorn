@@ -369,3 +369,137 @@ test("pauses after manual interrupt and resumes after the next prompt", async ()
     await tui.close()
   }
 })
+
+test("four pending messages each get their own turn under the dock polling", async () => {
+  const sessionID = await createSession(e2e, "Delayed-Queue-TUI-Repro")
+  const tui = await createTui(e2e, sessionID, "delayed-queue-repro", { width: 180, height: 48 })
+  try {
+    await readyTui(tui, "Delayed-Queue-TUI-Repro")
+    const markers = ["DQ_TUI_REPRO_A", "DQ_TUI_REPRO_B", "DQ_TUI_REPRO_C", "DQ_TUI_REPRO_D"]
+    for (const marker of markers) fixture(e2e, marker, `${marker}_OK`)
+
+    const release = await hold(tui, "DQ_TUI_REPRO_HOLD", "DQ_TUI_REPRO_HOLD_OK")
+    for (const [index, marker] of markers.entries()) await queueDelayed(tui, marker, index + 1)
+
+    await release()
+    await waitFor(
+      async () => {
+        const texts = await text(e2e, sessionID)
+        return markers.every((marker) => texts.includes(marker))
+      },
+      "queued messages were not all delivered",
+      90_000,
+    )
+    const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(
+      e2e,
+      `/api/experimental/session/${sessionID}/export`,
+    )
+    const rows = exported.data.messages.map((message) => {
+      const value =
+        typeof message.text === "string"
+          ? message.text
+          : Array.isArray(message.content)
+            ? message.content.filter((part: Record<string, any>) => part.type === "text").map((part: any) => part.text as string).join("")
+            : ""
+      return { type: String(message.type), text: value }
+    })
+    const delayed = rows
+      .map((row, index) => ({ ...row, index }))
+      .filter((row) => row.type === "user" && markers.includes(row.text))
+    expect(delayed).toHaveLength(4)
+    for (let index = 1; index < delayed.length; index++) {
+      const between = rows.slice(delayed[index - 1]!.index + 1, delayed[index]!.index)
+      expect(between.some((row) => row.type === "assistant")).toBe(true)
+    }
+  } finally {
+    await tui.close()
+  }
+})
+
+function panelSection(pane: string): string {
+  const start = pane.indexOf("Delayed prompts")
+  if (start < 0) return ""
+  const end = pane.indexOf("ctrl+shift+d clear all", start)
+  return pane.slice(start, end > start ? end : undefined)
+}
+
+function markerOrder(section: string, markers: readonly string[]): string[] {
+  return markers
+    .map((marker) => ({ marker, at: section.indexOf(marker) }))
+    .filter((entry) => entry.at >= 0)
+    .sort((left, right) => left.at - right.at)
+    .map((entry) => entry.marker)
+}
+
+function selectedLine(pane: string): string | undefined {
+  return panelSection(pane)
+    .split("\n")
+    .find((line) => line.includes("▶"))
+}
+
+test("reorders pending messages in the panel and keeps the cursor on the moved row", async () => {
+  const sessionID = await createSession(e2e, "Delayed-Queue-Reorder-TUI")
+  const tui = await createTui(e2e, sessionID, "delayed-queue-reorder", { width: 180, height: 48 })
+  try {
+    await readyTui(tui, "Delayed-Queue-Reorder-TUI")
+    const markers = ["DQ_ORDER_TUI_A", "DQ_ORDER_TUI_B", "DQ_ORDER_TUI_C"]
+    for (const marker of markers) fixture(e2e, marker, `${marker}_OK`)
+
+    const release = await hold(tui, "DQ_ORDER_TUI_HOLD", "DQ_ORDER_TUI_HOLD_OK")
+    for (const [index, marker] of markers.entries()) await queueDelayed(tui, marker, index + 1)
+
+    tui.send(["C-x", "d"])
+    await tui.waitFor("Delayed prompts", "management panel did not open")
+    tui.send(["Down"])
+    await tui.waitFor("▶ DQ_ORDER_TUI_B", "selection did not move to the second message")
+
+    // Ctrl+Up moves the selected row up and the cursor follows the message, not the index.
+    tui.send(["C-Up"])
+    await tui.waitFor("▶ DQ_ORDER_TUI_B", "selection moved off the reordered message")
+    await tui.waitUntil(
+      () => markerOrder(panelSection(tui.pane()), markers).join(",") === "DQ_ORDER_TUI_B,DQ_ORDER_TUI_A,DQ_ORDER_TUI_C",
+      "ctrl+up did not reorder the queue",
+    )
+    expect(selectedLine(tui.pane())).toContain("DQ_ORDER_TUI_B")
+    expect(selectedLine(tui.pane())).toContain("1 of 3")
+
+    // Ctrl+Down twice moves it back past the others to the bottom.
+    tui.send(["C-Down"])
+    await tui.waitUntil(
+      () => markerOrder(panelSection(tui.pane()), markers).join(",") === "DQ_ORDER_TUI_A,DQ_ORDER_TUI_B,DQ_ORDER_TUI_C",
+      "ctrl+down did not move the message back",
+    )
+    tui.send(["C-Down"])
+    await tui.waitUntil(
+      () => markerOrder(panelSection(tui.pane()), markers).join(",") === "DQ_ORDER_TUI_A,DQ_ORDER_TUI_C,DQ_ORDER_TUI_B",
+      "ctrl+down did not move the message to the bottom",
+    )
+    expect(selectedLine(tui.pane())).toContain("DQ_ORDER_TUI_B")
+    expect(selectedLine(tui.pane())).toContain("3 of 3")
+
+    // A search hides rows, so reordering must refuse with a hint instead of guessing.
+    tui.type("DQ_ORDER_TUI_A")
+    await tui.waitFor("1 of 1", "search did not filter the list")
+    tui.send(["C-Up"])
+    await tui.waitFor("Clear the search to reorder delayed prompts", "filtered reorder did not explain itself")
+    // One backspace drops the trailing letter, leaving the prefix every marker shares.
+    tui.send(["BSpace"])
+    await tui.waitFor("3 of 3", "clearing the search did not restore the list")
+    tui.send(["Escape"])
+    await tui.waitUntil(() => !tui.pane().includes("Delayed prompts"), "panel did not close", 5_000)
+
+    await release()
+    await waitFor(
+      async () => {
+        const texts = await text(e2e, sessionID)
+        return markers.every((marker) => texts.includes(marker))
+      },
+      "reordered messages were not all delivered",
+      60_000,
+    )
+    const delivered = (await text(e2e, sessionID)).filter((value) => markers.includes(value))
+    expect(delivered).toEqual(["DQ_ORDER_TUI_A", "DQ_ORDER_TUI_C", "DQ_ORDER_TUI_B"])
+  } finally {
+    await tui.close()
+  }
+})

@@ -234,6 +234,8 @@ test("delivers one message per idle boundary in FIFO order", async () => {
   fx.busy.delete("s1")
   await fx.controller.onIdle("s1", [])
   expect(fx.delivered.map((item) => item.text)).toEqual(["first"])
+  // The runner promotes the admitted prompt into a turn before the next boundary.
+  fx.controller.onInboxDelivered("s1", fx.delivered[0]!.id)
   await fx.controller.onIdle("s1", [])
   expect(fx.delivered.map((item) => item.text)).toEqual(["first", "second"])
 })
@@ -447,6 +449,8 @@ test("an admitted delivery that errors does not leave an empty automatic pause",
   expect(fx.controller.status("s1")).toMatchObject({ paused: false, items: [] })
   await fx.controller.enqueue("s1", "fresh", [])
   expect(fx.delivered).toEqual([])
+  // The prompt the failed call had already admitted is promoted, releasing the barrier.
+  fx.controller.onInboxDelivered("s1", status.items[0]!.id)
   fx.busy.delete("s1")
   await fx.controller.onIdle("s1", [])
   expect(fx.delivered.map((item) => item.text)).toEqual(["fresh"])
