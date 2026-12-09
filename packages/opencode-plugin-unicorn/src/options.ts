@@ -18,6 +18,7 @@ export interface UnicornOptions {
   readonly memories?: Readonly<Record<string, unknown>>
   readonly collapseTranscript?: Readonly<Record<string, unknown>>
   readonly sessionRecord?: Readonly<Record<string, unknown>>
+  readonly cmuxNotify?: Readonly<Record<string, unknown>>
   readonly features?: {
     readonly recommendedOpencodeConfig?: boolean
     readonly god?: boolean
@@ -38,6 +39,7 @@ export interface UnicornOptions {
     readonly memories?: boolean
     readonly collapseTranscript?: boolean
     readonly sessionRecord?: boolean
+    readonly cmuxNotify?: boolean
   }
 }
 
@@ -149,6 +151,11 @@ export function collapseTranscriptFeatureEnabled(options: Readonly<Record<string
 export function sessionRecordFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
   const features = options.features
   return !isRecord(features) || features.sessionRecord !== false
+}
+
+export function cmuxNotifyFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
+  const features = options.features
+  return !isRecord(features) || features.cmuxNotify !== false
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

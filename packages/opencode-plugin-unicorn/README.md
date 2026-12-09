@@ -80,6 +80,7 @@ the same name:
 | Important memories | `features.memories` | Curates selected turns; keeps user and agent text, falls back to A IDs above 64K characters, and adds a clickable footer panel |
 | Collapse transcript | `features.collapseTranscript` | Folds every expanded thought and tool group from one hint in the transcript |
 | Session record | `features.sessionRecord` | Records every session model request as full snapshots and byte-exact deltas with human-readable diffs |
+| Cmux notify | `features.cmuxNotify` | Posts a cmux workspace notification on success, failure, or interruption after background work drains |
 | Notepad | `features.notepad` | Session goals and session, folder, and global notes that never interrupt the conversation |
 | Sensitive encryption | `features.sensitiveEncrypt` | Encrypts secrets with a public key and decrypts only to a file |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
@@ -112,6 +113,7 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 | Important memories | `memories` | `maxChars`, `keybind` |
 | Collapse transcript | `collapseTranscript` | Toggle with `features.collapseTranscript`; no required options |
 | Session record | `sessionRecord` | `keybind` (default `ctrl+shift+g`), `directory`, `maxHumanDiffBytes` |
+| Cmux notify | `cmuxNotify` | `workspace`, `surface`, `target` (`workspace` or `surface`), `notifyOnSuccess`, `notifyOnFailure`, `notifyOnInterrupt`, `interruptReasons`, `waitKinds`, `waitForBackground`, `waitDescendants`, `notifySubagents`, `desktop` |
 | Sensitive encryption | `sensitiveEncrypt` | `publicKeyFileForEncrypt`, `privateKeyFileForDecrypt`, `maxBytes` |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
 | Recommended config | `recommendedOpencodeConfig` | `enabled` |
@@ -174,6 +176,7 @@ Each feature has its own README with usage examples and edge cases:
 - [Recall](../opencode-plugin-recall/README.md)
 - [Important memories](../opencode-plugin-memories/README.md)
 - [Collapse transcript](../opencode-plugin-collapse-transcript/README.md)
+- [Cmux notify](../opencode-plugin-cmux-notify/README.md)
 - [Notepad](../opencode-plugin-notepad/README.md)
 - [Sensitive encryption](../opencode-plugin-sensitive-encrypt/README.md)
 - [Sensitive protection](../opencode-plugin-sensitive-protection/README.md)

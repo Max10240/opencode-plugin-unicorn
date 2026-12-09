@@ -78,6 +78,7 @@ TUI 连接远程 server 时，两端都要安装 Unicorn：server 配置控制 s
 | Important memories | `features.memories` | 把用户选中的回合收录到独立 Session Instruction；保留用户和 Agent 文本，超过 64K 字符时回退为 A ID，并提供可点击 Footer 面板 |
 | 折叠对话记录 | `features.collapseTranscript` | 用一个提示把对话里所有展开的思考和工具分组一起收起 |
 | 会话录制 | `features.sessionRecord` | 记录每次模型请求：全量、逐字节精确增量和便于阅读的 diff |
+| Cmux 通知 | `features.cmuxNotify` | 成功、失败或中断后，等后台工作结束再向对应 cmux Workspace 推送通知 |
 | 记事本 | `features.notepad` | 支持 session 目标，以及按 session、文件夹或全局保存笔记，不打断对话 |
 | 敏感信息加密 | `features.sensitiveEncrypt` | 用公钥加密敏感内容，只解密到文件 |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |
@@ -109,6 +110,7 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 | Important memories | `memories` | `maxChars`、`keybind` |
 | 折叠对话记录 | `collapseTranscript` | 用 `features.collapseTranscript` 开关；无需额外参数 |
 | 会话录制 | `sessionRecord` | `keybind`（默认 `ctrl+shift+g`）、`directory`、`maxHumanDiffBytes` |
+| Cmux 通知 | `cmuxNotify` | `workspace`、`surface`、`target`（`workspace` 或 `surface`）、`notifyOnSuccess`、`notifyOnFailure`、`notifyOnInterrupt`、`interruptReasons`、`waitKinds`、`waitForBackground`、`waitDescendants`、`notifySubagents`、`desktop` |
 | 敏感信息加密 | `sensitiveEncrypt` | `publicKeyFileForEncrypt`、`privateKeyFileForDecrypt`、`maxBytes` |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |
 | 推荐配置 | `recommendedOpencodeConfig` | `enabled` |
@@ -169,6 +171,7 @@ Unicorn 不再读取顶层的 `model`、`baseURL`、`integrationID`、`keybind`�
 - [Recall](../opencode-plugin-recall/README.zh-CN.md)
 - [Important memories](../opencode-plugin-memories/README.zh-CN.md)
 - [折叠对话记录](../opencode-plugin-collapse-transcript/README.zh-CN.md)
+- [Cmux 通知](../opencode-plugin-cmux-notify/README.zh-CN.md)
 - [记事本](../opencode-plugin-notepad/README.zh-CN.md)
 - [敏感信息加密](../opencode-plugin-sensitive-encrypt/README.zh-CN.md)
 - [敏感信息保护](../opencode-plugin-sensitive-protection/README.zh-CN.md)

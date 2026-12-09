@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, type ChildPlugin } from "../src/options.js"
+import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, type ChildPlugin } from "../src/options.js"
 
 test("prompt search is enabled by default and can be disabled independently", () => {
   expect(promptSearchFeatureEnabled({})).toBe(true)
@@ -80,7 +80,7 @@ test("session record is enabled by default and disables independently", () => {
 })
 
 test("every child receives exactly its own options, including unknown nested fields", () => {
-  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeGoUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry", "recall", "memories", "collapseTranscript", "sessionRecord"]
+  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeGoUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry", "recall", "memories", "collapseTranscript", "sessionRecord", "cmuxNotify"]
   const options = Object.freeze({
     features: Object.freeze({ imageGen: false }), model: "legacy-model", keybind: "legacy-key", maxPrompts: 99, sessionSearchKeybind: "legacy-search-key",
     ...Object.fromEntries(names.map((name) => [name, Object.freeze({ marker: name, future: { values: [1, 2] } })])),
@@ -171,4 +171,12 @@ test("OpenCode Go usage is enabled by default and can be disabled independently"
   expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: false } })).toBe(false)
   expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: true } })).toBe(true)
   expect(opencodeGoUsageFeatureEnabled({ features: { showImg: false, notepad: false } })).toBe(true)
+})
+
+test("cmux notify is enabled by default and disables independently", () => {
+  expect(cmuxNotifyFeatureEnabled({})).toBe(true)
+  expect(cmuxNotifyFeatureEnabled({ features: { cmuxNotify: false } })).toBe(false)
+  expect(cmuxNotifyFeatureEnabled({ features: { cmuxNotify: true } })).toBe(true)
+  expect(cmuxNotifyFeatureEnabled({ features: { sessionRecord: false } })).toBe(true)
+  expect(cmuxNotifyFeatureEnabled({ cmuxNotify: { enabled: false } })).toBe(true)
 })

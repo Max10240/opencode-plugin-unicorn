@@ -48,7 +48,8 @@
     "@max10240/opencode-plugin-retry": "1.0.53",
     "@max10240/opencode-plugin-recall": "1.0.53",
     "@max10240/opencode-plugin-memories": "1.0.53",
-    "@max10240/opencode-plugin-collapse-transcript": "1.0.53"
+    "@max10240/opencode-plugin-collapse-transcript": "1.0.53",
+    "@max10240/opencode-plugin-cmux-notify": "1.0.53"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.5.8",
