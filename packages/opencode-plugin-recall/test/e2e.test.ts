@@ -5,6 +5,7 @@ import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { seedConversation } from "../../../test/fixtures/conversation.js"
+import { latestCompaction, openDB, readMessages } from "../src/db.js"
 
 setDefaultTimeout(120_000)
 
@@ -1105,6 +1106,109 @@ test("recall panel RPC returns the exact instruction and currently injected turn
     })
     expect(wrongSession.ok).toBe(false)
     expect(await wrongSession.text()).toContain("Session not in directory")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("recall keeps the newest whole user turns when the instruction exceeds 64K", async () => {
+  const e2e = await createOpenCodeE2E({ pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Recall-Budget-Base")
+    await prompt(e2e, baseSession, "RECALL_BUDGET_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const idle = base.messages.find((message: any) => message.type === "idle")
+    const messages: any[] = []
+    for (let index = 0; index < 32; index++) {
+      const seq = index * 3 + 1
+      messages.push({ ...user, id: `msg_budget_${seq}`, time: { created: 1000 + seq }, text: `BUDGET_USER_${String(index).padStart(2, "0")}_` + "Z".repeat(5_000) })
+      messages.push({ ...assistant, id: `msg_budget_${seq + 1}`, time: { created: 1001 + seq, completed: 1002 + seq }, content: [{ type: "text", text: `BUDGET_AGENT_${String(index).padStart(2, "0")}` }] })
+      messages.push({ ...idle, id: `msg_budget_${seq + 2}`, time: { created: 1003 + seq } })
+    }
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_recall_budget", title: "Recall-Budget" },
+      messages,
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id as string
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "RECALL_BUDGET_AFTER")
+    const entries = await api<{ data: Array<{ key: string; value?: string }> }>(e2e, `/api/experimental/session/${sessionID}/instructions/entries`)
+    const instruction = entries.data.find((entry) => entry.key === "recall.messages")?.value ?? ""
+    expect(instruction).toContain("## Earlier conversation")
+
+    const db = await openDB(path.join(e2e.root, "opencode.db"))
+    expect(db).toBeDefined()
+    const boundary = latestCompaction(db!, sessionID)
+    expect(boundary?.keepSeq).toBeNumber()
+    const users = readMessages(db!, sessionID)
+      .filter((message) => message.type === "user")
+      .sort((left, right) => right.seq - left.seq)
+    const pre = users.filter((message) => message.seq < boundary!.keepSeq!)
+    const kept = users.filter((message) => message.seq >= boundary!.keepSeq!)
+    const total = pre.reduce((sum, message) => sum + String(message.data.text ?? "").length, 0)
+    expect(total).toBeGreaterThan(64 * 1024)
+    const anchors = [...instruction.matchAll(/^--- \[U(\d+)\] \d{4}-\d{2}-\d{2}T[^\n]* ---\nUSER:/gm)].map((match) => Number(match[1]))
+    expect(anchors.length).toBeGreaterThan(0)
+    expect(anchors.length).toBeLessThan(pre.length)
+    expect(anchors).toEqual(pre.slice(0, anchors.length).map((message) => message.seq))
+    expect(instruction.length).toBeLessThanOrEqual(64 * 1024)
+    for (const message of pre.slice(0, anchors.length)) expect(instruction).toContain(String(message.data.text ?? ""))
+    for (const message of pre.slice(anchors.length)) expect(instruction).not.toContain(String(message.data.text ?? ""))
+    for (const message of pre.slice(0, anchors.length)) expect(instruction).toContain(`AGENT: A${message.seq}`)
+    for (const message of kept) expect(instruction).not.toContain(String(message.data.text ?? ""))
+    db!.close()
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("a new compaction moves the previous kept tail into Recall", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+    configure(config) {
+      config.compaction = { auto: false, keep: { tokens: 1_000 } }
+    },
+  })
+  try {
+    const conversation = await seedConversation(e2e, { turns: 10, prefix: "DOUBLE" })
+    const sessionID = conversation.sessionID
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "DOUBLE_AFTER_0")
+    const db = await openDB(path.join(e2e.root, "opencode.db"))
+    expect(db).toBeDefined()
+    const firstBoundary = latestCompaction(db!, sessionID)
+    expect(firstBoundary?.keepSeq).toBeNumber()
+    const before = readMessages(db!, sessionID).filter((message) => message.type === "user")
+    const previouslyKept = before.filter((message) => message.seq >= firstBoundary!.keepSeq!)
+    expect(previouslyKept.length).toBeGreaterThan(0)
+
+    await prompt(e2e, sessionID, `DOUBLE_LONG_${"L".repeat(3_000)}`)
+    await prompt(e2e, sessionID, "DOUBLE_AFTER_1")
+    await compact(e2e, sessionID)
+    await prompt(e2e, sessionID, "DOUBLE_AFTER_2")
+    const secondBoundary = latestCompaction(db!, sessionID)
+    expect(secondBoundary?.keepSeq).toBeNumber()
+    expect(secondBoundary!.keepSeq!).toBeGreaterThan(firstBoundary!.keepSeq!)
+
+    const instructionEntries = await api<{ data: Array<{ key: string; value?: string }> }>(
+      e2e,
+      `/api/experimental/session/${sessionID}/instructions/entries`,
+    )
+    const instruction = instructionEntries.data.find((entry) => entry.key === "recall.messages")?.value ?? ""
+    const expected = readMessages(db!, sessionID)
+      .filter((message) => message.type === "user" && message.seq < secondBoundary!.keepSeq!)
+      .map((message) => message.seq)
+      .sort((left, right) => right - left)
+    const anchors = [...instruction.matchAll(/^--- \[U(\d+)\] \d{4}-\d{2}-\d{2}T[^\n]* ---\nUSER:/gm)].map((match) => Number(match[1]))
+    expect(anchors).toEqual(expected)
+    for (const message of previouslyKept.filter((item) => item.seq < secondBoundary!.keepSeq!)) {
+      expect(instruction).toContain(`--- [U${message.seq}]`)
+      expect(instruction).toContain(String(message.data.text ?? "").trim())
+    }
+    db!.close()
   } finally {
     await e2e.close()
   }

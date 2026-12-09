@@ -607,3 +607,44 @@ test("memories instruction format is migrated once after upgrade", async () => {
     await e2e.close()
   }
 })
+
+test("memories keeps user text when the instruction exceeds 64K", async () => {
+  const e2e = await createOpenCodeE2E({ plugin: "unicorn", pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist") })
+  try {
+    const baseSession = await createSession(e2e, "Memories-Budget-Base")
+    await prompt(e2e, baseSession, "MEMORIES_BUDGET_BASE")
+    const base = (await api<any>(e2e, `/api/experimental/session/${baseSession}/export`)).data
+    const user = base.messages.find((message: any) => message.type === "user")
+    const assistant = base.messages.find((message: any) => message.type === "assistant")
+    const first = "FIRST_USER_" + "A".repeat(40_000)
+    const second = "SECOND_USER_" + "B".repeat(40_000)
+    const imported = await api<any>(e2e, "/api/experimental/session/import", {
+      info: { ...base.info, id: "ses_mem_budget", title: "Memories-Budget" },
+      messages: [
+        { ...user, id: "msg_mem_budget_1", time: { created: 1000 }, text: first },
+        { ...assistant, id: "msg_mem_budget_2", time: { created: 1001, completed: 1002 }, content: [{ type: "text", text: "BUDGET_AGENT_1" }] },
+        { ...user, id: "msg_mem_budget_3", time: { created: 1003 }, text: second },
+        { ...assistant, id: "msg_mem_budget_4", time: { created: 1004, completed: 1005 }, content: [{ type: "text", text: "BUDGET_AGENT_2" }] },
+      ],
+      location: { directory: e2e.workspace },
+    })
+    const sessionID = imported.data.id as string
+    const query = `?location[directory]=${encodeURIComponent(e2e.workspace)}`
+    await api(e2e, `/api/rpc/max10240.memories/add${query}`, {
+      input: { sessionID, directory: e2e.workspace, seqs: [1, 3] },
+    })
+    const preview = await api<{ output: { preview: { text: string; chars: number; count: number } } }>(
+      e2e,
+      `/api/rpc/max10240.memories/preview${query}`,
+      { input: { sessionID, directory: e2e.workspace } },
+    )
+    expect(preview.output.preview.count).toBe(2)
+    expect(preview.output.preview.chars).toBeGreaterThan(64 * 1024)
+    expect(preview.output.preview.text).toContain(first)
+    expect(preview.output.preview.text).toContain(second)
+    expect(preview.output.preview.text).toContain("AGENT: A1")
+    expect(preview.output.preview.text).toContain("AGENT: A3")
+  } finally {
+    await e2e.close()
+  }
+})
