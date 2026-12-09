@@ -61,7 +61,22 @@ test("never polls npm's one-shot authorization endpoint", async () => {
   }
 })
 
-test("fails an auth link locally when the browser window expires", async () => {
+test("fails a login link locally when the browser window expires", async () => {
+  const child = fakeChild()
+  let killed = false
+  child.kill = () => { killed = true }
+  const loginUrl = `https://www.npmjs.com/login?next=/login/cli/${AUTH_ID}`
+  const pending = runWithAuthLinks(["npm", "login", "--auth-type=web"], {
+    spawnImpl: () => child,
+    log: () => {},
+    authTimeoutMs: 30,
+  })
+  child.stdout.emit("data", Buffer.from(`${loginUrl}\n`))
+  await expect(pending).rejects.toThrow("browser verification window expired")
+  expect(killed).toBe(true)
+})
+
+test("keeps a publish link alive past the short approval window so uploads can finish", async () => {
   const child = fakeChild()
   let killed = false
   child.kill = () => { killed = true }
@@ -69,10 +84,17 @@ test("fails an auth link locally when the browser window expires", async () => {
     spawnImpl: () => child,
     log: () => {},
     authTimeoutMs: 30,
+    timeoutMs: 5_000,
   })
+  // npm logs the publish target before requesting approval and deduplicates later notices,
+  // so the local timer must not be the thing that ends a timely-approved publish.
+  child.stdout.emit("data", Buffer.from("npm notice Publishing to https://registry.npmjs.org/ with tag latest and public access\n"))
   child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
-  await expect(pending).rejects.toThrow("browser verification window expired")
-  expect(killed).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(killed).toBe(false)
+  child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
+  child.emit("close", 0, null)
+  await expect(pending).resolves.toContain("__AUTH_EXIT__ 0")
 })
 
 test("records approval and resolution from the command result", async () => {

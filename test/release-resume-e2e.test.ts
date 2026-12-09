@@ -57,7 +57,7 @@ function commandPath(name: string) {
   return execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim()
 }
 
-test("local publish stops at every auth link and resumes after each", async () => {
+test("local publish stops at every auth link and survives a publish upload longer than the approval window", async () => {
   if (!hasExpect) throw new Error("This test requires expect for resumable npm authentication")
   const work = await mkdtemp(path.join(os.tmpdir(), "release-resume-"))
   const fixture = path.join(work, "repo")
@@ -126,10 +126,13 @@ test("local publish stops at every auth link and resumes after each", async () =
     'if [ "$1" = "publish" ]; then',
     '  printf "%s\\n" "$*" >> "$AUTH_DIR/publish-order"',
     '  if [ -f "$AUTH_DIR/authorized-publish" ]; then',
+    "    sleep 2",
     "    exit 0",
     "  fi",
+    '  echo "npm notice Publishing to https://registry.npmjs.org/ with tag latest and public access"',
     '  echo "https://www.npmjs.com/auth/cli/publish-two"',
     '  while [ ! -f "$AUTH_DIR/authorized-publish" ]; do sleep 1; done',
+    "  sleep 2",
     "  exit 0",
     "fi",
     'exec "$REAL_NPM" "$@"',
@@ -159,6 +162,7 @@ test("local publish stops at every auth link and resumes after each", async () =
     AUTH_DIR: auth,
     REAL_NPM: commandPath("npm"),
     OPENCODE_RELEASE_TMPDIR: sessions,
+    RELEASE_PUBLISH_AUTH_TTL_MS: "500",
     npm_config_userconfig: path.join(auth, "npmrc"),
     NPM_CONFIG_USERCONFIG: path.join(auth, "npmrc"),
     npm_config_cache: path.join(auth, "npm-cache"),
