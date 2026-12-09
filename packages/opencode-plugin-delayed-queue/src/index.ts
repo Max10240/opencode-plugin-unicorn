@@ -47,6 +47,11 @@ type RpcEnqueueInput = {
   readonly expanded?: boolean
 }
 type RpcRemoveInput = { readonly sessionID: string; readonly ids: readonly string[] }
+type RpcMoveInput = {
+  readonly sessionID: string
+  readonly id: string
+  readonly direction: "up" | "down"
+}
 type RpcSyncJobsInput = { readonly sessionID: string; readonly jobs: readonly DelayedQueueJob[] }
 type RpcDeliverInput = { readonly sessionID: string; readonly id: string }
 
@@ -116,9 +121,16 @@ export async function setupDelayedQueue(context: PluginContext) {
     return 0
   })
 
-  const idleHook = await context.session.hook("experimental.idle", (event) => {
-    const background = event.background.map(toBackground)
-    void controller.onIdle(event.sessionID, background)
+  const idleHook = await context.session.hook("experimental.idle", async (event) => {
+    // Await the admission so the runner sees the admitted prompt when it re-checks its inbox
+    // right after this hook. Returning before admission makes the session go idle first and
+    // reopens the window where a poll can admit the next message into the same boundary.
+    // Waiting for background work still happens through rechecks, never here.
+    try {
+      await controller.onIdle(event.sessionID, event.background.map(toBackground))
+    } catch (error) {
+      console.warn(`Delayed queue idle hook failed for ${event.sessionID}: ${describe(error)}`)
+    }
   })
   const promptHook = await context.session.hook("prompt", (event) => {
     const own = isRecord(event.metadata) && event.metadata.delayedQueue === true
@@ -167,6 +179,11 @@ export async function setupDelayedQueue(context: PluginContext) {
       const value = input as RpcRemoveInput
       if (!(await owns(value.sessionID))) return invalid(request)
       return toStatusPayload(await controller.remove(value.sessionID, value.ids))
+    },
+    move: async (input, request) => {
+      const value = input as RpcMoveInput
+      if (!(await owns(value.sessionID))) return invalid(request)
+      return toStatusPayload(await controller.move(value.sessionID, value.id, value.direction))
     },
     clear: async (input, request) => {
       const value = input as RpcStatusInput
@@ -456,6 +473,12 @@ async function watchEvents(
         continue
       }
       if (!sessionID) continue
+      if (type === "session.inbox.delivered") {
+        // Promotion is the point where an admitted delayed prompt becomes a turn, so a poll that
+        // lands before it can no longer admit the next message in the same boundary.
+        if (typeof data.inboxID === "string") controller.onInboxDelivered(sessionID, data.inboxID)
+        continue
+      }
       if (type === "session.execution.started") {
         void controller.onExecutionStarted(sessionID)
         continue

@@ -24,10 +24,18 @@ export function DelayedQueuePanel(props: {
   const [query, setQuery] = createSignal("")
   const [input, setInput] = createSignal<InputRenderable>()
   const [scroll, setScroll] = createSignal<ScrollBoxRenderable>()
-  const [busy, setBusy] = createSignal(false)
+  // Every mutation takes a slot so a reorder never races another action's snapshot. Moves chain
+  // their own slots, so a rapid second keypress waits instead of being dropped.
+  const [mutations, setMutations] = createSignal(0)
+  const busy = () => mutations() > 0
+  const begin = () => setMutations((value) => value + 1)
+  const end = () => setMutations((value) => (value > 0 ? value - 1 : 0))
   let disposed = false
   let focusTimer: ReturnType<typeof setTimeout> | undefined
   let deleteTimer: ReturnType<typeof setTimeout> | undefined
+  // Rapid presses must not drop or apply out of order, so moves run one after another.
+  let moveChain: Promise<void> = Promise.resolve()
+  let moveCount = 0
 
   const filtered = createMemo(() => {
     const needle = query().trim().toLowerCase()
@@ -92,7 +100,8 @@ export function DelayedQueuePanel(props: {
 
   createEffect(() => {
     const id = selected()
-    // Banners change the list height; keep the selection in view.
+    // Banners and reordering change the row layout; keep the selection in view.
+    items()
     paused()
     pendingDelete()
     waitingFor()
@@ -128,7 +137,7 @@ export function DelayedQueuePanel(props: {
     const visible = filtered()
     const index = visible.findIndex((entry) => entry.id === item.id)
     const next = visible[index + 1] ?? visible[index - 1]
-    setBusy(true)
+    begin()
     try {
       const state = (await props.context.client.rpc(DelayedQueueRpc).remove(
         { sessionID: props.sessionID, ids: [item.id] },
@@ -144,7 +153,7 @@ export function DelayedQueuePanel(props: {
         props.context.ui.toast.show({ message: describe(error, "Could not delete the delayed prompt"), variant: "error" })
       }
     } finally {
-      if (!disposed) setBusy(false)
+      if (!disposed) end()
     }
   }
 
@@ -152,7 +161,7 @@ export function DelayedQueuePanel(props: {
     if (busy() || disposed) return
     const item = selectedItem()
     if (!item) return
-    setBusy(true)
+    begin()
     try {
       const state = (await props.context.client.rpc(DelayedQueueRpc).deliver(
         { sessionID: props.sessionID, id: item.id },
@@ -170,15 +179,58 @@ export function DelayedQueuePanel(props: {
         props.context.ui.toast.show({ message: describe(error, "Could not send the delayed prompt"), variant: "error" })
       }
     } finally {
-      if (!disposed) setBusy(false)
+      if (!disposed) end()
     }
+  }
+
+  function moveSelected(direction: "up" | "down") {
+    if (disposed) return
+    // Hidden rows would make "one position" ambiguous, so reordering needs the full queue.
+    if (query().trim()) {
+      props.context.ui.toast.show({ message: "Clear the search to reorder delayed prompts", variant: "info" })
+      return
+    }
+    // Wait for a non-move action (delete, steer, pause, clear) instead of racing its snapshot.
+    if (busy() && moveCount === 0) return
+    moveCount += 1
+    begin()
+    moveChain = moveChain
+      .then(async () => {
+        if (disposed) return
+        // Read the selection when the move runs so repeated presses follow the same message.
+        const item = selectedItem()
+        if (!item) return
+        const visible = filtered()
+        const index = visible.findIndex((entry) => entry.id === item.id)
+        const target = index + (direction === "up" ? -1 : 1)
+        if (index < 0 || target < 0 || target >= visible.length) return
+        try {
+          const state = (await props.context.client.rpc(DelayedQueueRpc).move(
+            { sessionID: props.sessionID, id: item.id, direction },
+            { location: props.location },
+          )) as DelayedQueueStatus
+          if (disposed) return
+          applyState(state)
+          // Selection is keyed by id, so the cursor stays on the moved message.
+          setSelected(item.id)
+        } catch (error) {
+          if (!disposed) {
+            props.context.ui.toast.show({ message: describe(error, "Could not reorder delayed prompts"), variant: "error" })
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        moveCount -= 1
+        end()
+      })
   }
 
   async function clearAll() {
     if (busy() || disposed || items().length === 0) return
     clearPendingDelete()
     const count = items().length
-    setBusy(true)
+    begin()
     try {
       const confirmed = await props.context.ui.dialog.confirm({
         title: "Clear all delayed prompts?",
@@ -201,13 +253,13 @@ export function DelayedQueuePanel(props: {
         props.context.ui.toast.show({ message: describe(error, "Could not clear the delayed queue"), variant: "error" })
       }
     } finally {
-      if (!disposed) setBusy(false)
+      if (!disposed) end()
     }
   }
 
   async function togglePause() {
     if (busy() || disposed) return
-    setBusy(true)
+    begin()
     try {
       const rpc = props.context.client.rpc(DelayedQueueRpc)
       const state = (paused()
@@ -226,11 +278,13 @@ export function DelayedQueuePanel(props: {
         props.context.ui.toast.show({ message: describe(error, "Could not change the delayed queue"), variant: "error" })
       }
     } finally {
-      if (!disposed) setBusy(false)
+      if (!disposed) end()
     }
   }
 
   const commands = () => [
+    { bind: "ctrl+up", title: "Move selected delayed prompt up", run: () => void moveSelected("up") },
+    { bind: "ctrl+down", title: "Move selected delayed prompt down", run: () => void moveSelected("down") },
     { bind: "ctrl+d", title: "Delete selected delayed prompt", run: () => void deleteSelected() },
     { bind: "ctrl+s", title: "Steer selected delayed prompt", run: () => void steerSelected() },
     { bind: "ctrl+p", title: paused() ? "Resume delayed queue" : "Pause delayed queue", run: () => void togglePause() },
@@ -376,6 +430,7 @@ export function DelayedQueuePanel(props: {
           <text fg={theme.text.muted} onMouseUp={() => props.context.ui.dialog.clear()}>esc close</text>
         </box>
         <box flexDirection="row" gap={2}>
+          <text fg={theme.text.muted}>{query().trim() ? "ctrl+↑/↓ move (needs no search)" : "ctrl+↑/↓ move"}</text>
           <text fg={theme.text.muted} onMouseUp={() => void clearAll()}>ctrl+shift+d clear all</text>
         </box>
       </box>
