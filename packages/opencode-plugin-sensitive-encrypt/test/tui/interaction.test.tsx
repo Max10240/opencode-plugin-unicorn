@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { InputRenderable, type Renderable, TextareaRenderable } from "@opentui/core"
+import { BoxRenderable, InputRenderable, RGBA, type Renderable, TextareaRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createSignal } from "solid-js"
@@ -16,7 +16,7 @@ type Harness = Awaited<ReturnType<typeof createHarness>>
 
 const theme = {
   text: { base: "#ffffff", muted: "#aaaaaa", formfield: { base: "#ffffff" }, feedback: { error: { base: "#ff0000" } } },
-  background: { raised: { high: "#333333" } },
+  background: { base: "#101010", raised: { high: "#333333" }, formfield: { base: "#222222", focused: "#444444" } },
   formfield: { base: "#ffffff" },
   surface: () => theme,
 }
@@ -25,7 +25,7 @@ function createHarness(options: { enabled?: boolean; keys?: typeof KEYS } = {}) 
   const calls: Array<{ kind: string; input: Record<string, unknown> }> = []
   const clipboard: string[] = []
   const toasts: string[] = []
-  const layers: Array<{ mode: string; target?: () => Renderable | undefined; commands: Array<{ bind?: string; title?: string; run: () => void }> }> = []
+  const layerFactories: Array<() => { mode: string; target?: () => Renderable | undefined; commands: Array<{ bind?: string; title?: string; run: () => void }> }> = []
   const [dialog, setDialog] = createSignal<{ render: () => JSX.Element } | undefined>()
   const setDialogRender = (render: (() => JSX.Element) | undefined) => setDialog(render ? { render } : undefined)
   const context = {
@@ -49,7 +49,7 @@ function createHarness(options: { enabled?: boolean; keys?: typeof KEYS } = {}) 
     },
     theme,
     renderer: { copyToClipboardOSC52: (text: string) => { clipboard.push(text); return true } },
-    keymap: { layer: (factory: () => any) => { layers.push(factory()) } },
+    keymap: { layer: (factory: () => any) => { layerFactories.push(factory) } },
     ui: {
       dialog: {
         set() {},
@@ -61,7 +61,17 @@ function createHarness(options: { enabled?: boolean; keys?: typeof KEYS } = {}) 
   } as unknown as Context
 
   setupSensitiveEncryptTui(context)
-  return { context, calls, clipboard, toasts, layers, dialog, setDialogRender }
+  return {
+    context,
+    calls,
+    clipboard,
+    toasts,
+    get layers() {
+      return layerFactories.map((factory) => factory())
+    },
+    dialog,
+    setDialogRender,
+  }
 }
 
 async function render(harness: Harness) {
@@ -76,6 +86,10 @@ function findAll<T extends Renderable>(root: Renderable, type: new (...args: any
   if (root instanceof type) found.push(root)
   for (const child of root.getChildren()) findAll(child, type, found)
   return found
+}
+
+function hasFocusedBackground(app: Awaited<ReturnType<typeof render>>) {
+  return findAll(app.renderer.root, BoxRenderable).some((box) => box.backgroundColor.equals(RGBA.fromHex("#444444")))
 }
 
 async function waitFor(app: Awaited<ReturnType<typeof render>>, check: () => boolean, message: string) {
@@ -101,22 +115,19 @@ function commandByBind(harness: Harness, title: string, bind: string) {
   selected.run()
 }
 
-test("encrypts text, shows the result dialog, copies both values and closes", async () => {
+test("encrypts text, shows the result dialog, and copies the ciphertext", async () => {
   const harness = createHarness()
   const app = await render(harness)
   try {
     command(harness, "Encrypt sensitive data")
     await waitFor(app, () => app.captureCharFrame().includes("Type any text to encrypt"), "encryption panel did not open")
+    expect(findAll(app.renderer.root, InputRenderable)).toHaveLength(0)
     findAll(app.renderer.root, TextareaRenderable)[0].setText("secret text")
-    const output = findAll(app.renderer.root, InputRenderable)[0]
-    output.value = "/tmp/out.ocsec"
     command(harness, "Encrypt")
     await waitFor(app, () => app.captureCharFrame().includes("Encrypted with key"), "result dialog did not open")
-    expect(harness.calls.at(-1)).toEqual({ kind: "text", input: { text: "secret text", key: "decrypt", out: "/tmp/out.ocsec" } })
-    expect(app.captureCharFrame()).toContain("Output: /tmp/out.ocsec")
+    expect(harness.calls.at(-1)).toEqual({ kind: "text", input: { text: "secret text", key: "decrypt" } })
+    expect(app.captureCharFrame()).not.toContain("Output:")
     expect(harness.layers.flatMap((layer) => layer.commands).some((command) => command.title === "Copy ciphertext" && command.bind === "ctrl+y")).toBe(true)
-    command(harness, "Copy output path")
-    expect(harness.clipboard.at(-1)).toBe("/tmp/out.ocsec")
     command(harness, "Copy ciphertext")
     expect(harness.clipboard.at(-1)).toBe("ocsec1:secret text")
     command(harness, "Close encryption panel")
@@ -126,12 +137,24 @@ test("encrypts text, shows the result dialog, copies both values and closes", as
   }
 })
 
-test("masks text by default, reveals it with ctrl+r, encrypts with enter, and copies with enter", async () => {
+test("masks text by default, shows focus, reveals it with ctrl+r, encrypts with enter, and copies with enter", async () => {
   const harness = createHarness()
   const app = await render(harness)
   try {
     command(harness, "Encrypt sensitive data")
     await waitFor(app, () => app.captureCharFrame().includes("Type any text to encrypt"), "encryption panel did not open")
+    await waitFor(app, () => app.captureCharFrame().includes("▏Type any text to encrypt…"), "focused text input did not show a cursor")
+    expect(app.captureCharFrame().match(/Type any text to encrypt…/g)).toHaveLength(1)
+    expect(app.captureCharFrame()).toContain("tab key")
+    expect(app.captureCharFrame()).not.toContain("tab output/key")
+    expect(harness.layers.flatMap((layer) => layer.commands).some((command) => command.title === "Focus ciphertext output")).toBe(false)
+    expect(hasFocusedBackground(app)).toBe(true)
+
+    command(harness, "Focus encryption key")
+    await waitFor(app, () => !app.captureCharFrame().includes("▏") && !hasFocusedBackground(app), "focus did not leave the text input")
+    command(harness, "Focus text or file input")
+    await waitFor(app, () => app.captureCharFrame().includes("▏Type any text to encrypt…") && hasFocusedBackground(app), "focus did not return to the text input")
+
     const textarea = findAll(app.renderer.root, TextareaRenderable)[0]
     const masked = textarea.textColor.toString()
     command(harness, "Reveal or hide text")
@@ -141,6 +164,7 @@ test("masks text by default, reveals it with ctrl+r, encrypts with enter, and co
 
     command(harness, "Toggle encrypt help")
     await waitFor(app, () => app.captureCharFrame().includes("F1 closes help"), "encrypt help did not open")
+    expect(app.captureCharFrame()).toContain("Tab moves focus between the input and key.")
     command(harness, "Toggle encrypt help")
     await waitFor(app, () => !app.captureCharFrame().includes("F1 closes help"), "encrypt help did not close")
 
@@ -149,6 +173,8 @@ test("masks text by default, reveals it with ctrl+r, encrypts with enter, and co
       const frame = app.captureCharFrame()
       return frame.includes("*") && frame.includes("Masked")
     }, "masked placeholder did not replace the plaintext")
+    expect(app.captureCharFrame()).not.toContain("secret text")
+    expect(app.captureCharFrame()).toContain("▏")
 
     commandByBind(harness, "Encrypt", "return")
     await waitFor(app, () => app.captureCharFrame().includes("Encrypted with key"), "enter did not encrypt")
@@ -173,8 +199,12 @@ test("switches text and file modes and changes the encryption key", async () => 
   try {
     command(harness, "Encrypt sensitive data")
     await waitFor(app, () => app.captureCharFrame().includes("Type any text to encrypt"), "encryption panel did not open")
+    expect(findAll(app.renderer.root, InputRenderable)).toHaveLength(0)
     command(harness, "Switch text or file")
     await waitFor(app, () => app.captureCharFrame().includes("[File]"), "file mode did not activate")
+    expect(findAll(app.renderer.root, InputRenderable)).toHaveLength(2)
+    expect(app.captureCharFrame()).toContain("tab output/key")
+    expect(harness.layers.flatMap((layer) => layer.commands).some((command) => command.title === "Focus ciphertext output" && command.bind === "tab")).toBe(true)
     command(harness, "Switch text or file")
     await waitFor(app, () => app.captureCharFrame().includes("[Text]"), "text mode did not reactivate")
     command(harness, "Switch text or file")
@@ -188,6 +218,31 @@ test("switches text and file modes and changes the encryption key", async () => 
     command(harness, "Encrypt")
     await waitFor(app, () => app.captureCharFrame().includes("Encrypted with key"), "file encryption result did not open")
     expect(harness.calls.at(-1)).toEqual({ kind: "file", input: { file: "/tmp/secret.txt", key: "encrypt", out: "/tmp/secret.ocsec" } })
+    expect(app.captureCharFrame()).toContain("Output: /tmp/secret.ocsec")
+    command(harness, "Copy output path")
+    expect(harness.clipboard.at(-1)).toBe("/tmp/secret.ocsec")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("does not keep the file output path after switching back to text mode", async () => {
+  const harness = createHarness()
+  const app = await render(harness)
+  try {
+    command(harness, "Encrypt sensitive data")
+    await waitFor(app, () => app.captureCharFrame().includes("Type any text to encrypt"), "encryption panel did not open")
+    command(harness, "Switch text or file")
+    await waitFor(app, () => app.captureCharFrame().includes("[File]"), "file mode did not activate")
+    const inputs = findAll(app.renderer.root, InputRenderable)
+    inputs[0].value = "/tmp/secret.txt"
+    inputs[1].value = "/tmp/secret.ocsec"
+    command(harness, "Switch text or file")
+    await waitFor(app, () => app.captureCharFrame().includes("[Text]"), "text mode did not reactivate")
+    findAll(app.renderer.root, TextareaRenderable)[0].setText("secret text")
+    command(harness, "Encrypt")
+    await waitFor(app, () => app.captureCharFrame().includes("Encrypted with key"), "text encryption result did not open")
+    expect(harness.calls.at(-1)).toEqual({ kind: "text", input: { text: "secret text", key: "decrypt" } })
   } finally {
     app.renderer.destroy()
   }

@@ -65,6 +65,7 @@ prompt、在很长的对话里找不到某个决定、密钥不小心进了上�
 | [延迟队列](./packages/opencode-plugin-delayed-queue/README.zh-CN.md) | 先入队，等会话空闲且所有后台工作结束后再执行 | 想追加一条消息，但不想打断当前回合或正在运行的 shell/subagent |
 | [Retry](./packages/opencode-plugin-retry/README.zh-CN.md) | 打断当前回合并发送 Continue；空闲时直接发送 | 模型卡住时，不想重新输入提示词，只想让它继续 |
 | [折叠对话记录](./packages/opencode-plugin-collapse-transcript/README.zh-CN.md) | 用一个提示把对话里所有展开的思考和工具分组一起收起 | 长对话里展开的分组太多，想快速回到紧凑视图 |
+| [会话录制](./packages/opencode-plugin-session-record/README.zh-CN.md) | 记录每次模型请求：全量、逐字节精确增量和便于阅读的 diff | 需要知道模型实际看到了什么，以及压缩前后 transcript 的精确变化 |
 | [推荐配置](./packages/opencode-plugin-recomended-opencode-config/README.zh-CN.md) | 补充精选规则和命令，并为 OpenAI 设置 `store:false` | 想要一套更安全、更一致的 OpenCode 基线，又不想自己写规则 |
 
 ## 只安装需要的插件
@@ -85,6 +86,7 @@ prompt、在很长的对话里找不到某个决定、密钥不小心进了上�
 - [延迟队列](./packages/opencode-plugin-delayed-queue/README.zh-CN.md)
 - [Retry](./packages/opencode-plugin-retry/README.zh-CN.md)
 - [折叠对话记录](./packages/opencode-plugin-collapse-transcript/README.zh-CN.md)
+- [会话录制](./packages/opencode-plugin-session-record/README.zh-CN.md)
 - [推荐配置](./packages/opencode-plugin-recomended-opencode-config/README.zh-CN.md)
 
 Server 端功能配置在 `opencode.jsonc`，TUI 功能配置在 `cli.json`。有些插件两端都会用到。
@@ -99,5 +101,5 @@ bun run check
 ```
 
 `check` 是日常使用的完整检查；`check:release` 是无缓存的发布检查。所有包共享同一个版本。发布统一通过
-`npm run release -- --release-type=<type>` 进行。本地发布遇到 npm 浏览器认证时会暂停，并输出
-`--resume <session-id>` 命令；在浏览器完成授权后运行该命令。完整流程和发布规则见 [AGENTS.md](AGENTS.md)。
+`npm run release -- --release-type=<type>` 进行。本地发布在每个 npm 浏览器认证链接处停止，并输出
+`--resume <session-id>` 命令；在浏览器完成授权后再次运行该命令。完整流程和发布规则见 [AGENTS.md](AGENTS.md)。

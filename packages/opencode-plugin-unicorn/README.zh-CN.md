@@ -77,6 +77,7 @@ TUI 连接远程 server 时，两端都要安装 Unicorn：server 配置控制 s
 | Recall | `features.recall` | 压缩后恢复被摘要的回合；保留用户原文，Agent 回复用 ID 引用，并提供只读面板 |
 | Important memories | `features.memories` | 把用户选中的回合收录到独立 Session Instruction；保留用户和 Agent 文本，超过 64K 字符时回退为 A ID，并提供可点击 Footer 面板 |
 | 折叠对话记录 | `features.collapseTranscript` | 用一个提示把对话里所有展开的思考和工具分组一起收起 |
+| 会话录制 | `features.sessionRecord` | 记录每次模型请求：全量、逐字节精确增量和便于阅读的 diff |
 | 记事本 | `features.notepad` | 支持 session 目标，以及按 session、文件夹或全局保存笔记，不打断对话 |
 | 敏感信息加密 | `features.sensitiveEncrypt` | 用公钥加密敏感内容，只解密到文件 |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |
@@ -107,6 +108,7 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 | Recall | `recall` | `maxChars` |
 | Important memories | `memories` | `maxChars`、`keybind` |
 | 折叠对话记录 | `collapseTranscript` | 用 `features.collapseTranscript` 开关；无需额外参数 |
+| 会话录制 | `sessionRecord` | `keybind`（默认 `ctrl+shift+g`）、`directory`、`maxHumanDiffBytes` |
 | 敏感信息加密 | `sensitiveEncrypt` | `publicKeyFileForEncrypt`、`privateKeyFileForDecrypt`、`maxBytes` |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |
 | 推荐配置 | `recommendedOpencodeConfig` | `enabled` |

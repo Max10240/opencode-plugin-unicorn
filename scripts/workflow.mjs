@@ -27,6 +27,8 @@ export function e2eTestLimit(file) {
   if (/opencode-plugin-retry[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RETRY_TESTS ?? 1)
   if (/opencode-plugin-infinite-loop[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TESTS ?? 4)
   if (/opencode-plugin-infinite-loop[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_LOOP_TUI_TESTS ?? 3)
+  // Session-record TUI cases share tmux/server startup and are sensitive to parallel load.
+  if (/opencode-plugin-session-record[/\\]test[/\\]tui(?:-all|-files)?-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_SESSION_RECORD_TESTS ?? 1)
   // Preview tests share a mock image server; concurrency corrupts fixture ordering.
   if (/opencode-plugin-image-gen[/\\]test[/\\]preview-e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_PREVIEW_TESTS ?? 1)
   // These cases register integration IDs on a shared fixture; run them serially in one

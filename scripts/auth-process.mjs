@@ -11,7 +11,7 @@ const EXIT_MARKER = /__AUTH_EXIT__\s+(-?\d+)/
 const DEFAULT_AUTH_TIMEOUT_MS = 5 * 60_000 + 30_000
 const AUTH_EXPIRY_WARNING_MS = 60_000
 // npm expires a publish approval (/auth/cli/<id>) in about a minute; only the login link lives longer.
-const PUBLISH_AUTH_TTL_MS = 60_000
+const PUBLISH_AUTH_TTL_MS = positiveNumber(process.env.RELEASE_PUBLISH_AUTH_TTL_MS, 60_000)
 
 function positiveNumber(value, fallback) {
   const number = Number(value)
@@ -210,12 +210,16 @@ export function runWithAuthLinks(args, {
       for (const url of extractAuthUrls(output)) {
         if (seen.has(url)) continue
         seen.add(url)
-        // Publish approvals expire server-side in about a minute; do not advertise the long login
-        // window for them or the operator waits too long and the challenge is consumed as expired.
-        const timeoutMs = /\/auth\/cli\//.test(url) ? Math.min(authTimeoutMs, PUBLISH_AUTH_TTL_MS) : authTimeoutMs
-        const expiresAt = new Date(now() + timeoutMs).toISOString()
+        // Publish approvals expire server-side in about a minute; keep advertising that short
+        // window so the operator does not wait too long. Do not arm a local deadline for them:
+        // npm prints "Publishing to" before the approval link and deduplicates it, so the
+        // deadline can never be cleared reliably and would kill uploads that start after a
+        // timely approval. npm aborts by itself when the link expires.
+        const publishAuth = /\/auth\/cli\//.test(url)
+        const expiryMs = publishAuth ? Math.min(authTimeoutMs, PUBLISH_AUTH_TTL_MS) : authTimeoutMs
+        const expiresAt = new Date(now() + expiryMs).toISOString()
         const recorded = record({ type: "auth", url, expiresAt })
-        trackAuth(url, timeoutMs)
+        if (!publishAuth) trackAuth(url, expiryMs)
         if (authEventFile && recorded) {
           if (!announced) {
             log("[release] Browser authentication required. Complete it in the browser; the release will continue in the background.")

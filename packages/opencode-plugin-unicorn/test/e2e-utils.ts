@@ -156,7 +156,7 @@ export async function createOpenCodeE2E(
   options: {
     readonly featureEnabled?: boolean
     readonly imageGenEnabled?: boolean
-    readonly plugin?: "unicorn" | "image-gen" | "prompt-search" | "session-search" | "send-message" | "show-img" | "recommended-config" | "sensitive-encrypt" | "sensitive-protection"
+    readonly plugin?: "unicorn" | "image-gen" | "prompt-search" | "session-search" | "send-message" | "show-img" | "recommended-config" | "sensitive-encrypt" | "sensitive-protection" | "session-record"
     readonly pluginPackage?: string
     readonly pluginOptions?: Record<string, unknown>
     readonly share?: string
@@ -191,7 +191,9 @@ export async function createOpenCodeE2E(
             ? path.resolve(import.meta.dir, "../../opencode-plugin-image-gen")
             : options.plugin === "sensitive-encrypt"
               ? path.resolve(import.meta.dir, "../../opencode-plugin-sensitive-encrypt")
-              : path.resolve(import.meta.dir, "..")),
+              : options.plugin === "session-record"
+                ? path.resolve(import.meta.dir, "../../opencode-plugin-session-record")
+                : path.resolve(import.meta.dir, "..")),
         ...(Object.keys(pluginOptions).length === 0 ? {} : { options: pluginOptions }),
       },
     ],

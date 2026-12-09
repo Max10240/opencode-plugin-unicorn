@@ -344,19 +344,14 @@ async function assertTrustedPublishingPackages({ packages, registry, fetchImpl, 
   log(`[release] trusted publishing preflight: ${packages.length} packages already exist`)
 }
 
-export async function releasePackages({
+export async function prepareRelease({
   root = repository,
   registry = DEFAULT_REGISTRY,
-  tag = "latest",
-  stage = false,
-  dryRun = false,
   build = true,
   run = runCommand,
-  authRun = run,
   fetchImpl = fetch,
   log = (...values) => console.error(...values),
   pack,
-  verify = true,
   allowCurrent = false,
   trustedPublishing = false,
 } = {}) {
@@ -371,6 +366,22 @@ export async function releasePackages({
   }
 
   const planned = await planRelease({ root, registry, fetchImpl, run, pack, allowCurrent, log })
+  return { release, planned }
+}
+
+export async function publishRelease({
+  root = repository,
+  registry = DEFAULT_REGISTRY,
+  tag = "latest",
+  stage = false,
+  dryRun = false,
+  run = runCommand,
+  authRun = run,
+  fetchImpl = fetch,
+  log = (...values) => console.error(...values),
+  verify = true,
+  planned,
+} = {}) {
   try {
     const published = planned.plan.filter((item) => item.action !== "skip")
     log(`[release] ${planned.version}: ${published.length} to ${stage ? "stage" : "publish"}, ${planned.plan.length - published.length} already present`)
@@ -433,6 +444,11 @@ export async function releasePackages({
   }
 }
 
+export async function releasePackages(options = {}) {
+  const prepared = await prepareRelease(options)
+  return publishRelease({ ...options, ...prepared })
+}
+
 export async function release({
   root = repository,
   args = [],
@@ -480,7 +496,24 @@ export async function release({
     registry: options.registry ?? DEFAULT_REGISTRY,
     authEventFile: process.env.RELEASE_AUTH_EVENT_FILE,
   })
-  if (!ci) {
+
+  if (ci) {
+    const result = await triggerCi({ root, target: resolved.target, stage, run })
+    return { releaseType: options.releaseType, version: resolved.target, ...result }
+  }
+
+  // Build and pack before the first auth prompt so publishing starts immediately after login.
+  const prepared = await prepareRelease({
+    root,
+    registry: options.registry,
+    build: true,
+    run,
+    fetchImpl,
+    log,
+    allowCurrent: false,
+    ...overrides,
+  })
+  try {
     try {
       await login({ registry: options.registry, run, authRun, log })
     } catch (error) {
@@ -494,31 +527,30 @@ export async function release({
       }
       log("[release] login did not complete, but existing npm credentials are valid; continuing")
     }
-  }
 
-  if (ci) {
-    const result = await triggerCi({ root, target: resolved.target, stage, run })
-    return { releaseType: options.releaseType, version: resolved.target, ...result }
+    const result = await publishRelease({
+      root,
+      registry: options.registry,
+      tag: options.tag,
+      stage,
+      build: true,
+      run,
+      authRun,
+      fetchImpl,
+      log,
+      verify: options.releaseType !== "local-publish",
+      ...overrides,
+      ...prepared,
+    })
+    if (options.releaseType === "local-publish") {
+      const committed = await commitPackageVersions({ root, target: resolved.target, run, log })
+      return { releaseType: options.releaseType, ...result, ...committed }
+    }
+    return { releaseType: options.releaseType, ...result }
+  } catch (error) {
+    await prepared.planned.cleanup()
+    throw error
   }
-
-  const result = await releasePackages({
-    root,
-    registry: options.registry,
-    tag: options.tag,
-    stage,
-    build: true,
-    run,
-    authRun,
-    fetchImpl,
-    log,
-    verify: options.releaseType !== "local-publish",
-    ...overrides,
-  })
-  if (options.releaseType === "local-publish") {
-    const committed = await commitPackageVersions({ root, target: resolved.target, run, log })
-    return { releaseType: options.releaseType, ...result, ...committed }
-  }
-  return { releaseType: options.releaseType, ...result }
 }
 
 function resumableRelease(args) {
@@ -566,8 +598,8 @@ async function startResumableRelease(args, options) {
 async function resumeRelease(id) {
   const session = loadSession(id)
   console.log(`Resuming release session ${id}`)
-  if (!readDone(session)) console.log("[release] Resuming; this command blocks until browser authorization and the release finish")
-  const result = await watchSession(session, { continueOnAuth: true })
+  if (!readDone(session)) console.log("[release] Resuming; this command stops at the next authorization link or when the release finishes")
+  const result = await watchSession(session)
   const code = await finishSession(result)
   if (result.type === "done" && result.code === 0 && !removeSession(session)) {
     console.error(`[release] could not remove session ${session.directory}`)
@@ -633,8 +665,8 @@ if (isMainModule()) {
         "--skip-check omits check:release for local releases only, e.g. when retrying a failed",
         "auth flow that already passed the full check in the same session.",
         "",
-        "Local releases stop at the first npm auth URL and print a resume command.",
-        "Run the resume command immediately. It prints any further auth URLs and blocks until the release finishes.",
+        "Local releases prepare everything, then stop at each npm auth URL and print a resume command.",
+        "Run it immediately; it stops again at the next auth URL or when the release finishes.",
       ].join("\n"))
     } else {
       const resume = parseResumeArgs(argv)

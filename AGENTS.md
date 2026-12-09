@@ -17,6 +17,7 @@ At minimum, every plugin must handle and test these scenarios; every behavior ch
 
 - long multi-turn conversations, including more turns than one injection or one UI page;
 - repeated compaction, including several compactions in one session and the first request immediately after each compaction;
+- compaction requested during an active turn, after which OpenCode continues seamlessly; a plugin that must supplement or update context right after compaction, or do anything else at that moment, needs a dedicated E2E case because this boundary is easy to break;
 - fork, including parent/child isolation and identifiers or copied records that remain readable in the child;
 - session deletion, including removal of persisted state, caches, watchers, and queued messages;
 - revert of a specific message, including references to removed rows;
@@ -83,7 +84,7 @@ Before consulting OpenCode source, update the checkout at `/Users/max/daily/open
 - Do not call `npm publish` directly. Never commit `~/.npmrc` or any npm token.
 - npm trusted publishing (OIDC) can only publish packages that already exist on the registry. A release containing a new package must bootstrap its first version with local npm auth (or an `NPM_TOKEN`) before CI can publish later versions.
 - `release-execute` preflights trusted publishing and fails with the new package names and bootstrap instructions; do not treat npm's generic `ENEEDAUTH` as a missing token without checking for new packages.
-- Local release types (`local-publish`, `local-stage`) run the real release in a detached process. When npm needs browser authorization, the foreground command prints the URL and a `--resume <session-id>` command, then exits. Run the resume command immediately after the first command finishes, without waiting for a user reply. It blocks, prints any further auth URLs, and continues waiting until authorization and the release finish. Do not rerun `--resume` for each URL.
+- Local releases prepare everything before the first auth prompt, then stop at every npm auth URL with a `--resume <session-id>` command to run immediately.
 - Approve a publish authorization link immediately: npm expires `/auth/cli/<id>` in about a minute, while the login link lasts longer.
 - Packages publish in workspace dependency levels, one `npm publish --workspace` batch per level; the next level starts after the previous `npm publish` succeeds, without waiting for registry propagation. Unicorn is published after the dependency packages. `local-publish` also skips the final registry verification.
 - During a release, session inputs and output are kept under `/tmp/opencode-plugin-unicorn-release-<uid>/<session-id>/`. A successful session is removed immediately after the final result; a failed session is kept for debugging.

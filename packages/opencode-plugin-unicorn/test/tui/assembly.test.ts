@@ -10,7 +10,7 @@ test("TUI assembly honors both the Unicorn feature gate and show-img's own neste
       let slots = 0
       const context = {
         options: {
-          features: { promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false },
+          features: { sessionRecord: false, promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false },
           showImg: { features: { showImg: nested } },
         },
         ui: { slot: () => { slots++; return () => { slots-- } } },
@@ -32,6 +32,7 @@ test("collapse transcript is wired through Unicorn's independent TUI feature gat
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,
@@ -74,6 +75,7 @@ test("memories TUI honors its independent feature gate", async () => {
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,
@@ -108,6 +110,7 @@ test("recall TUI honors its independent feature gate", async () => {
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,
@@ -143,6 +146,7 @@ test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate"
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,
@@ -178,6 +182,7 @@ test("dead loop is wired through Unicorn's independent TUI feature gate", async 
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,
@@ -209,6 +214,7 @@ test("non-blocking is wired through Unicorn's independent feature gate", async (
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,
@@ -265,6 +271,7 @@ test("retry is wired through Unicorn's independent TUI feature gate", async () =
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,
@@ -297,6 +304,7 @@ test("delayed queue is wired through Unicorn's independent TUI feature gate", as
       options: {
         features: {
           recommendedOpencodeConfig: false,
+          sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
           notepad: false,

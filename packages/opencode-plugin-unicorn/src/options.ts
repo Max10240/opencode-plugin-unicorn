@@ -17,6 +17,7 @@ export interface UnicornOptions {
   readonly recall?: Readonly<Record<string, unknown>>
   readonly memories?: Readonly<Record<string, unknown>>
   readonly collapseTranscript?: Readonly<Record<string, unknown>>
+  readonly sessionRecord?: Readonly<Record<string, unknown>>
   readonly features?: {
     readonly recommendedOpencodeConfig?: boolean
     readonly god?: boolean
@@ -36,6 +37,7 @@ export interface UnicornOptions {
     readonly recall?: boolean
     readonly memories?: boolean
     readonly collapseTranscript?: boolean
+    readonly sessionRecord?: boolean
   }
 }
 
@@ -141,6 +143,12 @@ export function memoriesFeatureEnabled(options: Readonly<Record<string, unknown>
 export function collapseTranscriptFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
   const features = options.features
   return !isRecord(features) || features.collapseTranscript !== false
+}
+
+// Enabled by default; set features.sessionRecord to false to disable it.
+export function sessionRecordFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
+  const features = options.features
+  return !isRecord(features) || features.sessionRecord !== false
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
