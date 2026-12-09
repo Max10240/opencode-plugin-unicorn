@@ -30,6 +30,7 @@ const packages = [
   { directory: "opencode-plugin-memories", kind: "memories" },
   { directory: "opencode-plugin-collapse-transcript", kind: "collapse-transcript" },
   { directory: "opencode-plugin-session-record", kind: "session-record" },
+  { directory: "opencode-plugin-cmux-notify", kind: "cmux-notify" },
   { directory: "opencode-plugin-god", kind: "god" },
   { directory: "opencode-plugin-unicorn", kind: "unicorn" },
 ] as const

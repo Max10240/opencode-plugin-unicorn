@@ -71,6 +71,7 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Important memories", !isFalse(options.features, "memories"), "user-curated session memories", "features.memories=false"),
     feature("Collapse transcript", !isFalse(options.features, "collapseTranscript"), "one-click transcript folding", "features.collapseTranscript=false"),
     feature("Session record", !isFalse(options.features, "sessionRecord"), "record model request diffs", "features.sessionRecord=false"),
+    feature("Cmux notify", !isFalse(options.features, "cmuxNotify"), "workspace completion notifications", "features.cmuxNotify=false"),
   ]
   const defaults = () => [
     `Prompt search scope: ${options.promptSearch?.defaultScope === "project" ? "current project" : "all projects"}`,
@@ -157,19 +158,19 @@ function UnicornStatusDialog(props: { context: Context }) {
   })
 
   return (
-    <box paddingLeft={2} paddingRight={2} gap={1}>
+    <box paddingLeft={2} paddingRight={2}>
       <box flexDirection="row" justifyContent="space-between">
         <text attributes={TextAttributes.BOLD} fg={theme.text.base}>Unicorn status</text>
         <text fg={theme.text.muted}>{loading() ? "loading…" : "read-only · ? help · r refresh · esc close"}</text>
       </box>
       <Show when={help()}>
-        <box flexDirection="column" paddingLeft={1} paddingRight={1} backgroundColor={theme.background.raised.high}>
+        <box flexDirection="column" paddingLeft={1} paddingRight={1} marginTop={1} backgroundColor={theme.background.raised.high}>
           <text attributes={TextAttributes.BOLD} fg={theme.text.base}>Keyboard help</text>
           <text fg={theme.text.muted}>Features show the current switch state; keybinds and conflicts come from the live registry.</text>
           <text fg={theme.text.muted}>Defaults show the starting scope, role, and sort. R refreshes runtime status; ? closes help.</text>
         </box>
       </Show>
-      <text fg={theme.text.muted}>{`OpenCode ${props.context.app.version} (${props.context.app.channel})`}</text>
+      <text fg={theme.text.muted} marginTop={1}>{`OpenCode ${props.context.app.version} (${props.context.app.channel})`}</text>
       <Show when={error()}>
         {(message) => <text fg={theme.text.feedback?.error?.base ?? theme.text.base} wrapMode="word">{message()}</text>}
       </Show>
@@ -186,7 +187,7 @@ function UnicornStatusDialog(props: { context: Context }) {
           </>
         )}
       </Show>
-      <text fg={theme.text.base} attributes={TextAttributes.BOLD}>Features</text>
+      <text fg={theme.text.base} marginTop={1} attributes={TextAttributes.BOLD}>Features</text>
       <For each={features()}>
         {(row) => (
           <text fg={row.enabled ? theme.text.base : theme.text.muted}>
@@ -194,12 +195,12 @@ function UnicornStatusDialog(props: { context: Context }) {
           </text>
         )}
       </For>
-      <text fg={theme.text.base} attributes={TextAttributes.BOLD}>Keybinds</text>
+      <text fg={theme.text.base} marginTop={1} attributes={TextAttributes.BOLD}>Keybinds</text>
       <For each={binds()}>{(row) => <text fg={theme.text.muted}>{`${row.name}: ${row.value}`}</text>}</For>
       <text fg={conflicts().length ? theme.text.feedback?.warning?.base ?? theme.text.base : theme.text.muted}>
         {conflicts().length ? `Potential conflicts: ${conflicts().join(" · ")}` : "No keybind conflicts detected."}
       </text>
-      <text fg={theme.text.base} attributes={TextAttributes.BOLD}>Defaults</text>
+      <text fg={theme.text.base} marginTop={1} attributes={TextAttributes.BOLD}>Defaults</text>
       <For each={defaults()}>{(line) => <text fg={theme.text.muted}>{line}</text>}</For>
     </box>
   )

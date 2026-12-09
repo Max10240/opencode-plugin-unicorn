@@ -14,6 +14,7 @@ import { setupRecall } from "@max10240/opencode-plugin-recall"
 import { setupMemories } from "@max10240/opencode-plugin-memories"
 import { setupCollapseTranscript } from "@max10240/opencode-plugin-collapse-transcript"
 import { setupSessionRecord } from "@max10240/opencode-plugin-session-record"
+import { setupCmuxNotify } from "@max10240/opencode-plugin-cmux-notify"
 import { disposeAll } from "./cleanup.js"
 import { UnicornStatusRpc } from "./status-rpc.js"
 import { unicornRuntimeStatus } from "./status.js"
@@ -34,6 +35,7 @@ import {
   memoriesFeatureEnabled,
   collapseTranscriptFeatureEnabled,
   sessionRecordFeatureEnabled,
+  cmuxNotifyFeatureEnabled,
 } from "./options.js"
 
 export default Plugin.define({
@@ -73,6 +75,8 @@ export default Plugin.define({
         cleanups.push(await setupCollapseTranscript(childContext(ctx, "collapseTranscript")))
       if (sessionRecordFeatureEnabled(ctx.options))
         cleanups.push(await setupSessionRecord(childContext(ctx, "sessionRecord")))
+      if (cmuxNotifyFeatureEnabled(ctx.options))
+        cleanups.push(await setupCmuxNotify(childContext(ctx, "cmuxNotify")))
     } catch (error) {
       await disposeAll(cleanups).catch(() => undefined)
       throw error
@@ -102,4 +106,5 @@ export {
   memoriesFeatureEnabled,
   collapseTranscriptFeatureEnabled,
   sessionRecordFeatureEnabled,
+  cmuxNotifyFeatureEnabled,
 } from "./options.js"
