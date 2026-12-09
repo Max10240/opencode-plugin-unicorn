@@ -283,8 +283,8 @@ export function DelayedQueuePanel(props: {
   }
 
   const commands = () => [
-    { bind: "ctrl+up", title: "Move selected delayed prompt up", run: () => void moveSelected("up") },
-    { bind: "ctrl+down", title: "Move selected delayed prompt down", run: () => void moveSelected("down") },
+    { bind: "shift+up", title: "Move selected delayed prompt up", run: () => void moveSelected("up") },
+    { bind: "shift+down", title: "Move selected delayed prompt down", run: () => void moveSelected("down") },
     { bind: "ctrl+d", title: "Delete selected delayed prompt", run: () => void deleteSelected() },
     { bind: "ctrl+s", title: "Steer selected delayed prompt", run: () => void steerSelected() },
     { bind: "ctrl+p", title: paused() ? "Resume delayed queue" : "Pause delayed queue", run: () => void togglePause() },
@@ -430,7 +430,7 @@ export function DelayedQueuePanel(props: {
           <text fg={theme.text.muted} onMouseUp={() => props.context.ui.dialog.clear()}>esc close</text>
         </box>
         <box flexDirection="row" gap={2}>
-          <text fg={theme.text.muted}>{query().trim() ? "ctrl+↑/↓ move (needs no search)" : "ctrl+↑/↓ move"}</text>
+          <text fg={theme.text.muted}>{query().trim() ? "shift+↑/↓ move (needs no search)" : "shift+↑/↓ move"}</text>
           <text fg={theme.text.muted} onMouseUp={() => void clearAll()}>ctrl+shift+d clear all</text>
         </box>
       </box>
