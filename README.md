@@ -67,6 +67,7 @@ See the [Unicorn README](./packages/opencode-plugin-unicorn/README.md) for every
 | [Delayed queue](./packages/opencode-plugin-delayed-queue) | Queue a message until the session is idle and all background work has finished | You want to send a follow-up without interrupting the current turn or a running shell/subagent |
 | [Retry](./packages/opencode-plugin-retry) | Interrupt a running turn and send Continue, or send Continue immediately when idle | The model is stuck and you want it to keep going without retyping a prompt |
 | [Collapse transcript](./packages/opencode-plugin-collapse-transcript) | Folds every expanded thought and tool group with one transcript hint | A long session has too many open groups and you want the compact view back |
+| [Session record](./packages/opencode-plugin-session-record) | Records every model request as full snapshots and byte-exact deltas with readable diffs | You need the exact transcript a model saw, including what changed after compaction |
 | [Recommended config](./packages/opencode-plugin-recomended-opencode-config) | Adds curated rules and commands, and sets OpenAI `store:false` | You want a safer, more consistent OpenCode setup without writing rules yourself |
 
 ## Install only what you need
@@ -87,6 +88,7 @@ Every plugin also works standalone. Open its README for the exact config, keybin
 - [Delayed queue](./packages/opencode-plugin-delayed-queue/README.md)
 - [Retry](./packages/opencode-plugin-retry/README.md)
 - [Collapse transcript](./packages/opencode-plugin-collapse-transcript/README.md)
+- [Session record](./packages/opencode-plugin-session-record/README.md)
 - [Recommended config](./packages/opencode-plugin-recomended-opencode-config/README.md)
 
 Server-side features are configured in `opencode.jsonc`; TUI features are configured in `cli.json`. Some plugins use

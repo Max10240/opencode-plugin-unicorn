@@ -275,6 +275,7 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     recall: path.resolve(import.meta.dir, "../../opencode-plugin-recall"),
     memories: path.resolve(import.meta.dir, "../../opencode-plugin-memories"),
     collapseTranscript: path.resolve(import.meta.dir, "../../opencode-plugin-collapse-transcript"),
+    sessionRecord: path.resolve(import.meta.dir, "../../opencode-plugin-session-record"),
   }
   const nodeModules = path.join(root, "node_modules")
   await mkdir(nodeModules, { recursive: true })

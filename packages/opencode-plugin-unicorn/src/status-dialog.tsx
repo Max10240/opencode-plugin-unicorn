@@ -13,6 +13,7 @@ import {
 } from "@max10240/opencode-plugin-infinite-loop/tui"
 import { COMMAND_ID as RETRY_COMMAND } from "@max10240/opencode-plugin-retry/tui"
 import { COMMAND_ID as MEMORIES_COMMAND } from "@max10240/opencode-plugin-memories/tui"
+import { COMMAND_ID as SESSION_RECORD_COMMAND } from "@max10240/opencode-plugin-session-record/tui"
 import type { UnicornRuntimeStatus } from "./status.js"
 import { UnicornStatusRpc } from "./status-rpc.js"
 import { godFeatureEnabled, recommendedConfigFeatureOption } from "./options.js"
@@ -69,6 +70,7 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Recall", !isFalse(options.features, "recall"), "post-compaction conversation restore", "features.recall=false"),
     feature("Important memories", !isFalse(options.features, "memories"), "user-curated session memories", "features.memories=false"),
     feature("Collapse transcript", !isFalse(options.features, "collapseTranscript"), "one-click transcript folding", "features.collapseTranscript=false"),
+    feature("Session record", !isFalse(options.features, "sessionRecord"), "record model request diffs", "features.sessionRecord=false"),
   ]
   const defaults = () => [
     `Prompt search scope: ${options.promptSearch?.defaultScope === "project" ? "current project" : "all projects"}`,
@@ -87,6 +89,7 @@ function UnicornStatusDialog(props: { context: Context }) {
       commandRow(props.context, "Infinite loops", INFINITE_LOOPS_COMMAND, optionKeybind(options.infiniteLoop, "Ctrl+Shift+O", "overviewKeybind")),
       commandRow(props.context, "Retry", RETRY_COMMAND, optionKeybind(options.retry, "F5")),
       commandRow(props.context, "Important memories", MEMORIES_COMMAND, optionKeybind(options.memories, "Ctrl+Shift+M")),
+      commandRow(props.context, "Session record", SESSION_RECORD_COMMAND, optionKeybind(options.sessionRecord, "Ctrl+Shift+G")),
       commandRow(props.context, "Encrypt", "sensitive-encrypt.encrypt", "none"),
       commandRow(props.context, "Recommended config", RECOMMENDED_COMMAND, "none"),
       commandRow(props.context, "Unicorn status", UNICORN_STATUS_COMMAND_ID, "none"),
