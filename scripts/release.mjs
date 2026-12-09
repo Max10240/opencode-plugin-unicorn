@@ -561,7 +561,7 @@ function resumableRelease(args) {
 }
 
 async function finishSession(result) {
-  if (result.type === "auth") return 0
+  if (result.type === "auth" || result.type === "approved") return 0
   if (result.type === "done") {
     if (result.code === 0) {
       console.log(JSON.stringify(result.result ?? { status: "completed" }))
@@ -598,7 +598,7 @@ async function startResumableRelease(args, options) {
 async function resumeRelease(id) {
   const session = loadSession(id)
   console.log(`Resuming release session ${id}`)
-  if (!readDone(session)) console.log("[release] Resuming; this command stops at the next authorization link or when the release finishes")
+  if (!readDone(session)) console.log("[release] Resuming; this command stops at the next authorization link, when authentication is approved, or when the release finishes")
   const result = await watchSession(session)
   const code = await finishSession(result)
   if (result.type === "done" && result.code === 0 && !removeSession(session)) {
@@ -665,8 +665,8 @@ if (isMainModule()) {
         "--skip-check omits check:release for local releases only, e.g. when retrying a failed",
         "auth flow that already passed the full check in the same session.",
         "",
-        "Local releases prepare everything, then stop at each npm auth URL and print a resume command.",
-        "Run it immediately; it stops again at the next auth URL or when the release finishes.",
+        "Local releases prepare everything, then stop at each npm auth URL and when an authentication is approved.",
+        "Run the printed resume command immediately; it stops again at the next authorization link, on approval, or at the end.",
       ].join("\n"))
     } else {
       const resume = parseResumeArgs(argv)

@@ -121,6 +121,7 @@ test("local publish stops at every auth link and survives a publish upload longe
     'if [ "$1" = "login" ]; then',
     '  echo "https://www.npmjs.com/auth/cli/login-one"',
     '  while [ ! -f "$AUTH_DIR/authorized-login" ]; do sleep 1; done',
+    '  echo "npm verbose web auth done-check finished"',
     "  exit 0",
     "fi",
     'if [ "$1" = "publish" ]; then',
@@ -132,6 +133,7 @@ test("local publish stops at every auth link and survives a publish upload longe
     '  echo "npm notice Publishing to https://registry.npmjs.org/ with tag latest and public access"',
     '  echo "https://www.npmjs.com/auth/cli/publish-two"',
     '  while [ ! -f "$AUTH_DIR/authorized-publish" ]; do sleep 1; done',
+    '  echo "npm verbose web auth done-check finished"',
     "  sleep 2",
     "  exit 0",
     "fi",
@@ -193,21 +195,36 @@ test("local publish stops at every auth link and survives a publish upload longe
 
     await writeFile(path.join(auth, "authorized-login"), "")
     const sessionDir = path.join(sessions, id!)
-    const firstResume = await run([fakeNpm, "run", "release", "--", "--release-type=local-publish", `--registry=${registry}`, "--resume", id!], { cwd: fixture, env })
-    const firstResumeOutput = `${firstResume.stdout}\n${firstResume.stderr}`
-    expect(firstResume.code).toBe(0)
-    expect(firstResumeOutput).toContain("https://www.npmjs.com/auth/cli/publish-two")
-    expect(firstResumeOutput).toContain("run this resume command immediately")
-    expect(firstResumeOutput).not.toContain("continues automatically")
+    const loginResume = await run([fakeNpm, "run", "release", "--", "--release-type=local-publish", `--registry=${registry}`, "--resume", id!], { cwd: fixture, env })
+    const loginResumeOutput = `${loginResume.stdout}\n${loginResume.stderr}`
+    expect(loginResume.code).toBe(0)
+    expect(loginResumeOutput).toContain("Authentication approved")
+    expect(loginResumeOutput).toContain("https://www.npmjs.com/auth/cli/login-one")
+    expect(loginResumeOutput).toContain("run this resume command immediately")
     expect(await readFile(path.join(sessionDir, "output.log"), "utf8")).toContain("fixture check:release")
     let sessionState: any
+    const approvedDeadline = Date.now() + 2_000
+    while (Date.now() < approvedDeadline) {
+      sessionState = JSON.parse(await readFile(path.join(sessionDir, "session.json"), "utf8"))
+      if (sessionState.status === "approved") break
+      await Bun.sleep(20)
+    }
+    expect(sessionState.args).toEqual(["--release-type=local-publish", `--registry=${registry}`])
+    expect(sessionState.status).toBe("approved")
+    expect(sessionState.reportedApprovals).toContain("https://www.npmjs.com/auth/cli/login-one")
+
+    const authResume = await run([fakeNpm, "run", "release", "--", "--release-type=local-publish", `--registry=${registry}`, "--resume", id!], { cwd: fixture, env })
+    const authResumeOutput = `${authResume.stdout}\n${authResume.stderr}`
+    expect(authResume.code).toBe(0)
+    expect(authResumeOutput).toContain("https://www.npmjs.com/auth/cli/publish-two")
+    expect(authResumeOutput).toContain("run this resume command immediately")
+    expect(authResumeOutput).not.toContain("continues automatically")
     const stateDeadline = Date.now() + 2_000
     while (Date.now() < stateDeadline) {
       sessionState = JSON.parse(await readFile(path.join(sessionDir, "session.json"), "utf8"))
       if (sessionState.status === "waiting-auth") break
       await Bun.sleep(20)
     }
-    expect(sessionState.args).toEqual(["--release-type=local-publish", `--registry=${registry}`])
     expect(sessionState.status).toBe("waiting-auth")
     const events = (await readFile(path.join(sessionDir, "auth-events.jsonl"), "utf8"))
       .trim()
@@ -218,6 +235,12 @@ test("local publish stops at every auth link and survives a publish upload longe
     expect(events.some((event) => event.type === "resolved")).toBe(true)
 
     await writeFile(path.join(auth, "authorized-publish"), "")
+    const approvedResume = await run([fakeNpm, "run", "release", "--", "--release-type=local-publish", `--registry=${registry}`, "--resume", id!], { cwd: fixture, env })
+    const approvedResumeOutput = `${approvedResume.stdout}\n${approvedResume.stderr}`
+    expect(approvedResume.code).toBe(0)
+    expect(approvedResumeOutput).toContain("Authentication approved")
+    expect(approvedResumeOutput).toContain("https://www.npmjs.com/auth/cli/publish-two")
+
     const final = await run([fakeNpm, "run", "release", "--", "--release-type=local-publish", `--registry=${registry}`, "--resume", id!], { cwd: fixture, env })
     expect(final.code).toBe(0)
     const finalOutput = `${final.stdout}\n${final.stderr}`

@@ -392,6 +392,20 @@ export async function watchSession(session, {
     }
 
     const events = readAuthEvents(session.authEventFile)
+    const reportedApprovals = new Set(Array.isArray(state.reportedApprovals) ? state.reportedApprovals : [])
+    const approved = events.find(
+      (event) => event.type === "approved" && typeof event.url === "string" && !reportedApprovals.has(event.url),
+    )
+    if (approved) {
+      trackOutput()
+      write(authApprovedInstruction(approved.url, buildResumeCommand(state.args, state.id)))
+      state.reportedApprovals = [...reportedApprovals, approved.url]
+      state.status = "approved"
+      state.updatedAt = timestamp()
+      try { writeJsonAtomic(session.statePath, state) } catch {}
+      return { type: "approved", url: approved.url, challenge: approved.challenge, state }
+    }
+
     const reportedExpired = new Set(Array.isArray(state.reportedExpired) ? state.reportedExpired : [])
     const expired = events.find(
       (event) => event.type === "expired" && typeof event.challenge === "string" && !reportedExpired.has(event.challenge),
@@ -447,7 +461,11 @@ export async function watchSession(session, {
 
 export function authInstruction(url, resumeCommand, expiresAt) {
   const expiry = expiresAt === undefined ? "" : `\n[release] This link expires at ${expiresAt}.\n`
-  return `\n${url}\n${expiry}\n[release] Next step: run this resume command immediately. It stops again at the next authorization link or when the release finishes.\n\n${resumeCommand}\n\n`
+  return `\n${url}\n${expiry}\n[release] Next step: run this resume command immediately. It stops again at the next authorization link, when authentication is approved, or when the release finishes.\n\n${resumeCommand}\n\n`
+}
+
+export function authApprovedInstruction(url, resumeCommand) {
+  return `\n[release] Authentication approved: ${url}\n[release] The release continues in the background. Next step: run this resume command immediately. It stops again at the next authorization link or when the release finishes.\n\n${resumeCommand}\n\n`
 }
 
 export function authExpiredInstruction(url, reason) {

@@ -97,6 +97,90 @@ test("keeps a publish link alive past the short approval window so uploads can f
   await expect(pending).resolves.toContain("__AUTH_EXIT__ 0")
 })
 
+test("records approval as soon as npm reports the web-auth done check", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "auth-approved-early-"))
+  const file = path.join(root, "auth-events.jsonl")
+  const child = fakeChild()
+  const pending = runWithAuthLinks(["npm", "publish", "file.tgz"], {
+    spawnImpl: () => child,
+    authEventFile: file,
+    log: () => {},
+  })
+  try {
+    child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
+    child.stdout.emit("data", Buffer.from("npm verbose web auth done-check finished\n"))
+    const early = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    expect(early.some((event) => event.type === "approved" && event.url === AUTH_URL)).toBe(true)
+    child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
+    child.emit("close", 0, null)
+    await pending
+    const events = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    expect(events.filter((event) => event.type === "approved" && event.url === AUTH_URL)).toHaveLength(1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("records approval when npm's verbose marker is split across chunks", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "auth-approved-split-"))
+  const file = path.join(root, "auth-events.jsonl")
+  const child = fakeChild()
+  const pending = runWithAuthLinks(["npm", "publish", "file.tgz"], {
+    spawnImpl: () => child,
+    authEventFile: file,
+    log: () => {},
+  })
+  try {
+    child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n`))
+    child.stdout.emit("data", Buffer.from("npm verbose web auth done-"))
+    child.stdout.emit("data", Buffer.from("check finished\n"))
+    const events = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    expect(events.some((event) => event.type === "approved" && event.url === AUTH_URL)).toBe(true)
+    child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
+    child.emit("close", 0, null)
+    await pending
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("extracts an auth URL from a chunk larger than the output buffer", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "auth-big-chunk-"))
+  const file = path.join(root, "auth-events.jsonl")
+  const child = fakeChild()
+  const pending = runWithAuthLinks(["npm", "publish", "file.tgz"], {
+    spawnImpl: () => child,
+    authEventFile: file,
+    log: () => {},
+  })
+  try {
+    child.stdout.emit("data", Buffer.from(`${AUTH_URL}\n${"x".repeat(20_000)}\n`))
+    const events = (await readFile(file, "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+    expect(events.some((event) => event.type === "auth" && event.url === AUTH_URL)).toBe(true)
+    child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
+    child.emit("close", 0, null)
+    await pending
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("runs npm with verbose logging so approval is visible", async () => {
+  const child = fakeChild()
+  let seenEnvironment: Record<string, string | undefined> | undefined
+  const pending = runWithAuthLinks(["npm", "publish", "file.tgz"], {
+    spawnImpl: (_command, _args, options) => {
+      seenEnvironment = options.env
+      return child
+    },
+    log: () => {},
+  })
+  child.stdout.emit("data", Buffer.from("__AUTH_EXIT__ 0\n"))
+  child.emit("close", 0, null)
+  await pending
+  expect(seenEnvironment).toMatchObject({ npm_config_loglevel: "verbose" })
+})
+
 test("records approval and resolution from the command result", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "auth-approved-"))
   const file = path.join(root, "auth-events.jsonl")
