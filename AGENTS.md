@@ -17,6 +17,7 @@ At minimum, every plugin must handle and test these scenarios; every behavior ch
 
 - long multi-turn conversations, including more turns than one injection or one UI page;
 - repeated compaction, including several compactions in one session and the first request immediately after each compaction;
+- compaction requested during an active turn, after which OpenCode continues seamlessly; a plugin that must supplement or update context right after compaction, or do anything else at that moment, needs a dedicated E2E case because this boundary is easy to break;
 - fork, including parent/child isolation and identifiers or copied records that remain readable in the child;
 - session deletion, including removal of persisted state, caches, watchers, and queued messages;
 - revert of a specific message, including references to removed rows;
