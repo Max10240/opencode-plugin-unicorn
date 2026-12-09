@@ -13,7 +13,7 @@ descendant is quiet.
 - `/delayed-queue <message>` or `/delay <message>` adds a message to the current session's delayed queue.
 - The pending bar appears above the composer, in the same place and style as the official queued-prompt bar.
 - Click the bar, or run `/delayed-queue` with no message, to open the management panel.
-- In the panel, press `enter` or `ctrl+s` to steer now, `ctrl+↑`/`ctrl+↓` to move the selected message one position (the cursor stays on it), `ctrl+d` twice to delete the selected message, `ctrl+shift+d` to clear the whole queue (confirmed), and `ctrl+p` to pause or resume. Typing letters stays in the search field. Reordering is disabled while a search hides rows.
+- In the panel, press `enter` or `ctrl+s` to steer now, `shift+↑`/`shift+↓` to move the selected message one position (the cursor stays on it), `ctrl+d` twice to delete the selected message, `ctrl+shift+d` to clear the whole queue (confirmed), and `ctrl+p` to pause or resume. Typing letters stays in the search field. Reordering is disabled while a search hides rows.
 - A queued slash command such as `/answer-directly <text>` is expanded through the same official command path used by the composer, so the queue holds the expanded text (and any `@file`/`@agent`/`@skill` attachments) just like the official Queue. If the official expansion cannot be borrowed (for example the session is idle or the client lacks the inbox API), the raw text is queued and expanded by the server at delivery instead.
 
 ## Pausing

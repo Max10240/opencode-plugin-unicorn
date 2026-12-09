@@ -453,26 +453,26 @@ test("reorders pending messages in the panel and keeps the cursor on the moved r
     tui.send(["Down"])
     await tui.waitFor("▶ DQ_ORDER_TUI_B", "selection did not move to the second message")
 
-    // Ctrl+Up moves the selected row up and the cursor follows the message, not the index.
-    tui.send(["C-Up"])
+    // Shift+Up moves the selected row up and the cursor follows the message, not the index.
+    tui.send(["S-Up"])
     await tui.waitFor("▶ DQ_ORDER_TUI_B", "selection moved off the reordered message")
     await tui.waitUntil(
       () => markerOrder(panelSection(tui.pane()), markers).join(",") === "DQ_ORDER_TUI_B,DQ_ORDER_TUI_A,DQ_ORDER_TUI_C",
-      "ctrl+up did not reorder the queue",
+      "shift+up did not reorder the queue",
     )
     expect(selectedLine(tui.pane())).toContain("DQ_ORDER_TUI_B")
     expect(selectedLine(tui.pane())).toContain("1 of 3")
 
-    // Ctrl+Down twice moves it back past the others to the bottom.
-    tui.send(["C-Down"])
+    // Shift+Down twice moves it back past the others to the bottom.
+    tui.send(["S-Down"])
     await tui.waitUntil(
       () => markerOrder(panelSection(tui.pane()), markers).join(",") === "DQ_ORDER_TUI_A,DQ_ORDER_TUI_B,DQ_ORDER_TUI_C",
-      "ctrl+down did not move the message back",
+      "shift+down did not move the message back",
     )
-    tui.send(["C-Down"])
+    tui.send(["S-Down"])
     await tui.waitUntil(
       () => markerOrder(panelSection(tui.pane()), markers).join(",") === "DQ_ORDER_TUI_A,DQ_ORDER_TUI_C,DQ_ORDER_TUI_B",
-      "ctrl+down did not move the message to the bottom",
+      "shift+down did not move the message to the bottom",
     )
     expect(selectedLine(tui.pane())).toContain("DQ_ORDER_TUI_B")
     expect(selectedLine(tui.pane())).toContain("3 of 3")
@@ -480,7 +480,7 @@ test("reorders pending messages in the panel and keeps the cursor on the moved r
     // A search hides rows, so reordering must refuse with a hint instead of guessing.
     tui.type("DQ_ORDER_TUI_A")
     await tui.waitFor("1 of 1", "search did not filter the list")
-    tui.send(["C-Up"])
+    tui.send(["S-Up"])
     await tui.waitFor("Clear the search to reorder delayed prompts", "filtered reorder did not explain itself")
     // One backspace drops the trailing letter, leaving the prefix every marker shares.
     tui.send(["BSpace"])

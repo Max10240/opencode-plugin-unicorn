@@ -507,12 +507,14 @@ test("the dock shows why the queue paused", async () => {
   }
 })
 
-test("ctrl+up moves the selected prompt and keeps the cursor on it", async () => {
+test("shift+up moves the selected prompt and keeps the cursor on it", async () => {
   const fx = harness()
   await openPanel(fx)
   const app = await renderPanel(fx)
   try {
     await panelCommand(fx, "Next delayed prompt")!.run()
+    expect(panelCommand(fx, "Move selected delayed prompt up")?.bind).toBe("shift+up")
+    expect(panelCommand(fx, "Move selected delayed prompt down")?.bind).toBe("shift+down")
     await panelCommand(fx, "Move selected delayed prompt up")!.run()
     await app.flush()
     expect(fx.calls).toEqual(["move:msg_2:up"])
