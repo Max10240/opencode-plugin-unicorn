@@ -26,6 +26,7 @@ function reproFixture(options: ReproFixtureOptions = {}) {
   const delivered: Array<{ sessionID: string; text: string; id: string }> = []
   const admitted = new Set<string>()
   const statuses: DelayedQueueStatus[] = []
+  const saved: PersistedDelayedQueue[] = []
   const errors: unknown[] = []
   let accepted = false
 
@@ -59,7 +60,9 @@ function reproFixture(options: ReproFixtureOptions = {}) {
         throw new Error("timeout after the server accepted the prompt")
       }
     },
-    save: async () => {},
+    save: async (_sessionID, state) => {
+      saved.push(state)
+    },
     onChange: (status) => {
       statuses.push(status)
     },
@@ -90,7 +93,7 @@ function reproFixture(options: ReproFixtureOptions = {}) {
     await flush()
   }
 
-  return { controller, advance, flush, busy, delivered, statuses, errors }
+  return { controller, advance, flush, busy, delivered, saved, statuses, errors }
 }
 
 function shellJob(id: string, sessionID: string): DelayedQueueJob {
@@ -159,4 +162,109 @@ test("BUG 4: two instances sharing plugin storage deliver a hydrated item only o
   await second.advance(RECHECK)
 
   expect(first.delivered.length + second.delivered.length).toBe(1)
+})
+
+test("a poll between admission and promotion does not deliver the next message", async () => {
+  const fx = reproFixture()
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "first", [])
+  await fx.controller.enqueue("s1", "second", [])
+  expect(fx.delivered).toEqual([])
+
+  // The turn ends. The idle hook admits "first"; the server has not promoted that prompt into
+  // a turn yet, so an isBusy read still reports idle.
+  fx.busy.delete("s1")
+  await fx.controller.onIdle("s1", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first"])
+
+  // The TUI dock polls syncJobs every 1000 ms and lands inside that window.
+  await fx.controller.syncJobs("s1", [])
+  await fx.controller.syncJobs("s1", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first"])
+
+  // The server promotes the admitted prompt, and the turn it started is running.
+  fx.busy.add("s1")
+  await fx.controller.onExecutionStarted("s1")
+  fx.controller.onInboxDelivered("s1", fx.delivered[0]!.id)
+  await fx.controller.syncJobs("s1", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first"])
+
+  // Only the next idle boundary may take "second".
+  fx.busy.delete("s1")
+  await fx.controller.onIdle("s1", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first", "second"])
+})
+
+test("a missed promotion event cannot stall the queue forever", async () => {
+  const fx = reproFixture()
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "first", [])
+  await fx.controller.enqueue("s1", "second", [])
+  fx.busy.delete("s1")
+  await fx.controller.onIdle("s1", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first"])
+
+  // No session.inbox.delivered arrives. A poll after the promotion timeout must resume delivery.
+  await fx.advance(10_000)
+  await fx.controller.syncJobs("s1", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first", "second"])
+})
+
+test("two messages queued back to back on an idle session are not admitted in one window", async () => {
+  const fx = reproFixture()
+  // An idle session delivers the first enqueue at once; the second must wait for its turn.
+  await fx.controller.enqueue("s1", "first", [])
+  await fx.controller.enqueue("s1", "second", [])
+
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first"])
+  expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["second"])
+
+  fx.busy.add("s1")
+  await fx.controller.onExecutionStarted("s1")
+  fx.controller.onInboxDelivered("s1", fx.delivered[0]!.id)
+  fx.busy.delete("s1")
+  await fx.controller.onIdle("s1", [])
+  expect(fx.delivered.map((item) => item.text)).toEqual(["first", "second"])
+})
+
+test("moving a message changes its delivery order without delivering it", async () => {
+  const fx = reproFixture()
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "a", [])
+  await fx.controller.enqueue("s1", "b", [])
+  await fx.controller.enqueue("s1", "c", [])
+  const [a, b, c] = fx.controller.status("s1").items
+  expect([a!.text, b!.text, c!.text]).toEqual(["a", "b", "c"])
+
+  await fx.controller.move("s1", b!.id, "up")
+  expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["b", "a", "c"])
+  // The top boundary is a no-op rather than a wrap.
+  await fx.controller.move("s1", b!.id, "up")
+  expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["b", "a", "c"])
+  await fx.controller.move("s1", b!.id, "down")
+  expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["a", "b", "c"])
+  // The bottom boundary is a no-op too.
+  await fx.controller.move("s1", c!.id, "down")
+  expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["a", "b", "c"])
+  // An unknown id changes nothing.
+  await fx.controller.move("s1", "msg_missing", "up")
+  expect(fx.controller.status("s1").items.map((item) => item.text)).toEqual(["a", "b", "c"])
+  // Reordering never delivers, even on an idle session.
+  expect(fx.delivered).toEqual([])
+  expect(fx.controller.status("s1").items).toHaveLength(3)
+})
+
+test("a reordered queue keeps its order after hydration", async () => {
+  const fx = reproFixture()
+  fx.busy.add("s1")
+  await fx.controller.enqueue("s1", "a", [])
+  await fx.controller.enqueue("s1", "b", [])
+  const [a, b] = fx.controller.status("s1").items
+  await fx.controller.move("s1", b!.id, "up")
+  const saved = fx.saved.at(-1)!
+  expect(saved.items.map((item) => item.text)).toEqual(["b", "a"])
+
+  const restored = reproFixture()
+  restored.controller.hydrate("s1", saved)
+  expect(restored.controller.status("s1").items.map((item) => item.text)).toEqual(["b", "a"])
 })

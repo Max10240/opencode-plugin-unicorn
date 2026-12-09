@@ -119,6 +119,17 @@ function harness(
           calls.push(`deliver:${input.id}`)
           return { ...current, items: current.items.filter((item) => item.id !== input.id) }
         },
+        move: async (input: { id: string; direction: "up" | "down" }) => {
+          calls.push(`move:${input.id}:${input.direction}`)
+          const items = [...current.items]
+          const index = items.findIndex((item) => item.id === input.id)
+          const target = index + (input.direction === "up" ? -1 : 1)
+          if (index >= 0 && target >= 0 && target < items.length) {
+            const [item] = items.splice(index, 1)
+            items.splice(target, 0, item!)
+          }
+          return { ...current, items }
+        },
         clear: async () => {
           calls.push("clear")
           return { ...current, items: [] }
@@ -491,6 +502,60 @@ test("the dock shows why the queue paused", async () => {
     expect(frame).toContain("first delayed")
     const border = app.captureSpans().lines.flatMap((line) => line.spans).find((span) => span.text.includes("┃"))
     expect(border?.fg.toInts()).toEqual(RGBA.fromHex("#ffaa00").toInts())
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("ctrl+up moves the selected prompt and keeps the cursor on it", async () => {
+  const fx = harness()
+  await openPanel(fx)
+  const app = await renderPanel(fx)
+  try {
+    await panelCommand(fx, "Next delayed prompt")!.run()
+    await panelCommand(fx, "Move selected delayed prompt up")!.run()
+    await app.flush()
+    expect(fx.calls).toEqual(["move:msg_2:up"])
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("▶ second delayed")
+    expect(frame).toContain("1 of 2")
+    expect(frame.indexOf("second delayed")).toBeLessThan(frame.indexOf("first delayed"))
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("reordering at the top boundary is a quiet no-op", async () => {
+  const fx = harness()
+  await openPanel(fx)
+  const app = await renderPanel(fx)
+  try {
+    await panelCommand(fx, "Move selected delayed prompt up")!.run()
+    await app.flush()
+    expect(fx.calls).toEqual([])
+    expect(app.captureCharFrame()).toContain("▶ first delayed")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("a reorder waits for an in-flight mutation instead of racing its snapshot", async () => {
+  const fx = harness({}, { deferRemove: true })
+  await openPanel(fx)
+  const app = await renderPanel(fx)
+  try {
+    const remove = panelCommand(fx, "Delete selected delayed prompt")!
+    await remove.run()
+    const pending = remove.run()
+    await app.waitFor(() => app.captureCharFrame().includes("working"))
+
+    await panelCommand(fx, "Next delayed prompt")!.run()
+    panelCommand(fx, "Move selected delayed prompt up")!.run()
+    await app.flush()
+    expect(fx.calls.filter((call) => call.startsWith("move:"))).toEqual([])
+
+    fx.resolveRemove()
+    await pending
   } finally {
     app.renderer.destroy()
   }
