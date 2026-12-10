@@ -8,6 +8,7 @@ export type NavigationHost = {
   commands(): readonly string[]
   dispatch(command: string): void
   loaded(messageID: string): boolean
+  loading(): boolean
   reverted(messageID: string): boolean
   find(entry: Pick<Entry, "messageID" | "ordinal">): Anchor | undefined
   frame(signal: AbortSignal): Promise<void>
@@ -29,7 +30,12 @@ export function textOwnsBoundary(message: Message | undefined, ordinal: number) 
 
 export class SessionNavigator {
   private request: AbortController | undefined
-  constructor(private host: NavigationHost, private changed: (busy: boolean) => void = () => {}, private timeout = 30_000) {}
+  constructor(
+    private host: NavigationHost,
+    private changed: (busy: boolean) => void = () => {},
+    private timeout = 60_000,
+    private now: () => number = Date.now,
+  ) {}
   cancel() { this.request?.abort(); this.request = undefined; this.changed(false) }
   async jump(sessionID: string, entry: Pick<Entry, "messageID" | "ordinal">) {
     this.cancel()
@@ -47,12 +53,17 @@ export class SessionNavigator {
       } catch { /* The route may already be disposing; never touch a replacement session. */ }
     }
     request.signal.addEventListener("abort", cancelHost, { once: true })
-    const deadline = Date.now() + this.timeout
+    let deadline = this.now() + this.timeout
+    const started = this.now()
     const check = () => {
       request.signal.throwIfAborted()
       if (this.host.session() !== sessionID) throw new Error("Session changed; navigation cancelled")
       if (this.host.reverted(entry.messageID)) throw new Error("This message is currently reverted and cannot be shown")
-      if (Date.now() >= deadline) throw new Error("Could not locate this message; history may have changed")
+      // Loading an old page is progress, not a stall: keep waiting while the host is still fetching.
+      if (this.host.loading()) {
+        if (this.now() >= started + this.timeout * 10) throw new Error("Could not locate this message; history may have changed")
+        deadline = this.now() + this.timeout
+      } else if (this.now() >= deadline) throw new Error("Could not locate this message; history may have changed")
     }
     const requireCommand = (id: string) => {
       if (!this.host.commands().includes(id)) throw new Error(`This OpenCode version does not expose ${id}`)
@@ -132,7 +143,7 @@ export function rendererFrame(renderer: Pick<Context["renderer"], "once" | "off"
     }
     const ready = () => finish()
     const abort = () => finish(signal.reason)
-    const timer = setTimeout(() => finish(new Error("TUI layout did not become ready")), 3_000)
+    const timer = setTimeout(() => finish(new Error("TUI layout did not become ready")), 10_000)
     // A frame event can precede scheduler cleanup. Request the next frame in a new task.
     const schedule = setTimeout(() => {
       if (renderer.root.isDestroyed) { finish(new Error("TUI was closed")); return }
@@ -145,6 +156,9 @@ export function rendererFrame(renderer: Pick<Context["renderer"], "once" | "off"
 
 export function navigationHost(context: Context): NavigationHost {
   const session = () => { const route = context.ui.router.current(); return route.type === "session" ? route.sessionID : undefined }
+  const messageStore = context.data.session.message as typeof context.data.session.message & {
+    loading?: (sessionID: string) => boolean
+  }
   const visible = (node: Renderable) => {
     for (let current: Renderable | null = node; current; current = current.parent as Renderable | null) {
       if (!current.visible || current.isDestroyed) return false
@@ -168,7 +182,20 @@ export function navigationHost(context: Context): NavigationHost {
     commands: () => context.keymap.commands().flatMap((command) => command.id ? [command.id] : []),
     dispatch: (id) => context.keymap.dispatch(id),
     loaded: (id) => Boolean(session() && context.data.session.message.get(session()!, id)),
-    reverted: (id) => { const boundary = session() && context.data.session.get(session()!)?.revert?.messageID; return Boolean(boundary && id >= boundary) },
+    loading: () => { const id = session(); return id ? messageStore.loading?.(id) === true : false },
+    reverted: (id) => {
+      const sid = session()
+      if (!sid) return false
+      const boundary = context.data.session.get(sid)?.revert?.messageID
+      if (!boundary) return false
+      // Forked message ids carry a sequence suffix and are not lexicographic; compare transcript order instead.
+      const messages = context.data.session.message.list(sid)
+      const cut = messages.findIndex((message) => message.id === boundary)
+      const at = messages.findIndex((message) => message.id === id)
+      if (cut === -1) return at !== -1
+      if (at === -1) return false
+      return at >= cut
+    },
     frame: async (signal) => { await rendererFrame(context.renderer, signal); await rendererFrame(context.renderer, signal) },
     find: (entry) => {
       // These host anchors are verified by real TUI tests; unavailable anchors fail safely.

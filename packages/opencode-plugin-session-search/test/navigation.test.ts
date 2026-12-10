@@ -5,15 +5,16 @@ import { navigationHost, rendererFrame, SessionNavigator, textOwnsBoundary, type
 function fixture() {
   let session = "current"
   let loaded = false
+  let loading = false
   let mounted = false
   let aligned = 0
   const calls: string[] = []
   const host: NavigationHost = {
     session: () => session, commands: () => ["session.first", "session.message.next", "session.line.up"],
-    loaded: () => loaded, reverted: () => false,
+    loaded: () => loaded, loading: () => loading, reverted: () => false,
     find: () => mounted ? { align() { aligned++ } } : undefined,
     frame: async (signal) => { signal.throwIfAborted(); await Promise.resolve() },
-    dispatch(id) { calls.push(id); if (id === "session.first") loaded = true; if (id === "session.message.next") mounted = true },
+    dispatch(id) { calls.push(id); if (id === "session.first") { loaded = true; loading = false }; if (id === "session.message.next") mounted = true },
   }
   return { host, calls, aligned: () => aligned, mount: () => { mounted = true }, switchSession: () => { session = "other" } }
 }
@@ -37,6 +38,67 @@ test("already mounted targets clear an old host cursor without loading or walkin
   await new SessionNavigator(current.host).jump("current", { messageID: "visible" })
   expect(current.calls).toEqual(["session.line.up"])
   expect(current.aligned()).toBe(2)
+})
+
+test("history loading extends the navigation deadline instead of failing a slow jump", async () => {
+  let clock = 0
+  let frames = 0
+  let mounted = false
+  let loaded = false
+  const host: NavigationHost = {
+    session: () => "current",
+    commands: () => ["session.first", "session.message.next", "session.line.up"],
+    dispatch(id) {
+      if (id === "session.first") loaded = true
+    },
+    loaded: () => loaded,
+    loading: () => frames < 10,
+    reverted: () => false,
+    frame: async () => {
+      frames++
+      clock++
+      if (frames === 10) mounted = true
+    },
+    find: () => mounted ? { align() {} } : undefined,
+  }
+  await new SessionNavigator(host, () => {}, 10, () => clock).jump("current", { messageID: "m" })
+})
+
+test("forked message ids use transcript order for revert detection", () => {
+  const message = (id: string) => ({ id, type: "user", text: id })
+  const messages = [message("msg_fork_2"), message("msg_fork_9"), message("msg_fork_10"), message("msg_fork_100")]
+  const context: any = {
+    renderer: { root: { findDescendantById: () => undefined, getChildren: () => [] } },
+    ui: { router: { current: () => ({ type: "session", sessionID: "s" }) } },
+    data: {
+      session: {
+        get: () => ({ revert: { messageID: "msg_fork_10" } }),
+        message: { list: () => messages, get: () => undefined, loading: () => false },
+      },
+    },
+    keymap: { commands: () => [], dispatch() {} },
+  }
+  const host = navigationHost(context)
+  expect(host.reverted("msg_fork_2")).toBe(false)
+  expect(host.reverted("msg_fork_9")).toBe(false)
+  expect(host.reverted("msg_fork_10")).toBe(true)
+  expect(host.reverted("msg_fork_100")).toBe(true)
+})
+
+test("revert detection treats an unloaded target as older than a loaded boundary", () => {
+  const context: any = {
+    renderer: { root: { findDescendantById: () => undefined, getChildren: () => [] } },
+    ui: { router: { current: () => ({ type: "session", sessionID: "s" }) } },
+    data: {
+      session: {
+        get: () => ({ revert: { messageID: "msg_x" } }),
+        message: { list: () => [{ id: "msg_x", type: "user", text: "boundary" }], get: () => undefined, loading: () => false },
+      },
+    },
+    keymap: { commands: () => [], dispatch() {} },
+  }
+  const host = navigationHost(context)
+  expect(host.reverted("msg_older")).toBe(false)
 })
 
 test("renderer navigation ignores hidden duplicate anchors and uses live scroll geometry", () => {
@@ -155,6 +217,7 @@ test("a fallback anchor is scrolled into view and then upgraded to the exact par
     commands: () => ["session.line.up"],
     dispatch() {},
     loaded: () => true,
+    loading: () => false,
     reverted: () => false,
     frame: async () => { frames++ },
     find: () => frames >= 2
@@ -172,6 +235,7 @@ test("navigation fails cleanly when the exact part never renders", async () => {
     commands: () => ["session.line.up"],
     dispatch() {},
     loaded: () => true,
+    loading: () => false,
     reverted: () => false,
     frame: async () => {},
     find: () => ({ exact: false, align() {} }),

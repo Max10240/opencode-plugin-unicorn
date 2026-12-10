@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { InputRenderable, type Renderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import type { Context } from "@opencode/plugin/tui/context"
-import { createSignal } from "solid-js"
+import { createSignal, Show } from "solid-js"
 import { SessionSearchDialog } from "../../src/dialog.js"
 import type { SessionSearchController } from "../../src/controller.js"
 import type { SessionNavigator } from "../../src/navigation.js"
@@ -17,9 +17,11 @@ const theme = {
   surface: () => theme,
 }
 
-function createHarness(options: { copy?: boolean; noticeDuration?: number; userText?: string; jumpFails?: boolean; onFailure?: (message: string) => void; defaultIncludeAgent?: boolean; storedIncludeAgent?: boolean } = {}) {
+function createHarness(options: { copy?: boolean; noticeDuration?: number; userText?: string; jumpFails?: boolean; onFailure?: (message: string) => void; defaultIncludeAgent?: boolean; storedIncludeAgent?: boolean; hideOnClear?: boolean; pendingID?: string; revertID?: string } = {}) {
   const clipboard: string[] = []
   const jumps: string[] = []
+  const events: string[] = []
+  const [shown, setShown] = createSignal(true)
   const updates: Array<{ includeAgent: boolean }> = []
   const stored = { includeAgent: options.storedIncludeAgent ?? options.defaultIncludeAgent === true }
   const layers: Array<{ commands: Array<{ bind?: string; title?: string; run: () => void }> }> = []
@@ -29,7 +31,8 @@ function createHarness(options: { copy?: boolean; noticeDuration?: number; userT
   index.upsert({ id: "a1", type: "assistant", time: { created: now - 120_000 }, agent: "build", content: [{ type: "text", text: "agent message one" }] })
   index.upsert({ id: "u2", type: "user", time: { created: now - 180_000 }, text: "second user message" })
   const controller = { index, ready: true, loading: false, error: undefined, open: async () => {} } as unknown as SessionSearchController
-  const navigator = { jump: async (_sessionID: string, entry: { text: string }) => { if (options.jumpFails) throw new Error("exact part did not render"); jumps.push(entry.text) }, cancel() {} } as unknown as SessionNavigator
+  const navigator = { jump: async (_sessionID: string, entry: { text: string }) => { events.push("jump"); if (options.jumpFails) throw new Error("exact part did not render"); jumps.push(entry.text) }, cancel() {} } as unknown as SessionNavigator
+  if (options.revertID) index.revertID = options.revertID
   const [revision] = createSignal(0)
   const context = {
     options: options.defaultIncludeAgent === true ? { defaultIncludeAgent: true } : {},
@@ -42,16 +45,29 @@ function createHarness(options: { copy?: boolean; noticeDuration?: number; userT
         updates.push({ ...stored })
       }],
     },
-    data: { session: { pending: { list: () => [] } } },
+    data: { session: { pending: { list: () => options.pendingID ? [{ id: options.pendingID, type: "user" }] : [] } } },
     ui: {
-      dialog: { set() {}, clear() {} },
+      dialog: { set() {}, clear() { events.push("clear"); if (options.hideOnClear) setShown(false) } },
       router: { current: () => ({ type: "session", sessionID: "s1" }) },
       toast: { show() {} },
     },
   } as unknown as Context
   const lifetime = new AbortController()
-  const render = () => <SessionSearchDialog context={context} controller={controller} navigator={navigator} sessionID="s1" revision={revision} lifetime={lifetime} noticeDuration={options.noticeDuration} onFailure={options.onFailure} />
-  return { clipboard, jumps, updates, stored: () => stored, layers, index, render }
+  const render = () => (
+    <Show when={shown()}>
+      <SessionSearchDialog
+        context={context}
+        controller={controller}
+        navigator={navigator}
+        sessionID="s1"
+        revision={revision}
+        lifetime={lifetime}
+        noticeDuration={options.noticeDuration}
+        onFailure={(message) => { options.onFailure?.(message); if (options.hideOnClear) setShown(true) }}
+      />
+    </Show>
+  )
+  return { clipboard, jumps, events, updates, stored: () => stored, layers, index, render, visible: shown }
 }
 
 type Harness = ReturnType<typeof createHarness>
@@ -200,6 +216,58 @@ test("copies every text part of the selected assistant message and keeps the pan
     expect(harness.jumps).toEqual([])
     command(harness, "Jump to message")
     expect(harness.jumps).toEqual(["second agent part"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("closes the dialog before dispatching session navigation commands", async () => {
+  const harness = createHarness()
+  const app = await render(harness)
+  try {
+    await waitFor(app, (frame) => frame.includes("user message one"), "session search results did not render")
+    command(harness, "Jump to message")
+    expect(harness.events).toEqual(["clear", "jump"])
+    expect(harness.jumps).toEqual(["user message one"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("refuses reverted and queued results before closing the dialog", async () => {
+  const reverted = createHarness({ revertID: "u1" })
+  const revertedApp = await render(reverted)
+  try {
+    await waitFor(revertedApp, (frame) => frame.includes("reverted, unavailable"), "reverted fixture did not render")
+    command(reverted, "Jump to message")
+    expect(reverted.events).toEqual([])
+    expect(reverted.jumps).toEqual([])
+    expect(revertedApp.captureCharFrame()).toContain("Search current session")
+  } finally { revertedApp.renderer.destroy() }
+
+  const queued = createHarness({ pendingID: "u1" })
+  const queuedApp = await render(queued)
+  try {
+    await waitFor(queuedApp, (frame) => frame.includes("queued, unavailable"), "queued fixture did not render")
+    command(queued, "Jump to message")
+    expect(queued.events).toEqual([])
+    expect(queued.jumps).toEqual([])
+    expect(queuedApp.captureCharFrame()).toContain("Search current session")
+  } finally { queuedApp.renderer.destroy() }
+})
+
+test("a failed jump reopens the dialog after it closes", async () => {
+  const failures: string[] = []
+  const harness = createHarness({ jumpFails: true, hideOnClear: true, onFailure: (message) => failures.push(message) })
+  const app = await render(harness)
+  try {
+    await waitFor(app, (frame) => frame.includes("user message one"), "session search results did not render")
+    command(harness, "Jump to message")
+    await waitFor(app, () => failures.length === 1, "jump failure was not reported")
+    expect(failures[0]).toContain("exact part did not render")
+    expect(harness.events).toEqual(["clear", "jump"])
+    await waitFor(app, (frame) => frame.includes("Search current session"), "the dialog did not reopen after a failed jump")
+    expect(harness.visible()).toBe(true)
   } finally {
     app.renderer.destroy()
   }

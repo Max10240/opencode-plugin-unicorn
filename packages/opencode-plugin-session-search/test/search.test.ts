@@ -27,6 +27,19 @@ test("searches all history, including pre-compaction text and reverted entries, 
   expect((await index.search("x".repeat(257))).error).toContain("256")
 })
 
+test("revert boundaries use transcript time instead of forked id order", async () => {
+  const index = new TranscriptIndex()
+  index.revertID = "msg_fork_10"
+  index.upsert({ id: "msg_fork_10", type: "user", time: { created: 100 }, text: "boundary" })
+  index.upsert({ id: "msg_fork_2", type: "user", time: { created: 20 }, text: "early" })
+  index.upsert({ id: "msg_fork_9", type: "user", time: { created: 90 }, text: "late" })
+  index.upsert({ id: "msg_fork_100", type: "user", time: { created: 110 }, text: "after" })
+  expect((await index.search("early")).matches[0].reverted).toBe(false)
+  expect((await index.search("late")).matches[0].reverted).toBe(false)
+  expect((await index.search("boundary")).matches[0].reverted).toBe(true)
+  expect((await index.search("after")).matches[0].reverted).toBe(true)
+})
+
 test("requires every term, supports quoted phrases and exclusions, and labels match kind", async () => {
   const index = new TranscriptIndex()
   index.upsert({ id: "u", type: "user", time: { created: 3 }, text: "alpha beta message" })

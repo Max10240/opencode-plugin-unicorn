@@ -121,9 +121,11 @@ export function SessionSearchDialog(props: {
     if (entry.reverted) { props.context.ui.toast.show({ message: "This message is currently reverted and cannot be shown", variant: "warning" }); return }
     if (queued(entry)) { props.context.ui.toast.show({ message: "Queued prompts are not in the transcript yet", variant: "warning" }); return }
     selecting = true
+    // Close first: session.first/session.message.next dismiss the dialog themselves, and navigation
+    // must run in the session's base keymap rather than behind a modal.
+    props.context.ui.dialog.clear()
     try {
       await props.navigator.jump(props.sessionID, entry)
-      props.context.ui.dialog.clear()
     } catch (error) {
       const aborted = typeof error === "object" && error !== null && "name" in error && error.name === "AbortError"
       if (!aborted) {
