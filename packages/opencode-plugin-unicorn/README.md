@@ -80,7 +80,7 @@ the same name:
 | Important memories | `features.memories` | Curates selected turns; keeps user and agent text, falls back to A IDs above 64K characters, and adds a clickable footer panel |
 | Collapse transcript | `features.collapseTranscript` | Folds every expanded thought and tool group from one hint in the transcript |
 | Session record | `features.sessionRecord` | Records every session model request as full snapshots and byte-exact deltas with human-readable diffs |
-| Cmux notify | `features.cmuxNotify` | Posts a cmux workspace notification on success, failure, or interruption after background work drains |
+| Cmux notify | `features.cmuxNotify` | Posts a cmux surface/workspace notification on success, failure, or interruption after background work drains |
 | Notepad | `features.notepad` | Session goals and session, folder, and global notes that never interrupt the conversation |
 | Sensitive encryption | `features.sensitiveEncrypt` | Encrypts secrets with a public key and decrypts only to a file |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |

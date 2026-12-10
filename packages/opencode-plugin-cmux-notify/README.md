@@ -2,8 +2,8 @@
 
 Post a cmux notification when an OpenCode turn actually finishes, fails, or is interrupted.
 
-The notification is addressed to the cmux workspace that launched the OpenCode server, so several workspaces can run
-OpenCode at the same time without their notifications crossing over.
+The notification is addressed to the cmux workspace and surface of the TUI that displays the Session, so several
+workspaces and panes can run OpenCode against one shared server without their notifications crossing over.
 
 ## Why not the cmux OpenCode hook?
 
@@ -18,21 +18,23 @@ before it reports success. It uses:
 ## Usage
 
 ```jsonc
-// opencode.jsonc — server feature
+// opencode.jsonc — server side: background/idle tracking and the cmux notify call
 {
-  "plugins": [
-    {
-      "package": "@max10240/opencode-plugin-cmux-notify",
-      "options": {
-        "workspace": "4A09C9B6-72C9-40FF-9A67-13DF849437A3"
-      }
-    }
-  ]
+  "plugins": [{ "package": "@max10240/opencode-plugin-cmux-notify" }]
 }
 ```
 
-Inside a cmux terminal, omit `workspace` and `surface`: the plugin reads `CMUX_WORKSPACE_ID` and, for
-`target: "surface"`, `CMUX_SURFACE_ID` from the OpenCode server process. Outside cmux the plugin does nothing.
+```jsonc
+// cli.json — TUI side: registers the TUI pane's cmux target for the Sessions it displays
+{
+  "plugins": [{ "package": "@max10240/opencode-plugin-cmux-notify" }]
+}
+```
+
+Both sides are needed for exact TUI pane targeting. The TUI process is the only place with the correct
+`CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`; the server process belongs to the service. With Unicorn, enable
+`features.cmuxNotify` on both sides. Outside cmux, no TUI target is registered and the server falls back to
+`cmux current` / its own environment.
 
 ## What it posts
 
@@ -43,8 +45,8 @@ Inside a cmux terminal, omit `workspace` and `surface`: the plugin reads `CMUX_W
 | Interruption | `session.execution.interrupted` | `Interrupted (<reason>)` |
 
 The title defaults to `OpenCode`. The subtitle is the session title, or the workspace folder when the session has no
-title. The notification targets the workspace by default, so it appears on the workspace row in the cmux sidebar rather
-than on one tab.
+title. The notification targets the TUI surface by default, so it appears on the corresponding cmux tab/pane; set
+`target: "workspace"` for a workspace-level notification.
 
 Child sessions created by subagents do not notify by default.
 
@@ -63,7 +65,7 @@ Child sessions created by subagents do not notify by default.
     "waitDescendants": true,
     "recheckMs": 5000,
     "title": "OpenCode",
-    "target": "workspace",
+    "target": "surface",
     "desktop": true,
     "notifySubagents": false,
     "includeError": true,
@@ -77,9 +79,9 @@ Child sessions created by subagents do not notify by default.
 }
 ```
 
-- `workspace` / `surface`: explicit cmux targets and the highest-priority override. When omitted, the plugin resolves
-  each Session through `cmux current --json` and then falls back to the OpenCode server's `CMUX_*` environment.
-- `target`: `workspace` (default) posts a workspace-level notification. `surface` attaches it to the panel as well.
+- `workspace` / `surface`: explicit cmux targets and the highest-priority override. When omitted, the server uses the
+  TUI-registered target first, then `cmux current --json`, then the OpenCode server's `CMUX_*` environment.
+- `target`: `surface` (default) attaches the notification to the TUI surface/pane. `workspace` posts one workspace-level notification instead.
 - `interruptReasons`: defaults exclude `shutdown` because a restart resumes the turn. Add `shutdown` to notify for it.
 - `waitForBackground`: set to `false` to post success at the idle boundary even while background work runs.
 - `waitKinds`: background kinds that delay the success notification.
@@ -95,17 +97,19 @@ Child sessions created by subagents do not notify by default.
 Each notification resolves its destination in this order:
 
 1. explicit `workspace` / `surface` options;
-2. the Session's real placement from `cmux current --json` (`agents[].session_id` -> `projections[].workspace_id` /
+2. the TUI-registered target for the Session (the TUI's own `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`);
+3. the Session's placement from `cmux current --json` (`agents[].session_id` -> `projections[].workspace_id` /
    `panel_id`);
-3. the OpenCode server's `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` environment.
+4. the OpenCode server's `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` environment.
 
-The middle step is what keeps a shared OpenCode server correct. If one server process serves several cmux workspaces,
-or several panes in one workspace, every Session still maps to its own pane/workspace instead of the environment of the
-process that happened to start the server.
+The TUI entry runs inside each TUI process and registers the Session it currently displays when the TUI opens, when
+that Session changes, and when the server reconnects, with a 30-second safety refresh; switching Sessions clears the
+previous target immediately. It only registers targets and never sends notifications itself, so the server sends
+exactly once. A target is valid for 90 seconds and only while its TUI pid is alive. Closing the TUI or clearing a
+target falls through to `cmux current` and then the server environment; a headless run uses those fallbacks directly.
 
-A Session missing from `cmux current` (for example a headless run) falls back to the server environment. Set
-`workspace` explicitly when that fallback is not meaningful. The default `binary: "cmux"` also falls back to
-`CMUX_BUNDLED_CLI_PATH` when the server PATH does not contain the desktop app's `bin`.
+The default `binary: "cmux"` also falls back to `CMUX_BUNDLED_CLI_PATH` when the server PATH does not contain the
+desktop app's `bin`.
 
 ## Avoiding double notifications
 

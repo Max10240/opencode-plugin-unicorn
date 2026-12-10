@@ -8,6 +8,7 @@ import { api, createSession, headers, prompt, waitFor } from "../../opencode-plu
 setDefaultTimeout(180_000)
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..")
+const RPC = "max10240.cmux-notify"
 
 type E2E = Awaited<ReturnType<typeof createOpenCodeE2E>>
 type Harness = {
@@ -81,6 +82,22 @@ printf '%s\\0' "$@" '' >> '${quotedLog}'
 
 function locationQuery(e2e: E2E) {
   return `?location[directory]=${encodeURIComponent(e2e.workspace)}`
+}
+
+async function rpc<T>(e2e: E2E, method: string, input: Record<string, unknown>): Promise<T> {
+  const response = await api<{ output?: T }>(e2e, `/api/rpc/${RPC}/${method}${locationQuery(e2e)}`, { input })
+  return response.output as T
+}
+
+async function waitForRpc(e2e: E2E): Promise<void> {
+  await waitFor(async () => {
+    try {
+      await rpc(e2e, "status", {})
+      return true
+    } catch {
+      return false
+    }
+  }, "cmux-notify RPC did not activate", 15_000)
 }
 
 async function readNotifications(log: string): Promise<Record<string, string>[]> {
@@ -770,6 +787,163 @@ test.serial("resolves two panes in one cmux workspace to their own surfaces", as
     expect(firstNotification?.["--surface"]).toBe("surface-pane-1")
     expect(secondNotification?.["--surface"]).toBe("surface-pane-2")
   } finally {
+    await harness.close()
+  }
+})
+
+test.serial("uses a TUI-registered target instead of the server environment and cmux current", async () => {
+  const harness = await createHarness({
+    env: { CMUX_WORKSPACE_ID: "workspace-first", CMUX_SURFACE_ID: "surface-first" },
+  })
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-TuiTarget-A")
+    await waitForRpc(harness.e2e)
+    await writeMapping(harness, {
+      [sessionID]: { workspace: "workspace-current", surface: "surface-current" },
+    })
+    const registered = await rpc<{ registered: boolean }>(harness.e2e, "register", {
+      sessionID,
+      workspace: "workspace-tui",
+      surface: "surface-tui",
+      pid: process.pid,
+    })
+    expect(registered.registered).toBe(true)
+    const status = await rpc<{ targets: Array<{ sessionID: string; workspace: string; surface?: string; pid?: number; at: number }> }>(
+      harness.e2e,
+      "status",
+      {},
+    )
+    expect(status.targets).toContainEqual({ sessionID, workspace: "workspace-tui", surface: "surface-tui", pid: process.pid, at: expect.any(Number) })
+
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_TUI_TARGET_A", sequenceIndex: 0 },
+      response: { content: "TUI_TARGET_A_OK" },
+    })
+    await prompt(harness.e2e, sessionID, "E2E_CMUX_TUI_TARGET_A")
+    await waitForNotification(harness.log, "Cmux-TuiTarget-A", "TUI target notification was not posted")
+    const notification = (await notificationsFor(harness.log, "Cmux-TuiTarget-A"))[0]
+    expect(notification?.["--workspace"]).toBe("workspace-tui")
+    expect(notification?.["--surface"]).toBe("surface-tui")
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("keeps two panes in the same TUI workspace separate", async () => {
+  const harness = await createHarness({
+    env: { CMUX_WORKSPACE_ID: "workspace-first", CMUX_SURFACE_ID: "surface-first" },
+    pluginOptions: { target: "surface" },
+  })
+  try {
+    await clearNotifications(harness.log)
+    const first = await createSession(harness.e2e, "Cmux-TuiPane-One")
+    const second = await createSession(harness.e2e, "Cmux-TuiPane-Two")
+    await waitForRpc(harness.e2e)
+    await writeMapping(harness, {
+      [first]: { workspace: "workspace-current", surface: "surface-current" },
+      [second]: { workspace: "workspace-current", surface: "surface-current" },
+    })
+    await rpc(harness.e2e, "register", { sessionID: first, workspace: "workspace-shared", surface: "surface-pane-1", pid: process.pid })
+    await rpc(harness.e2e, "register", { sessionID: second, workspace: "workspace-shared", surface: "surface-pane-2", pid: process.pid })
+    for (const text of ["E2E_CMUX_TUI_PANE_ONE", "E2E_CMUX_TUI_PANE_TWO"]) {
+      harness.e2e.proxy.mock.prependFixture({
+        match: { userMessage: text, sequenceIndex: 0 },
+        response: { content: `${text}_OK` },
+      })
+    }
+    await Promise.all([
+      prompt(harness.e2e, first, "E2E_CMUX_TUI_PANE_ONE"),
+      prompt(harness.e2e, second, "E2E_CMUX_TUI_PANE_TWO"),
+    ])
+    await waitForNotification(harness.log, "Cmux-TuiPane-One", "first TUI pane notification was not posted")
+    await waitForNotification(harness.log, "Cmux-TuiPane-Two", "second TUI pane notification was not posted")
+    const firstTarget = (await notificationsFor(harness.log, "Cmux-TuiPane-One"))[0]
+    const secondTarget = (await notificationsFor(harness.log, "Cmux-TuiPane-Two"))[0]
+    expect(firstTarget).toMatchObject({ "--workspace": "workspace-shared", "--surface": "surface-pane-1" })
+    expect(secondTarget).toMatchObject({ "--workspace": "workspace-shared", "--surface": "surface-pane-2" })
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("clearing a TUI target falls back to cmux current", async () => {
+  const harness = await createHarness({
+    env: { CMUX_WORKSPACE_ID: "workspace-first", CMUX_SURFACE_ID: "surface-first" },
+    pluginOptions: { target: "surface" },
+  })
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-TuiClear-E2E")
+    await waitForRpc(harness.e2e)
+    await writeMapping(harness, {
+      [sessionID]: { workspace: "workspace-current", surface: "surface-current" },
+    })
+    await rpc(harness.e2e, "register", { sessionID, workspace: "workspace-tui", surface: "surface-tui", pid: process.pid })
+    const cleared = await rpc<{ cleared: boolean }>(harness.e2e, "clear", { sessionID })
+    expect(cleared.cleared).toBe(true)
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_TUI_CLEAR", sequenceIndex: 0 },
+      response: { content: "TUI_CLEAR_OK" },
+    })
+    await prompt(harness.e2e, sessionID, "E2E_CMUX_TUI_CLEAR")
+    await waitForNotification(harness.log, "Cmux-TuiClear-E2E", "fallback notification was not posted")
+    const notification = (await notificationsFor(harness.log, "Cmux-TuiClear-E2E"))[0]
+    expect(notification?.["--workspace"]).toBe("workspace-current")
+    expect(notification?.["--surface"]).toBe("surface-current")
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("explicit workspace options win over a TUI target", async () => {
+  const harness = await createHarness({
+    workspace: "workspace-explicit",
+    env: { CMUX_WORKSPACE_ID: "workspace-first", CMUX_SURFACE_ID: "surface-first" },
+  })
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-Explicit-E2E")
+    await waitForRpc(harness.e2e)
+    await rpc(harness.e2e, "register", { sessionID, workspace: "workspace-tui", surface: "surface-tui", pid: process.pid })
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_EXPLICIT", sequenceIndex: 0 },
+      response: { content: "EXPLICIT_OK" },
+    })
+    await prompt(harness.e2e, sessionID, "E2E_CMUX_EXPLICIT")
+    await waitForNotification(harness.log, "Cmux-Explicit-E2E", "explicit notification was not posted")
+    const notification = (await notificationsFor(harness.log, "Cmux-Explicit-E2E"))[0]
+    expect(notification?.["--workspace"]).toBe("workspace-explicit")
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("rejects a TUI target for a session outside the plugin directory", async () => {
+  const harness = await createHarness({
+    env: { CMUX_WORKSPACE_ID: "workspace-first", CMUX_SURFACE_ID: "surface-first" },
+  })
+  const foreignDirectory = await mkdtemp(path.join(os.tmpdir(), "cmux-notify-foreign-"))
+  try {
+    await waitForRpc(harness.e2e)
+    const foreign = await api<{ data: { id: string } }>(harness.e2e, "/api/session", {
+      title: "Cmux-Foreign-E2E",
+      agent: "cmux-child",
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: foreignDirectory },
+    })
+    await expect(
+      rpc(harness.e2e, "register", {
+        sessionID: foreign.data.id,
+        workspace: "workspace-foreign",
+        surface: "surface-foreign",
+        pid: process.pid,
+      }),
+    ).rejects.toThrow(/not in this directory/)
+    const status = await rpc<{ targets: Array<{ sessionID: string }> }>(harness.e2e, "status", {})
+    expect(status.targets.map((entry) => entry.sessionID)).not.toContain(foreign.data.id)
+  } finally {
+    await rm(foreignDirectory, { recursive: true, force: true })
     await harness.close()
   }
 })

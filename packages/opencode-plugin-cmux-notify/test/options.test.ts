@@ -21,7 +21,7 @@ test("uses safe defaults", () => {
   expect(options.waitDescendants).toBe(true)
   expect(options.recheckMs).toBe(DEFAULT_RECHECK_MS)
   expect(options.title).toBe("OpenCode")
-  expect(options.target).toBe("workspace")
+  expect(options.target).toBe("surface")
   expect(options.desktop).toBe(true)
   expect(options.notifySubagents).toBe(false)
   expect(options.includeError).toBe(true)

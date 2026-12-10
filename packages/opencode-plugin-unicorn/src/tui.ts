@@ -15,8 +15,9 @@ import { setupMemoriesTui } from "@max10240/opencode-plugin-memories/tui"
 import { setupRecallTui } from "@max10240/opencode-plugin-recall/tui"
 import { setupCollapseTranscript } from "@max10240/opencode-plugin-collapse-transcript/tui"
 import { setupSessionRecordTui } from "@max10240/opencode-plugin-session-record/tui"
+import { setupCmuxNotifyTui } from "@max10240/opencode-plugin-cmux-notify/tui"
 import { unicornStatusCommand } from "./status-dialog.js"
-import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled } from "./options.js"
+import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled } from "./options.js"
 import { disposeAllSync } from "./cleanup.js"
 
 export default Plugin.define({
@@ -68,6 +69,10 @@ export default Plugin.define({
     }
     if (sessionRecordFeatureEnabled(context.options)) {
       const cleanup = setupSessionRecordTui(childContext(context, "sessionRecord"))
+      if (cleanup) cleanups.push(cleanup)
+    }
+    if (cmuxNotifyFeatureEnabled(context.options)) {
+      const cleanup = setupCmuxNotifyTui(childContext(context, "cmuxNotify"))
       if (cleanup) cleanups.push(cleanup)
     }
     return () => disposeAllSync(cleanups)
