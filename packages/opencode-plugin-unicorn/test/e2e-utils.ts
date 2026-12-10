@@ -164,6 +164,7 @@ export async function createOpenCodeE2E(
     readonly isMaxSelf?: string
     readonly configure?: (config: Record<string, any>) => void
     readonly beforeStart?: (paths: { root: string; configDirectory: string; configPath: string }) => Promise<void>
+    readonly env?: Record<string, string | undefined>
   } = {},
 ) {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-plugin-unicorn-e2e-"))
@@ -234,7 +235,7 @@ export async function createOpenCodeE2E(
 
   const port = await freePort()
   const password = "opencode-plugin-unicorn-e2e"
-  const environment = e2eEnvironment({ root, configDirectory, password, isMaxSelf: options.isMaxSelf })
+  const environment = { ...e2eEnvironment({ root, configDirectory, password, isMaxSelf: options.isMaxSelf }), ...(options.env ?? {}) }
   const binary = process.env.OPENCODE_BIN ?? "opencode"
   const startServer = () => {
     const child = Bun.spawn([binary, "serve", "--hostname", "127.0.0.1", "--port", String(port)], {

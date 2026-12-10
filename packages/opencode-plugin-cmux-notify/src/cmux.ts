@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 
 export type CmuxNotifyInput = {
   readonly binary: string
@@ -18,6 +18,107 @@ export type CmuxRunResult = {
 }
 
 export type CmuxRunner = (binary: string, args: readonly string[], timeoutMs: number, env: NodeJS.ProcessEnv) => Promise<CmuxRunResult>
+
+export type CmuxSessionTarget = {
+  readonly workspace?: string
+  readonly surface?: string
+}
+
+export type CmuxCurrentResult = {
+  readonly code: number
+  readonly stdout?: string
+  readonly stderr?: string
+}
+
+export type CmuxCurrentRunner = (
+  binary: string,
+  args: readonly string[],
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+) => Promise<CmuxCurrentResult>
+
+/** Read one Session's real cmux placement from `cmux current --json`. */
+export function parseCmuxCurrent(value: string, sessionID: string): CmuxSessionTarget | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.items)) return undefined
+  for (const item of parsed.items) {
+    if (!isRecord(item)) continue
+    const agents = Array.isArray(item.agents) ? item.agents : []
+    const matched = agents.some(
+      (agent) =>
+        isRecord(agent) &&
+        agent.session_id === sessionID &&
+        (agent.kind === undefined || agent.kind === "opencode"),
+    )
+    if (!matched) continue
+    const projections = Array.isArray(item.projections) ? item.projections : []
+    const projection = projections.find(
+      (entry) => isRecord(entry) && (typeof entry.workspace_id === "string" || typeof entry.panel_id === "string"),
+    )
+    const workspace =
+      isRecord(projection) && typeof projection.workspace_id === "string"
+        ? projection.workspace_id.trim()
+        : typeof item.workspace_id === "string"
+          ? item.workspace_id.trim()
+          : undefined
+    const surface =
+      isRecord(projection) && typeof projection.panel_id === "string"
+        ? projection.panel_id.trim()
+        : typeof item.durable_surface_id === "string"
+          ? item.durable_surface_id.trim()
+          : undefined
+    if (!workspace && !surface) continue
+    return {
+      ...(workspace ? { workspace } : {}),
+      ...(surface ? { surface } : {}),
+    }
+  }
+  return undefined
+}
+
+export async function resolveCmuxSessionTarget(
+  input: {
+    readonly binary: string
+    readonly sessionID: string
+    readonly timeoutMs: number
+    readonly env?: NodeJS.ProcessEnv
+  },
+  runner: CmuxCurrentRunner = runCmuxCurrent,
+): Promise<CmuxSessionTarget | undefined> {
+  let result: CmuxCurrentResult
+  try {
+    result = await runner(input.binary, ["current", "--json"], input.timeoutMs, input.env ?? process.env)
+  } catch {
+    return undefined
+  }
+  if (result.code !== 0 || typeof result.stdout !== "string") return undefined
+  return parseCmuxCurrent(result.stdout, input.sessionID)
+}
+
+const runCmuxCurrent: CmuxCurrentRunner = (binary, args, timeoutMs, env) =>
+  new Promise((resolve) => {
+    execFile(
+      binary,
+      [...args],
+      { timeout: timeoutMs, env, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        resolve({
+          code: error === null ? 0 : -1,
+          stdout: typeof stdout === "string" ? stdout : "",
+          stderr: typeof stderr === "string" ? stderr : error?.message,
+        })
+      },
+    )
+  })
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
 
 export function buildCmuxNotifyArgs(input: Omit<CmuxNotifyInput, "binary" | "timeoutMs" | "env">): string[] {
   const args = ["notify", "--title", clean(input.title, 120)]

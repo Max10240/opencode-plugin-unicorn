@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { buildCmuxNotifyArgs, clean, notifyCmux } from "../src/cmux.js"
+import { buildCmuxNotifyArgs, clean, notifyCmux, parseCmuxCurrent, resolveCmuxSessionTarget } from "../src/cmux.js"
 
 test("builds a workspace-level notification", () => {
   expect(
@@ -101,4 +101,56 @@ test("a throwing runner becomes a failed result instead of an exception", async 
     },
   )
   expect(result).toEqual({ code: -1, stderr: "spawn failed" })
+})
+
+
+const CURRENT = JSON.stringify({
+  items: [
+    {
+      agents: [{ kind: "opencode", session_id: "ses_a" }],
+      durable_surface_id: "surface-stable-a",
+      projections: [{ workspace_id: "workspace-a", panel_id: "surface-a" }],
+    },
+    {
+      agents: [{ kind: "opencode", session_id: "ses_b" }],
+      cwd: "/repo",
+    },
+  ],
+})
+
+test("reads a session's workspace and pane from cmux current", () => {
+  expect(parseCmuxCurrent(CURRENT, "ses_a")).toEqual({ workspace: "workspace-a", surface: "surface-a" })
+  expect(parseCmuxCurrent(CURRENT, "ses_missing")).toBeUndefined()
+  expect(parseCmuxCurrent("not json", "ses_a")).toBeUndefined()
+})
+
+test("falls back to the durable surface when the projection has no panel", () => {
+  expect(
+    parseCmuxCurrent(
+      JSON.stringify({
+        items: [
+          {
+            agents: [{ kind: "opencode", session_id: "ses_a" }],
+            durable_surface_id: "surface-stable-a",
+            projections: [{ workspace_id: "workspace-a" }],
+          },
+        ],
+      }),
+      "ses_a",
+    ),
+  ).toEqual({ workspace: "workspace-a", surface: "surface-stable-a" })
+})
+
+test("resolves a target through the current runner", async () => {
+  const target = await resolveCmuxSessionTarget(
+    { binary: "cmux", sessionID: "ses_a", timeoutMs: 1_000, env: {} },
+    async (_binary, args) => ({ code: args[0] === "current" ? 0 : 2, stdout: CURRENT }),
+  )
+  expect(target).toEqual({ workspace: "workspace-a", surface: "surface-a" })
+
+  const failed = await resolveCmuxSessionTarget(
+    { binary: "cmux", sessionID: "ses_a", timeoutMs: 1_000, env: {} },
+    async () => ({ code: 1, stdout: CURRENT }),
+  )
+  expect(failed).toBeUndefined()
 })

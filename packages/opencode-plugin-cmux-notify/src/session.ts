@@ -56,6 +56,13 @@ export function sessionSubtitle(session: { readonly title?: string; readonly loc
   return path.basename(directory) || directory
 }
 
+/** Prefer cmux's bundled CLI when the server PATH does not contain the desktop app's bin. */
+export function cmuxBinary(configured: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (configured.trim() !== "cmux") return configured
+  const bundled = env.CMUX_BUNDLED_CLI_PATH?.trim()
+  return bundled ? bundled : configured
+}
+
 export function isBusy(info: { readonly time?: { readonly busy?: number; readonly idle?: number } } | undefined | null): boolean {
   const busy = info?.time?.busy
   if (busy === undefined) return false

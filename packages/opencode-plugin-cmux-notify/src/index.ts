@@ -1,13 +1,13 @@
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { CmuxNotifyController, type BackgroundJob, type BackgroundWork } from "./controller.js"
-import { clean, describe, notifyCmux } from "./cmux.js"
+import { clean, describe, notifyCmux, resolveCmuxSessionTarget } from "./cmux.js"
 import {
   cmuxNotifyEnabled,
   parseCmuxNotifyOptions,
   type CmuxNotifyOptions,
 } from "./options.js"
-import { isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "./session.js"
+import { cmuxBinary, isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "./session.js"
 
 type PluginContext = Pick<Context, "options" | "session" | "event" | "location">
 
@@ -35,10 +35,12 @@ export async function setupCmuxNotify(context: PluginContext) {
     return async () => {}
   }
 
-  const target = resolveCmuxTarget(options)
+  const fallback = resolveCmuxTarget(options)
   // Outside cmux there is no workspace to notify. Stay silent so a global Unicorn install does
   // not warn on every plain terminal session; an explicit workspace/surface option overrides it.
-  if (target === undefined) return async () => {}
+  if (fallback === undefined) return async () => {}
+  const binary = cmuxBinary(options.binary)
+  const explicit = options.workspace !== undefined || options.surface !== undefined
 
   let lastWarningAt = 0
   const warn = (text: string) => {
@@ -64,11 +66,39 @@ export async function setupCmuxNotify(context: PluginContext) {
     return true
   }
 
+  /**
+   * A shared OpenCode server keeps the cmux environment of the process that started it. Resolve
+   * every Session through `cmux current --json` so two workspaces (or two panes) that share one
+   * server still notify their own placement. Explicit workspace/surface options stay authoritative.
+   */
+  const resolveSessionTarget = async (sessionID: string) => {
+    if (explicit) return fallback
+    const mapped = await resolveCmuxSessionTarget({
+      binary,
+      sessionID,
+      timeoutMs: options.timeoutMs,
+    })
+    if (mapped === undefined) return fallback
+    const workspace = mapped.workspace ?? fallback.workspace
+    const surface =
+      options.target === "surface"
+        ? mapped.surface ??
+          (mapped.workspace === undefined || mapped.workspace === fallback.workspace ? fallback.surface : undefined)
+        : undefined
+    if (workspace === undefined && surface === undefined) return undefined
+    return {
+      ...(workspace === undefined ? {} : { workspace }),
+      ...(surface === undefined ? {} : { surface }),
+    }
+  }
+
   const send = async (sessionID: string, body: string): Promise<void> => {
     const info = await sessionInfo(sessionID)
     if (info === undefined || !ownsSession(context.location, info)) return
+    const target = await resolveSessionTarget(sessionID)
+    if (target === undefined) return
     const result = await notifyCmux({
-      binary: options.binary,
+      binary,
       title: options.title,
       ...(options.includeSessionTitle ? { subtitle: sessionSubtitle(info) } : {}),
       body,

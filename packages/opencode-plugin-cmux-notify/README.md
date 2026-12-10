@@ -77,8 +77,8 @@ Child sessions created by subagents do not notify by default.
 }
 ```
 
-- `workspace` / `surface`: explicit cmux targets. When omitted, the plugin reads the `CMUX_*` environment of the
-  OpenCode server. Set them for a shared/remote server that has no cmux environment.
+- `workspace` / `surface`: explicit cmux targets and the highest-priority override. When omitted, the plugin resolves
+  each Session through `cmux current --json` and then falls back to the OpenCode server's `CMUX_*` environment.
 - `target`: `workspace` (default) posts a workspace-level notification. `surface` attaches it to the panel as well.
 - `interruptReasons`: defaults exclude `shutdown` because a restart resumes the turn. Add `shutdown` to notify for it.
 - `waitForBackground`: set to `false` to post success at the idle boundary even while background work runs.
@@ -90,14 +90,22 @@ Child sessions created by subagents do not notify by default.
 
 `features.cmuxNotify: false` disables the plugin, including when it is bundled with Unicorn.
 
-## Multiple workspaces
+## Workspace resolution
 
-Each OpenCode server instance posts to the cmux workspace in its own environment. Two workspaces on the same machine,
-or two tabs running OpenCode in worktrees, therefore keep separate notifications. A session that moves to another
-folder is dropped by the old instance and picked up by the new one.
+Each notification resolves its destination in this order:
 
-When an OpenCode server is shared by several cmux workspaces, there is no single correct environment. Run a server per
-workspace, or set `workspace` explicitly per server.
+1. explicit `workspace` / `surface` options;
+2. the Session's real placement from `cmux current --json` (`agents[].session_id` -> `projections[].workspace_id` /
+   `panel_id`);
+3. the OpenCode server's `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` environment.
+
+The middle step is what keeps a shared OpenCode server correct. If one server process serves several cmux workspaces,
+or several panes in one workspace, every Session still maps to its own pane/workspace instead of the environment of the
+process that happened to start the server.
+
+A Session missing from `cmux current` (for example a headless run) falls back to the server environment. Set
+`workspace` explicitly when that fallback is not meaningful. The default `binary: "cmux"` also falls back to
+`CMUX_BUNDLED_CLI_PATH` when the server PATH does not contain the desktop app's `bin`.
 
 ## Avoiding double notifications
 
