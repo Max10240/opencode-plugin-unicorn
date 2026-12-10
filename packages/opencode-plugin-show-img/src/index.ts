@@ -34,18 +34,18 @@ export async function setupShowImg(context: Context) {
   try {
     const registration = await context.tool.transform((editor) => {
       editor.add({
-        name: "show_img",
+        name: "show_img_to_user",
         options: { codemode: false },
-        description: "Show one or more server-side images to the user without adding them to model context. Supports PNG, JPEG, GIF and WebP up to 20 MiB each.",
+        description: "Display server-side images to the user in the TUI. Images never enter model context, so you cannot see them; use read to inspect an image.",
         input: {
           type: "object",
           properties: {
-            abs_file_path: { type: "string", description: "Absolute image file path on the server. Pass this or abs_file_paths." },
+            abs_file_path: { type: "string", description: "Absolute image file path on the server. Pass this or abs_file_paths. PNG, JPEG, GIF or WebP, up to 20 MiB." },
             abs_file_paths: {
               type: "array",
               items: { type: "string" },
               minItems: 1,
-              description: "Absolute image file paths on the server. Pass this or abs_file_path.",
+              description: "Absolute image file paths on the server. Pass this or abs_file_path. PNG, JPEG, GIF or WebP, up to 20 MiB each.",
             },
           },
           required: [],
@@ -71,8 +71,8 @@ export async function setupShowImg(context: Context) {
             for (const path of paths) references.push(await assets.register(tool.sessionID, path))
             return {
               content: references.length === 1
-                ? "Image preview prepared for the user. Image content was not added to model context."
-                : `${references.length} image previews prepared for the user. Image content was not added to model context.`,
+                ? "Image displayed to the user only. You cannot see it, and its content was not added to model context."
+                : `${references.length} images displayed to the user only. You cannot see them, and their content was not added to model context.`,
               metadata: { imagePreview: references[0], imagePreviews: references },
             }
           } catch (error) {

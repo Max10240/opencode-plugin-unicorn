@@ -15,7 +15,7 @@ test("removes both tool and RPC registrations during cleanup", async () => {
     } },
   } as unknown as Context
   const cleanup = await setupShowImg(context)
-  expect(names).toEqual(["show_img"])
+  expect(names).toEqual(["show_img_to_user"])
   expect(disposed).toEqual([])
   await cleanup()
   expect(disposed).toEqual(["tool", "rpc"])

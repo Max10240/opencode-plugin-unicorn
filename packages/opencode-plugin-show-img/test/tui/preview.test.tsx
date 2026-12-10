@@ -10,14 +10,14 @@ import { rasterFixtures } from "../fixtures.js"
 
 type Read = (input: { sessionID: string; assetID: string }, options: { signal: AbortSignal; location: unknown }) => Promise<PreviewImage>
 function tool(assetID: string, status = "completed", metadata: unknown = { imagePreview: { assetID, name: `${assetID}.png` } }) {
-  return { type: "tool", id: `call_${assetID}`, name: "show_img", state: { status, metadata } }
+  return { type: "tool", id: `call_${assetID}`, name: "show_img_to_user", state: { status, metadata } }
 }
 function assistant(...content: unknown[]) { return { id: "msg_fixture", type: "assistant", content } }
 function image(fixture: typeof rasterFixtures[number] = rasterFixtures[0]): PreviewImage {
   return { data: fixture.bytes.toString("base64"), mime: fixture.mime, name: `${fixture.kind}.bin` }
 }
 
-async function renderPreview(read: Read, width = 80, height = 24) {
+async function renderPreview(read: Read, width = 80, height = 24, grouped = false) {
   const [messages, setMessages] = createSignal<Record<string, unknown[]>>({ a: [assistant(tool("first"))], b: [] })
   const [sessionID, setSessionID] = createSignal("a")
   const [enabled, setEnabled] = createSignal(true)
@@ -54,11 +54,20 @@ async function renderPreview(read: Read, width = 80, height = 24) {
   const cleanup = setupImagePreview(context)
   const app = await testRender(() => {
     ;(context as any).renderer = useRenderer()
-    let previous = new Map<string, { id: string; anchor: string }>()
+    let previous = new Map<string, { id: string; anchor: string | undefined }>()
     const rows = createMemo(() => {
-      const next = new Map<string, { id: string; anchor: string }>()
+      const next = new Map<string, { id: string; anchor: string | undefined }>()
       for (const message of messages()[sessionID()] ?? []) {
         const value = message as any
+        if (grouped) {
+          // Low verbosity: the message's first row keeps the message id and every
+          // tool is inside one activity group whose row has no id.
+          const row = `${sessionID()}:${value.id}`
+          next.set(row, previous.get(row) ?? { id: row, anchor: value.id })
+          const group = `${row}:activity`
+          next.set(group, previous.get(group) ?? { id: group, anchor: undefined })
+          continue
+        }
         value.content.forEach((part: any, index: number) => {
           const id = `${sessionID()}:${value.id}:${part.id ?? index}`
           const anchor = index === 0 ? value.id : `session-part:${value.id}:${part.id}`
@@ -125,6 +134,22 @@ test.each([{ width: 40, height: 16 }, { width: 120, height: 40 }])("fits image p
     expect(findImage(app.renderer.root)?.width).toBe(app.scroll().viewport.width - 4)
     expect(findImage(app.renderer.root)?.height).toBe(6)
     expect(app.captureCharFrame()).toContain("Enter/o enlarge")
+  } finally { app.renderer.destroy() }
+})
+
+test("low verbosity activity groups fall back to the message row when grouped tools have no id", async () => {
+  const app = await renderPreview(async () => image(), 80, 24, true)
+  try {
+    app.setMessages({ a: [assistant({ type: "text", text: "Here is the image" }, tool("first"))] })
+    await app.waitForFrame((frame) => frame.includes("Image preview: first.png") && frame.includes("96 x 48"))
+  } finally { app.renderer.destroy() }
+})
+
+test("pre-rename show_img records keep rendering previews", async () => {
+  const app = await renderPreview(async () => image())
+  try {
+    app.setMessages({ a: [assistant({ ...tool("legacy"), name: "show_img" })] })
+    await app.waitForFrame((frame) => frame.includes("Image preview: legacy.png") && frame.includes("96 x 48"))
   } finally { app.renderer.destroy() }
 })
 

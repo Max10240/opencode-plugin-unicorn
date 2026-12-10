@@ -1,7 +1,7 @@
 export const toolDescriptions = {
   image_gen: "Generate or edit one image and save it to a file without overwriting existing files.",
-  show_img:
-    "Show one or more server-side images to the user without adding them to model context. Supports PNG, JPEG, GIF and WebP up to 20 MiB each.",
+  show_img_to_user:
+    "Display server-side images to the user in the TUI. Images never enter model context, so you cannot see them; use read to inspect an image.",
   send_message_across_sessions:
     "Send a user message to another online OpenCode session. Use only for cross-session messaging; never between a main agent and its subagents. When a message ends with a reply request, reply with this tool instead of your normal output.",
   encrypt_sensitive:

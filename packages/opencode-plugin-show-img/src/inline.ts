@@ -7,26 +7,23 @@ type Message = { id: string; type: string; content?: readonly { type: string; id
 export function previewEntries(sessionID: string, messages: readonly Message[], revertID?: string): PreviewEntry[] {
   return messages.flatMap((message) => {
     if (message.type !== "assistant" || (revertID && message.id >= revertID)) return []
-    let first = true
     return (message.content ?? []).flatMap((part): PreviewEntry[] => {
-      if (part.type !== "tool") {
-        if (part.text?.trim()) first = false
-        return []
-      }
-      const boundary = first
-      first = false
+      if (part.type !== "tool") return []
       const state = part.state as { status?: unknown; metadata?: unknown } | undefined
-      if (!part.id || !["show_img", "image_gen"].includes(part.name ?? "") || state?.status !== "completed") return []
+      if (!part.id || !["show_img_to_user", "show_img", "image_gen"].includes(part.name ?? "") || state?.status !== "completed") return []
       const references = previewReferences(state.metadata)
       if (references.length === 0) return []
       const groupKey = `${sessionID}:${message.id}`
       const anchor = `session-part:${message.id}:${part.id}`
+      // Low verbosity groups tool rows into an activity summary, and grouped
+      // rows carry no id. The first row of an assistant message always keeps
+      // the message id, so it is the fallback anchor for every preview.
       return references.map((reference, index) => ({
         ...reference,
         key: index === 0 ? `${groupKey}:${part.id}` : `${groupKey}:${part.id}#${index}`,
         groupKey,
         sessionID,
-        anchors: [anchor, ...(boundary && index === 0 ? [message.id] : [])],
+        anchors: [anchor, message.id],
       }))
     })
   })

@@ -23,13 +23,13 @@ preview below the tool output, and the image never enters model context.
 
 - **Inline previews.** Each image appears below its tool output and scrolls with the conversation.
 - **Enlarge with the keyboard or mouse.** Focus a preview and press `Enter` or `o`; click also works. Press `Esc` to close.
-- **Multiple images stay together.** One `show_img` call or several calls in one assistant message collapse into one preview with a gallery.
-- **No model context cost.** The model sees a path and a confirmation; image bytes stay between the server and the TUI.
+- **Multiple images stay together.** One `show_img_to_user` call or several calls in one assistant message collapse into one preview with a gallery.
+- **No model context cost.** The model gets a confirmation and cannot see the image; image bytes stay between the server and the TUI.
 - **Works with remote servers.** The TUI fetches the preview through OpenCode's authenticated channel, so the client
   and server do not need a shared filesystem.
 - **Four common formats.** PNG, JPEG, GIF, and WebP up to 20 MiB. Unsupported terminals fall back to colored character
   blocks.
-- **Works alone or with image generation.** Image-gen can prepare a preview automatically, but `show_img` is useful on
+- **Works alone or with image generation.** Image-gen can prepare a preview automatically, but `show_img_to_user` is useful on
   its own.
 
 ## Quick start
@@ -60,6 +60,9 @@ With Unicorn, previews are enabled by default. Disable them independently with `
 Ask the agent to show an image:
 
 > Show me the screenshot at `/srv/app/screenshots/checkout.png`.
+
+`show_img_to_user` is a display channel for you, not a way for the model to inspect pixels. The model cannot see the
+image; if it needs to inspect one, it should use `read`.
 
 The agent calls:
 
@@ -99,4 +102,6 @@ Loading and failure states stay inline, and every preview shows the file name an
 - **Permissions still apply.** The server reads the file with its own operating-system permissions. Do not enable this
   for untrusted agents.
 - **Previews follow the message.** Collapsed or unmounted messages may not show a preview until they are visible again.
+- **Low verbosity still shows previews.** OpenCode summarizes tool runs into an activity group with no per-tool anchor, so
+  the preview attaches to the assistant message's first row instead of the tool line.
 - **Verified with OpenCode `v2.0.21` and `v2.1.0`.** Other versions have not been validated.
