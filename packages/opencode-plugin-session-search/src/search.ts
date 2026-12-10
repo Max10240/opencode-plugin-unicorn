@@ -55,9 +55,12 @@ export class TranscriptIndex {
   private count = 0
   compactionTime: number | undefined
   revertID: string | undefined
+  revertCreated: number | undefined
   get size() { return this.count }
-  clear() { this.records.clear(); this.count = 0; this.ordered = undefined; this.compactionTime = undefined; this.revertID = undefined }
+  clear() { this.records.clear(); this.count = 0; this.ordered = undefined; this.compactionTime = undefined; this.revertID = undefined; this.revertCreated = undefined }
   upsert(message: Message) {
+    // A revert boundary is identified by message, not by ID order: forked ids are not lexicographic.
+    if (message.id === this.revertID && message.time?.created !== undefined) this.revertCreated = message.time.created
     if (message.type === "compaction" && message.status === "completed") {
       const previous = this.compactionTime
       this.compactionTime = Math.max(this.compactionTime ?? 0, message.time?.created ?? 0)
@@ -111,7 +114,9 @@ export class TranscriptIndex {
         ranges: matchText(preview, parsed) ?? [],
         matchKind: entry.role === "user" ? "message-start" : "part",
         beforeCompaction: this.compactionTime !== undefined && entry.created < this.compactionTime,
-        reverted: this.revertID !== undefined && entry.messageID >= this.revertID,
+        reverted: this.revertCreated !== undefined
+          ? entry.created >= this.revertCreated
+          : this.revertID !== undefined && entry.messageID >= this.revertID,
       })
     }
     return { matches, total }
