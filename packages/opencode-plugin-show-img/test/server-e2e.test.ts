@@ -99,7 +99,7 @@ test("forked previews stay readable and deleted sessions collect unreferenced as
   expect(part.state.status).toBe("completed")
   const assetID = part.state.metadata.imagePreview.assetID as string
 
-  // Fork through the completed show_img turn so the child transcript contains the copied
+  // Fork through the completed show_img_to_user turn so the child transcript contains the copied
   // tool metadata that references the parent's asset.
   const forked = await api<{ data: { id: string } }>(e2e, `/api/session/${parent}/fork`, {})
   const child = forked.data.id

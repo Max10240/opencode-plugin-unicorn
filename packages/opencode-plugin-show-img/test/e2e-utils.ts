@@ -32,7 +32,10 @@ export async function checkShowImg(e2e: E2E, enabled = true) {
 
   e2e.proxy.mock.prependFixture({
     match: { userMessage: "E2E_SHOW_IMG", sequenceIndex: 0 },
-    response: { toolCalls: [{ id: "call_show_img", name: "show_img", arguments: JSON.stringify({ abs_file_path: file }) }] },
+    response: {
+      content: "Here is the image.",
+      toolCalls: [{ id: "call_show_img", name: "show_img_to_user", arguments: JSON.stringify({ abs_file_path: file }) }],
+    },
   })
   e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_show_img" }, response: { content: "SHOW_IMG_DONE" } })
   const created = await api<{ data: { id: string } }>(e2e, "/api/session", {
@@ -44,12 +47,13 @@ export async function checkShowImg(e2e: E2E, enabled = true) {
   const sessionID = created.data.id
   await prompt(e2e, sessionID, "E2E_SHOW_IMG")
   const requests = e2e.proxy.requests
-  if (enabled && !requests.some((request) => request.tools.includes("show_img"))) {
+  if (enabled && !requests.some((request) => request.tools.includes("show_img_to_user"))) {
     const plugins = await api(e2e, `/api/plugin?${new URLSearchParams({ "location[directory]": e2e.workspace })}`)
     const log = await readFile(path.join(e2e.root, "xdg-data/opencode/log/opencode.log"), "utf8").catch(() => "")
-    throw new Error(`show_img was not advertised: ${JSON.stringify(plugins)}\n${JSON.stringify(requests)}\n${log.split("\n").filter((line) => /plugin|rpc/.test(line)).slice(-15).join("\n")}`)
+    throw new Error(`show_img_to_user was not advertised: ${JSON.stringify(plugins)}\n${JSON.stringify(requests)}\n${log.split("\n").filter((line) => /plugin|rpc/.test(line)).slice(-15).join("\n")}`)
   }
-  expect(requests.some((request) => request.tools.includes("show_img"))).toBe(enabled)
+  expect(requests.some((request) => request.tools.includes("show_img_to_user"))).toBe(enabled)
+  expect(requests.some((request) => request.tools.includes("show_img"))).toBe(false)
   if (!enabled) {
     const rpc = await fetch(`${e2e.baseURL}${previewEndpoint(e2e)}`, {
       method: "POST", headers: headers(), body: JSON.stringify({ input: { sessionID, assetID: "disabled" } }),
@@ -59,7 +63,7 @@ export async function checkShowImg(e2e: E2E, enabled = true) {
   }
 
   const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, `/api/experimental/session/${sessionID}/export`)
-  const tool = exported.data.messages.flatMap((message) => message.content ?? []).find((part) => part.type === "tool" && part.name === "show_img")
+  const tool = exported.data.messages.flatMap((message) => message.content ?? []).find((part) => part.type === "tool" && part.name === "show_img_to_user")
   expect(tool?.state.status).toBe("completed")
   expect(tool.state.input).toEqual({ abs_file_path: file })
   expect(tool.state.content.every((item: { type: string }) => item.type === "text")).toBe(true)
@@ -99,7 +103,7 @@ export async function checkShowImg(e2e: E2E, enabled = true) {
     for (const fixture of rasterFixtures) expect(value).not.toContain(fixture.bytes.toString("base64"))
   }
   expect(after.data.messages.flatMap((message) => message.content ?? []).filter((part) => part.type === "tool").every((part) => part.name !== "read")).toBe(true)
-  expect(e2e.proxy.requests.some((request) => request.messages.some((message) => JSON.stringify(message).includes("Image preview prepared")))).toBe(true)
+  expect(e2e.proxy.requests.some((request) => request.messages.some((message) => JSON.stringify(message).includes("Image displayed to the user only. You cannot see it")))).toBe(true)
 }
 
 export async function api<T>(e2e: E2E, endpoint: string, body?: unknown): Promise<T> {
@@ -175,7 +179,10 @@ export async function showImage(e2e: E2E, sessionID: string, file: string) {
   const text = `E2E_SHOW_${id}`
   e2e.proxy.mock.prependFixture({
     match: { userMessage: text, sequenceIndex: 0 },
-    response: { toolCalls: [{ id, name: "show_img", arguments: JSON.stringify({ abs_file_path: file }) }] },
+    response: {
+      content: "Here is the image.",
+      toolCalls: [{ id, name: "show_img_to_user", arguments: JSON.stringify({ abs_file_path: file }) }],
+    },
   })
   e2e.proxy.mock.prependFixture({ match: { toolCallId: id }, response: { content: "SHOW_IMG_DONE" } })
   await prompt(e2e, sessionID, text)
@@ -190,7 +197,10 @@ export async function showImages(e2e: E2E, sessionID: string, files: readonly st
   const text = `E2E_SHOW_MANY_${id}`
   e2e.proxy.mock.prependFixture({
     match: { userMessage: text, sequenceIndex: 0 },
-    response: { toolCalls: [{ id, name: "show_img", arguments: JSON.stringify({ abs_file_paths: files }) }] },
+    response: {
+      content: "Here are the images.",
+      toolCalls: [{ id, name: "show_img_to_user", arguments: JSON.stringify({ abs_file_paths: files }) }],
+    },
   })
   e2e.proxy.mock.prependFixture({ match: { toolCallId: id }, response: { content: "SHOW_IMAGES_DONE" } })
   await prompt(e2e, sessionID, text)
@@ -205,7 +215,7 @@ export function previewEndpoint(e2e: E2E) {
 }
 
 // A cold location activates plugins asynchronously. The image-gen preview invokes
-// show_img before the first RPC can be reachable, so wait briefly for that window.
+// show_img_to_user before the first RPC can be reachable, so wait briefly for that window.
 export async function readImagePreview(e2e: E2E, sessionID: string, assetID: string, timeout = 5_000) {
   const deadline = Date.now() + timeout
   for (;;) {
@@ -231,7 +241,7 @@ export async function checkGeneratedImagePreview(e2e: E2E, enabled: boolean, exp
   const paths: string[] = []
   for (const result of [first, second, edited]) {
     const parts = result.messages.flatMap((message) => message.content ?? []).filter((part) => part.type === "tool")
-    // The preview is invoked by image-gen, not left for an extra model round trip to show_img.
+    // The preview is invoked by image-gen, not left for an extra model round trip to show_img_to_user.
     expect(parts.every((part) => part.name === "image_gen")).toBe(true)
     const generated = parts.find((part) => part.name === "image_gen")
     expect(generated?.state.status).toBe("completed")

@@ -2,22 +2,23 @@ import { expect, test } from "bun:test"
 import type { Renderable } from "@opentui/core"
 import { nearViewport, previewAnchors, previewEntries } from "../src/inline.js"
 
-const tool = (id: string, name = "show_img", status = "completed") => ({ type: "tool", id, name, state: { status, metadata: { imagePreview: { assetID: id, name: `${id}.png` } } } })
+const tool = (id: string, name = "show_img_to_user", status = "completed") => ({ type: "tool", id, name, state: { status, metadata: { imagePreview: { assetID: id, name: `${id}.png` } } } })
 
-test("each completed preview keeps its own tool anchor and only the first visible part owns the message boundary", () => {
-  const entries = previewEntries("s", [{ id: "m", type: "assistant", content: [{ type: "text", text: "" }, tool("first"), tool("second", "image_gen"), tool("pending", "show_img", "running"), tool("other", "read")] }])
-  expect(entries).toHaveLength(2)
+test("each completed preview keeps its tool anchor and the message fallback used by grouped low-verbosity rows", () => {
+  const entries = previewEntries("s", [{ id: "m", type: "assistant", content: [{ type: "text", text: "Here is the image" }, tool("first"), tool("second", "image_gen"), tool("pending", "show_img_to_user", "running"), tool("legacy", "show_img"), tool("other", "read")] }])
+  expect(entries).toHaveLength(3)
   expect(entries[0].anchors).toEqual(["session-part:m:first", "m"])
-  expect(entries[1].anchors).toEqual(["session-part:m:second"])
+  expect(entries[1].anchors).toEqual(["session-part:m:second", "m"])
+  expect(entries[2].anchors).toEqual(["session-part:m:legacy", "m"])
   expect(entries[0].key).not.toBe(entries[1].key)
-  expect(previewEntries("s", [{ id: "m", type: "assistant", content: [{ type: "reasoning", text: "thought" }, tool("image")] }])[0].anchors).toEqual(["session-part:m:image"])
+  expect(previewEntries("s", [{ id: "m", type: "assistant", content: [{ type: "reasoning", text: "thought" }, tool("image")] }])[0].anchors).toEqual(["session-part:m:image", "m"])
 })
 
 test("multiple references from one tool call share a message group and keep unique keys", () => {
   const multi = {
     type: "tool",
     id: "multi",
-    name: "show_img",
+    name: "show_img_to_user",
     state: {
       status: "completed",
       metadata: {
@@ -35,7 +36,7 @@ test("multiple references from one tool call share a message group and keep uniq
   expect(entries[1].groupKey).toBe("s:m")
   expect(entries[0].key).not.toBe(entries[1].key)
   expect(entries[0].anchors).toEqual(["session-part:m:multi", "m"])
-  expect(entries[1].anchors).toEqual(["session-part:m:multi"])
+  expect(entries[1].anchors).toEqual(["session-part:m:multi", "m"])
 })
 
 test("reverted messages, malformed references and non-assistant messages cannot create previews", () => {

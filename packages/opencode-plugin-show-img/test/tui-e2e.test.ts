@@ -23,7 +23,7 @@ const features = {
   showImg: true,
 }
 
-test.serial("show_img opens a multi-image gallery and switches with arrow keys", async () => {
+test.serial("show_img_to_user opens a multi-image gallery and switches with arrow keys", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -32,6 +32,7 @@ test.serial("show_img opens a multi-image gallery and switches with arrow keys",
   })
   try {
     await writeFile(path.join(e2e.configDirectory, "cli.json"), `${JSON.stringify({
+      session: { verbosity: "low" },
       plugins: [{ package: PACKAGE_ROOT, options: { features } }],
     }, null, 2)}\n`)
     const sessionID = await createSession(e2e, "Show-Img-Multi")
@@ -44,12 +45,18 @@ test.serial("show_img opens a multi-image gallery and switches with arrow keys",
     const tui = await createTui(e2e, sessionID, "show-img-multi", { width: 160, height: 48 })
     try {
       await tui.waitFor("Show-Img-Multi", "the TUI did not start")
-      await tui.waitFor("Image preview: multi-png.png", "the multi-image preview did not render")
+      // Low verbosity puts the tool in an activity group after the assistant text.
+      // The grouped row has no anchor, so the preview must use the message fallback.
+      await tui.waitFor("Here are the images.", "the assistant text before the tool call did not render")
+      await tui.waitFor("1 tool", "the tool was not summarized into a low-verbosity activity group")
+      await tui.waitFor("Image preview: multi-png.png", "the multi-image preview did not render in a low-verbosity group")
       await tui.waitFor("1 of 2", "the preview did not report both images")
 
       const lines = tui.pane().split("\n")
+      const textRow = lines.findIndex((line) => line.includes("Here are the images."))
       const row = lines.findIndex((line) => line.includes("Image preview: multi-png.png"))
-      expect(row).toBeGreaterThanOrEqual(0)
+      expect(textRow).toBeGreaterThanOrEqual(0)
+      expect(row).toBeGreaterThan(textRow)
       const column = lines[row]!.indexOf("Image preview: multi-png.png") + 1
       tui.send(["-l", `\x1b[<0;${column};${row + 1}M\x1b[<0;${column};${row + 1}m`])
       await tui.waitFor("1/2", "the gallery did not open")

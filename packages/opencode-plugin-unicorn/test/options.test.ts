@@ -160,7 +160,7 @@ test("retry is enabled by default and can be disabled independently", () => {
   expect(retryFeatureEnabled({ features: { imageGen: false, showImg: false } })).toBe(true)
 })
 
-test("show_img can be enabled and disabled independently of image generation and prompt search", () => {
+test("show_img_to_user can be enabled and disabled independently of image generation and prompt search", () => {
   expect(showImgFeatureEnabled({})).toBe(true)
   expect(showImgFeatureEnabled({ features: { showImg: false } })).toBe(false)
   expect(showImgFeatureEnabled({ features: { imageGen: false, promptSearch: false } })).toBe(true)
