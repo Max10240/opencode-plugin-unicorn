@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "../src/session.js"
+import { cmuxBinary, isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "../src/session.js"
 
 test("resolves the workspace from the environment", () => {
   expect(resolveCmuxTarget({ target: "workspace" }, { CMUX_WORKSPACE_ID: "w1", CMUX_SURFACE_ID: "s1" })).toEqual({
@@ -55,4 +55,13 @@ test("busy compares the last busy and idle timestamps", () => {
   expect(isBusy({ time: { busy: 1 } })).toBe(true)
   expect(isBusy({ time: {} })).toBe(false)
   expect(isBusy(undefined)).toBe(false)
+})
+
+
+test("uses the bundled cmux CLI when the server PATH lacks it", () => {
+  expect(cmuxBinary("cmux", { CMUX_BUNDLED_CLI_PATH: "/Applications/cmux.app/bin/cmux" })).toBe(
+    "/Applications/cmux.app/bin/cmux",
+  )
+  expect(cmuxBinary("cmux", {})).toBe("cmux")
+  expect(cmuxBinary("/custom/cmux", { CMUX_BUNDLED_CLI_PATH: "/ignored" })).toBe("/custom/cmux")
 })

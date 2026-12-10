@@ -73,8 +73,8 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
 }
 ```
 
-- `workspace` / `surface`：显式指定 cmux 目标。省略时读取 OpenCode 服务进程的 `CMUX_*` 环境变量。共享或远程服务没有
-  cmux 环境时请显式设置。
+- `workspace` / `surface`：显式指定 cmux 目标，优先级最高。省略时先通过 `cmux current --json` 解析每个 Session
+  的真实位置，再退回 OpenCode 服务进程的 `CMUX_*` 环境。
 - `target`：`workspace`（默认）发送 Workspace 级通知；`surface` 同时挂到面板上。
 - `interruptReasons`：默认不包含 `shutdown`，因为重启会继续这一轮。需要时加入 `shutdown`。
 - `waitForBackground`：设为 `false` 时，idle 边界立即发送成功通知，不等待后台任务。
@@ -86,13 +86,20 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
 
 `features.cmuxNotify: false` 可以关闭插件（包括通过 Unicorn 加载时）。
 
-## 多个 Workspace
+## Workspace 归属解析
 
-每个 OpenCode 服务实例都向自己环境中的 cmux Workspace 发送通知。因此同一台机器上的两个 Workspace，或两个在不同 worktree
-中运行 OpenCode 的标签页，会各自收到自己的通知。会话移动到其他目录后，旧实例会丢弃它，新实例接手。
+每条通知按以下顺序确定目标：
 
-如果一个 OpenCode 服务被多个 cmux Workspace 共享，就没有唯一的正确环境。请为每个 Workspace 运行独立的服务，或为每个服务显式设置
-`workspace`。
+1. 显式配置的 `workspace` / `surface`；
+2. 从 `cmux current --json` 读取该 Session 的真实位置（`agents[].session_id` -> `projections[].workspace_id` /
+   `panel_id`）；
+3. OpenCode 服务进程的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` 环境。
+
+第 2 步保证共享 OpenCode 服务时仍然正确。一个 server 进程服务多个 cmux Workspace，或同一 Workspace 的多个 pane
+时，每个 Session 都会按自己的 pane/Workspace 发送，而不是沿用“最先启动 server 的那个环境”。
+
+如果某个 Session 不在 `cmux current` 里（例如 headless 运行），会退回服务环境。此时如果环境没有意义，请显式设置
+`workspace`。默认 `binary: "cmux"` 在服务 PATH 中没有桌面版 `bin` 时，也会回退到 `CMUX_BUNDLED_CLI_PATH`。
 
 ## 避免重复通知
 

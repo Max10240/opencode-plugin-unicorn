@@ -13,6 +13,7 @@ type E2E = Awaited<ReturnType<typeof createOpenCodeE2E>>
 type Harness = {
   readonly e2e: E2E
   readonly log: string
+  readonly mapping: string
   readonly close: () => Promise<void>
 }
 
@@ -30,18 +31,23 @@ function lease(harness: Harness): Harness {
   return { ...harness, close: async () => {} }
 }
 
-async function createHarness(options: { workspace?: string; pluginOptions?: Record<string, unknown> } = {}): Promise<Harness> {
+async function createHarness(
+  options: { workspace?: string; pluginOptions?: Record<string, unknown>; env?: Record<string, string> } = {},
+): Promise<Harness> {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cmux-notify-e2e-"))
   const log = path.join(directory, "notifications.bin")
-  const quoted = log.replaceAll("'", "'\\''")
+  const mapping = path.join(directory, "current.json")
+  const quotedLog = log.replaceAll("'", "'\\''")
+  const quotedMapping = mapping.replaceAll("'", "'\\''")
   const binary = path.join(directory, "cmux")
   await writeFile(
     binary,
     `#!/bin/sh
-{
-  for arg in "$@"; do printf '%s\\0' "$arg"; done
-  printf '\\0'
-} >> '${quoted}'
+if [ "$1" = "current" ]; then
+  if [ -f '${quotedMapping}' ]; then cat '${quotedMapping}'; fi
+  exit 0
+fi
+printf '%s\\0' "$@" '' >> '${quotedLog}'
 `,
     "utf8",
   )
@@ -57,6 +63,7 @@ async function createHarness(options: { workspace?: string; pluginOptions?: Reco
       interruptReasons: ["user", "shutdown", "superseded", "inactivity"],
       ...options.pluginOptions,
     },
+    ...(options.env === undefined ? {} : { env: options.env }),
     configure: (config) => {
       config.agents["cmux-child"] = { model: "openai/gpt-5.6-luna", mode: "subagent" }
     },
@@ -64,6 +71,7 @@ async function createHarness(options: { workspace?: string; pluginOptions?: Reco
   return {
     e2e,
     log,
+    mapping,
     close: async () => {
       await e2e.close()
       await rm(directory, { recursive: true, force: true })
@@ -88,6 +96,19 @@ async function readNotifications(log: string): Promise<Record<string, string>[]>
       }
       return map
     })
+}
+
+async function writeMapping(harness: Harness, sessions: Record<string, { workspace: string; surface: string }>) {
+  await writeFile(
+    harness.mapping,
+    JSON.stringify({
+      items: Object.entries(sessions).map(([sessionID, target]) => ({
+        agents: [{ kind: "opencode", session_id: sessionID }],
+        durable_surface_id: target.surface,
+        projections: [{ workspace_id: target.workspace, panel_id: target.surface }],
+      })),
+    }),
+  )
 }
 
 async function clearNotifications(log: string): Promise<void> {
@@ -668,6 +689,86 @@ test.serial("omits the error text when includeError is false", async () => {
     await waitForNotification(harness.log, "Cmux-NoError-E2E", "failure notification was not posted")
     const [notification] = await notificationsFor(harness.log, "Cmux-NoError-E2E")
     expect(notification?.["--body"]).toBe("Execution failed")
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("resolves each shared-server session to its own cmux workspace", async () => {
+  const harness = await createHarness({
+    env: { CMUX_WORKSPACE_ID: "workspace-first", CMUX_SURFACE_ID: "surface-first" },
+    pluginOptions: { target: "surface" },
+  })
+  try {
+    await clearNotifications(harness.log)
+    const a = await createSession(harness.e2e, "Cmux-Mapped-A")
+    const b = await createSession(harness.e2e, "Cmux-Mapped-B")
+    const fallback = await createSession(harness.e2e, "Cmux-Mapped-Fallback")
+    await writeMapping(harness, {
+      [a]: { workspace: "workspace-a", surface: "surface-a" },
+      [b]: { workspace: "workspace-b", surface: "surface-b" },
+    })
+    for (const text of ["E2E_CMUX_MAPPED_A", "E2E_CMUX_MAPPED_B", "E2E_CMUX_MAPPED_FALLBACK"]) {
+      harness.e2e.proxy.mock.prependFixture({
+        match: { userMessage: text, sequenceIndex: 0 },
+        response: { content: `${text}_OK` },
+      })
+    }
+    await Promise.all([
+      prompt(harness.e2e, a, "E2E_CMUX_MAPPED_A"),
+      prompt(harness.e2e, b, "E2E_CMUX_MAPPED_B"),
+      prompt(harness.e2e, fallback, "E2E_CMUX_MAPPED_FALLBACK"),
+    ])
+    await waitForNotification(harness.log, "Cmux-Mapped-A", "workspace A notification was not posted")
+    await waitForNotification(harness.log, "Cmux-Mapped-B", "workspace B notification was not posted")
+    await waitForNotification(harness.log, "Cmux-Mapped-Fallback", "fallback notification was not posted")
+
+    const aNotification = (await notificationsFor(harness.log, "Cmux-Mapped-A"))[0]
+    const bNotification = (await notificationsFor(harness.log, "Cmux-Mapped-B"))[0]
+    const fallbackNotification = (await notificationsFor(harness.log, "Cmux-Mapped-Fallback"))[0]
+    expect(aNotification?.["--workspace"]).toBe("workspace-a")
+    expect(aNotification?.["--surface"]).toBe("surface-a")
+    expect(bNotification?.["--workspace"]).toBe("workspace-b")
+    expect(bNotification?.["--surface"]).toBe("surface-b")
+    expect(fallbackNotification?.["--workspace"]).toBe("workspace-first")
+    expect(fallbackNotification?.["--surface"]).toBe("surface-first")
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("resolves two panes in one cmux workspace to their own surfaces", async () => {
+  const harness = await createHarness({
+    env: { CMUX_WORKSPACE_ID: "workspace-first", CMUX_SURFACE_ID: "surface-first" },
+    pluginOptions: { target: "surface" },
+  })
+  try {
+    await clearNotifications(harness.log)
+    const first = await createSession(harness.e2e, "Cmux-Pane-One")
+    const second = await createSession(harness.e2e, "Cmux-Pane-Two")
+    await writeMapping(harness, {
+      [first]: { workspace: "workspace-shared", surface: "surface-pane-1" },
+      [second]: { workspace: "workspace-shared", surface: "surface-pane-2" },
+    })
+    for (const [text] of [["E2E_CMUX_PANE_ONE"], ["E2E_CMUX_PANE_TWO"]] as const) {
+      harness.e2e.proxy.mock.prependFixture({
+        match: { userMessage: text, sequenceIndex: 0 },
+        response: { content: `${text}_OK` },
+      })
+    }
+    await Promise.all([
+      prompt(harness.e2e, first, "E2E_CMUX_PANE_ONE"),
+      prompt(harness.e2e, second, "E2E_CMUX_PANE_TWO"),
+    ])
+    await waitForNotification(harness.log, "Cmux-Pane-One", "first pane notification was not posted")
+    await waitForNotification(harness.log, "Cmux-Pane-Two", "second pane notification was not posted")
+
+    const firstNotification = (await notificationsFor(harness.log, "Cmux-Pane-One"))[0]
+    const secondNotification = (await notificationsFor(harness.log, "Cmux-Pane-Two"))[0]
+    expect(firstNotification?.["--workspace"]).toBe("workspace-shared")
+    expect(secondNotification?.["--workspace"]).toBe("workspace-shared")
+    expect(firstNotification?.["--surface"]).toBe("surface-pane-1")
+    expect(secondNotification?.["--surface"]).toBe("surface-pane-2")
   } finally {
     await harness.close()
   }
