@@ -2,7 +2,8 @@
 
 在 OpenCode 的一轮任务真正完成、失败或被中断时，向对应的 cmux Workspace 推送通知。
 
-通知会发送到启动该 OpenCode 服务的 cmux Workspace，因此可以同时运行多个 Workspace，互不串台。
+通知会发送到显示该 Session 的 TUI 所在的 cmux Workspace 和 Surface，因此多个 Workspace、多个 Pane 可以共用同一个
+OpenCode server，而通知不会串台。
 
 ## 为什么不用 cmux 自带的 OpenCode 集成？
 
@@ -15,21 +16,22 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
 ## 使用
 
 ```jsonc
-// opencode.jsonc —— 服务端功能
+// opencode.jsonc —— 服务端：后台/idle 跟踪并调用 cmux notify
 {
-  "plugins": [
-    {
-      "package": "@max10240/opencode-plugin-cmux-notify",
-      "options": {
-        "workspace": "4A09C9B6-72C9-40FF-9A67-13DF849437A3"
-      }
-    }
-  ]
+  "plugins": [{ "package": "@max10240/opencode-plugin-cmux-notify" }]
 }
 ```
 
-在 cmux 终端里运行时可以省略 `workspace` 和 `surface`：插件会从 OpenCode 服务进程读取 `CMUX_WORKSPACE_ID`，并在
-`target: "surface"` 时读取 `CMUX_SURFACE_ID`。不在 cmux 中运行时插件不做任何事。
+```jsonc
+// cli.json —— TUI 端：注册当前 TUI 所在 pane 的 cmux 目标
+{
+  "plugins": [{ "package": "@max10240/opencode-plugin-cmux-notify" }]
+}
+```
+
+要精确推送到 TUI 的 pane，两边都需要加载。只有 TUI 进程拥有正确的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`；
+server 进程属于 service。通过 Unicorn 使用时，在服务端和 TUI 端都启用 `features.cmuxNotify`。不在 cmux 中运行时，
+没有 TUI 注册目标，server 才会回退到 `cmux current` 或自己的环境。
 
 ## 发送内容
 
@@ -39,8 +41,8 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
 | 失败 | `session.execution.failed` | `Execution failed: <错误信息>` |
 | 中断 | `session.execution.interrupted` | `Interrupted (<原因>)` |
 
-标题默认是 `OpenCode`。副标题是会话标题；没有标题时使用工作目录名。默认发送 Workspace 级通知，因此会显示在 cmux
-左侧的 Workspace 行，而不是某一个标签页。
+标题默认是 `OpenCode`。副标题是会话标题；没有标题时使用工作目录名。默认发送到 TUI 的 surface，因此会显示在对应的
+cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 
 子代理创建的子会话默认不发送通知。
 
@@ -59,7 +61,7 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
     "waitDescendants": true,
     "recheckMs": 5000,
     "title": "OpenCode",
-    "target": "workspace",
+    "target": "surface",
     "desktop": true,
     "notifySubagents": false,
     "includeError": true,
@@ -73,9 +75,9 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
 }
 ```
 
-- `workspace` / `surface`：显式指定 cmux 目标，优先级最高。省略时先通过 `cmux current --json` 解析每个 Session
-  的真实位置，再退回 OpenCode 服务进程的 `CMUX_*` 环境。
-- `target`：`workspace`（默认）发送 Workspace 级通知；`surface` 同时挂到面板上。
+- `workspace` / `surface`：显式指定 cmux 目标，优先级最高。省略时先用 TUI 注册的目标，再用 `cmux current --json`，
+  最后退回 OpenCode 服务进程的 `CMUX_*` 环境。
+- `target`：`surface`（默认）挂到 TUI 的 surface/pane；`workspace` 改为只发送 Workspace 级通知。
 - `interruptReasons`：默认不包含 `shutdown`，因为重启会继续这一轮。需要时加入 `shutdown`。
 - `waitForBackground`：设为 `false` 时，idle 边界立即发送成功通知，不等待后台任务。
 - `waitKinds`：会延迟成功通知的后台任务类型。
@@ -91,15 +93,17 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
 每条通知按以下顺序确定目标：
 
 1. 显式配置的 `workspace` / `surface`；
-2. 从 `cmux current --json` 读取该 Session 的真实位置（`agents[].session_id` -> `projections[].workspace_id` /
+2. TUI 注册的目标（TUI 自己的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`）；
+3. 从 `cmux current --json` 读取该 Session 的位置（`agents[].session_id` -> `projections[].workspace_id` /
    `panel_id`）；
-3. OpenCode 服务进程的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` 环境。
+4. OpenCode 服务进程的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` 环境。
 
-第 2 步保证共享 OpenCode 服务时仍然正确。一个 server 进程服务多个 cmux Workspace，或同一 Workspace 的多个 pane
-时，每个 Session 都会按自己的 pane/Workspace 发送，而不是沿用“最先启动 server 的那个环境”。
+TUI 入口在每个 TUI 进程内运行，在 TUI 打开、切换 Session、server 重连时立即注册当前显示的 Session，并有 30 秒
+一次的安全刷新；切换 Session 会立刻清除上一个目标。它只注册，不发通知，server 统一发送，因此不会重复。注册有效期
+90 秒，且只在 TUI pid 存活时有效。TUI 关闭或清除注册后，回退到 `cmux current`，再回退到 server 环境；headless
+运行直接使用这些兜底。
 
-如果某个 Session 不在 `cmux current` 里（例如 headless 运行），会退回服务环境。此时如果环境没有意义，请显式设置
-`workspace`。默认 `binary: "cmux"` 在服务 PATH 中没有桌面版 `bin` 时，也会回退到 `CMUX_BUNDLED_CLI_PATH`。
+默认 `binary: "cmux"` 在服务 PATH 中没有桌面版 `bin` 时，也会回退到 `CMUX_BUNDLED_CLI_PATH`。
 
 ## 避免重复通知
 

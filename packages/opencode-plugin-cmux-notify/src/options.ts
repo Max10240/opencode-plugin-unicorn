@@ -95,7 +95,7 @@ function readOptionalText(raw: unknown, name: string): string | undefined {
 }
 
 function readTarget(raw: unknown): CmuxNotifyTarget {
-  if (raw === undefined) return "workspace"
+  if (raw === undefined) return "surface"
   if (raw !== "workspace" && raw !== "surface") throw new Error('target must be "workspace" or "surface"')
   return raw
 }

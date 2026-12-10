@@ -10,7 +10,7 @@ import { createOpenCodeE2E } from "../packages/opencode-plugin-unicorn/test/e2e-
 setDefaultTimeout(360_000)
 
 const repository = path.resolve(fileURLToPath(import.meta.url), "../..")
-const tuiPackages = new Set(["unicorn", "prompt-search", "show-img", "session-search", "sensitive-encrypt", "sensitive-protection", "notepad", "non-blocking", "opencode-go-usage", "infinite-loop", "delayed-queue", "retry", "memories", "collapse-transcript", "session-record"])
+const tuiPackages = new Set(["unicorn", "prompt-search", "show-img", "session-search", "sensitive-encrypt", "sensitive-protection", "notepad", "non-blocking", "opencode-go-usage", "infinite-loop", "delayed-queue", "retry", "memories", "collapse-transcript", "session-record", "cmux-notify"])
 const packages = [
   { directory: "opencode-plugin-send-message-across-sessions", kind: "send-message" },
   { directory: "opencode-plugin-image-gen", kind: "image-gen" },
