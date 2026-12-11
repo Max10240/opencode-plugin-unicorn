@@ -46,7 +46,8 @@ Add Unicorn where the feature belongs:
 When the TUI connects to a remote server, install Unicorn on both sides: the server config controls server features,
 and the client's `cli.json` controls TUI features. Server-only plugins do not run in the client.
 
-Everything is enabled by default except the recommended-config plugin. To change a default, use the nested object with
+Most features are enabled by default; the exceptions are the recommended-config plugin, the opt-in God agent, and
+OpenCode Go usage. To change a default, use the nested object with
 the same name:
 
 ```jsonc
@@ -73,7 +74,7 @@ the same name:
 | Cross-session messages | `features.sendMessageAcrossSessions` | Lets one session send a message to another session in a different working directory |
 | Image generation | `features.imageGen` | Generates or edits images and saves them as files |
 | Image preview | `features.showImg` | Shows images inline without adding image bytes to model context |
-| OpenCode Go usage | `features.opencodeGoUsage` | Shows 5-hour, weekly, and monthly usage for every signed-in OpenCode Go account |
+| OpenCode Go usage | `features.opencodeGoUsage` | Shows 5-hour, weekly, and monthly usage for every signed-in OpenCode Go account (disabled by default) |
 | Infinite loop | `features.infiniteLoop` | Keeps an activated session working with idle nudges until its time window ends |
 | Retry | `features.retry` | Interrupts a running turn and sends a configurable Continue prompt, or sends it immediately when idle |
 | Recall | `features.recall` | Restores summarized turns after compaction; keeps user text, references agent replies by ID, and adds a read-only panel |
@@ -105,7 +106,7 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 | Cross-session messages | `sendMessageAcrossSessions` | No required options |
 | Image generation | `imageGen` | `model`, `baseURL`, `integrationID` |
 | Image preview | `showImg` | Toggle with `features.showImg`; no required options |
-| OpenCode Go usage | `opencodeGoUsage` | `keybind` (no default binding) |
+| OpenCode Go usage | `opencodeGoUsage` | `keybind` (no default binding; feature disabled by default — see below) |
 | Infinite loop | `infiniteLoop` | `keybind` (default `ctrl+shift+i`), `overviewKeybind` (default `ctrl+shift+o`), `cooldownMs` (default `300000`), `delayMs`, `recheckMs`, `presets`, duration bounds, `blockQuestions` (default `true`), `questionMessage` |
 | Retry | `retry` | `keybind` (default `f5`), `continueText` (default `Continue`), `timeoutMs` (default `1000`) |
 | Notepad | `notepad` | `keybind` (default `ctrl+shift+n`), `enabled`, `defaultSort` (`updated` or `created`) |
@@ -121,8 +122,11 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 `features.<name>: false` always wins and disables that feature without affecting the others. A plugin's own disable
 option still works, for example `showImg.features.showImg: false` or `notepad.enabled: false`.
 
-OpenCode Go usage is enabled by default but only appears when the current server has an OpenCode Console credential.
-Use `/usage-opencode-go`; there is no default keybind.
+OpenCode Go usage is disabled by default: the built-in `/usage` command already shows the active account's 5-hour,
+weekly, and monthly Go allowance, so ours would only duplicate it. Enable it with
+`"features": { "opencodeGoUsage": true }` (or by providing `opencodeGoUsage` nested options) when you want every
+signed-in account in one view. It then only appears when the current server has an OpenCode Console credential; use
+`/usage-opencode-go`, with no default keybind.
 
 The recommended-config feature is special: `features.recommendedOpencodeConfig: false` force-disables it, but leaving
 the switch unset does not enable it. Turn it on with `"recommendedOpencodeConfig": { "enabled": true }`, or let the

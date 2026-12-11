@@ -130,7 +130,7 @@ test("feature gates win over child options and remain independent", () => {
     expect(enabled({})).toBe(true)
   }
   expect(opencodeGoUsageFeatureEnabled(options)).toBe(false)
-  expect(opencodeGoUsageFeatureEnabled({})).toBe(true)
+  expect(opencodeGoUsageFeatureEnabled({})).toBe(false)
   expect(sensitiveEncryptFeatureEnabled(options)).toBe(false)
   expect(sensitiveEncryptFeatureEnabled({})).toBe(true)
   expect(sensitiveProtectionFeatureEnabled(options)).toBe(false)
@@ -166,11 +166,17 @@ test("show_img_to_user can be enabled and disabled independently of image genera
   expect(showImgFeatureEnabled({ features: { imageGen: false, promptSearch: false } })).toBe(true)
 })
 
-test("OpenCode Go usage is enabled by default and can be disabled independently", () => {
-  expect(opencodeGoUsageFeatureEnabled({})).toBe(true)
+test("OpenCode Go usage is opt-in and does not affect sibling features", () => {
+  // The built-in /usage command already shows the active account's Go allowance, so it is off by default.
+  expect(opencodeGoUsageFeatureEnabled({})).toBe(false)
   expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: false } })).toBe(false)
   expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: true } })).toBe(true)
-  expect(opencodeGoUsageFeatureEnabled({ features: { showImg: false, notepad: false } })).toBe(true)
+  expect(opencodeGoUsageFeatureEnabled({ opencodeGoUsage: { keybind: "f12" } })).toBe(true)
+  expect(opencodeGoUsageFeatureEnabled({ opencodeGoUsage: {}, features: { opencodeGoUsage: false } })).toBe(false)
+  expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: "true" } })).toBe(false)
+  expect(opencodeGoUsageFeatureEnabled({ opencodeGoUsage: "bad" })).toBe(false)
+  expect(opencodeGoUsageFeatureEnabled({ features: { showImg: false, notepad: false } })).toBe(false)
+  expect(showImgFeatureEnabled({ features: { opencodeGoUsage: true } })).toBe(true)
 })
 
 test("cmux notify is enabled by default and disables independently", () => {
