@@ -1,75 +1,116 @@
-import { expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { setupCmuxNotify } from "../src/index.js"
 
-function context(hook: () => Promise<unknown>) {
-  const state = { disposed: 0, hooks: 0 }
-  const value = {
-    options: {},
+const previous = { workspace: process.env.CMUX_WORKSPACE_ID, surface: process.env.CMUX_SURFACE_ID }
+
+beforeEach(() => {
+  delete process.env.CMUX_WORKSPACE_ID
+  delete process.env.CMUX_SURFACE_ID
+})
+
+afterEach(() => {
+  if (previous.workspace === undefined) delete process.env.CMUX_WORKSPACE_ID
+  else process.env.CMUX_WORKSPACE_ID = previous.workspace
+  if (previous.surface === undefined) delete process.env.CMUX_SURFACE_ID
+  else process.env.CMUX_SURFACE_ID = previous.surface
+})
+
+type Handlers = Record<string, (input: unknown, request: { error: (...args: unknown[]) => never }) => Promise<unknown>>
+
+function fixture(options: { hook?: "ok" | "throw" | "missing" } = {}) {
+  const state = { hooks: 0, rpcDisposed: 0, idleDisposed: 0, promptDisposed: 0 }
+  let handlers: Handlers = {}
+  const session = {
+    id: "ses_1",
+    parentID: undefined,
+    projectID: "project-1",
     location: { directory: "/repo" },
-    session: {
-      hook: async () => {
-        state.hooks++
-        return hook()
-      },
-      get: async () => undefined,
-      list: async () => ({ data: [], cursor: {} }),
-    },
-    event: { subscribe: async function* () {} },
-    rpc: {
-      register: async () => ({
-        dispose: async () => {
-          state.disposed++
-        },
-      }),
-    },
+    time: {},
   }
-  return { state, context: value as never }
-}
-
-test("disposes the TUI RPC registration when installing a hook throws", async () => {
-  const fx = context(async () => {
-    throw new Error("hooks unavailable")
-  })
-  const cleanup = await setupCmuxNotify(fx.context)
-  expect(fx.state.hooks).toBe(1)
-  expect(fx.state.disposed).toBe(1)
-  expect(typeof cleanup).toBe("function")
-  await cleanup()
-})
-
-test("disposes the TUI RPC registration when a hook is missing", async () => {
-  const fx = context(async () => undefined)
-  const cleanup = await setupCmuxNotify(fx.context)
-  expect(fx.state.hooks).toBe(2)
-  expect(fx.state.disposed).toBe(1)
-  await cleanup()
-})
-
-test("disposes hooks and the TUI RPC registration on cleanup", async () => {
-  const state = { idle: 0, prompt: 0, rpc: 0 }
   const context = {
     options: {},
     location: { directory: "/repo" },
     session: {
-      hook: async (name: string) => ({
-        dispose: async () => {
-          if (name === "experimental.idle") state.idle++
-          else state.prompt++
-        },
-      }),
-      get: async () => undefined,
+      hook: async (name: string) => {
+        state.hooks++
+        if (options.hook === "throw") throw new Error("hooks unavailable")
+        if (options.hook === "missing") return undefined
+        return {
+          dispose: async () => {
+            if (name === "experimental.idle") state.idleDisposed++
+            else state.promptDisposed++
+          },
+        }
+      },
+      get: async () => session,
       list: async () => ({ data: [], cursor: {} }),
     },
     event: { subscribe: async function* () {} },
     rpc: {
-      register: async () => ({
-        dispose: async () => {
-          state.rpc++
-        },
-      }),
+      register: async (_definition: unknown, registered: Handlers) => {
+        handlers = registered
+        return {
+          dispose: async () => {
+            state.rpcDisposed++
+          },
+        }
+      },
     },
   }
-  const cleanup = await setupCmuxNotify(context as never)
+  return {
+    state,
+    context: context as never,
+    register: async (input: Record<string, unknown>) => {
+      const handler = handlers.register
+      if (!handler) throw new Error("register handler was not installed")
+      return handler(input, {
+        error: () => {
+          throw new Error("unexpected rpc error")
+        },
+      })
+    },
+  }
+}
+
+test("takes no runtime action until a TUI registers when cmux is absent", async () => {
+  const fx = fixture()
+  const cleanup = await setupCmuxNotify(fx.context)
+  expect(fx.state.hooks).toBe(0)
+  expect(fx.state.rpcDisposed).toBe(0)
+
+  const result = await fx.register({ sessionID: "ses_1", workspace: "workspace-tui", surface: "surface-tui", pid: process.pid })
+  expect(result).toEqual({ registered: true })
+  expect(fx.state.hooks).toBe(2)
+
   await cleanup()
-  expect(state).toEqual({ idle: 1, prompt: 1, rpc: 1 })
+  expect(fx.state).toMatchObject({ idleDisposed: 1, promptDisposed: 1, rpcDisposed: 1 })
+})
+
+test("installs hooks immediately when the server has a cmux environment", async () => {
+  process.env.CMUX_WORKSPACE_ID = "workspace-server"
+  const fx = fixture()
+  const cleanup = await setupCmuxNotify(fx.context)
+  expect(fx.state.hooks).toBe(2)
+  await cleanup()
+  expect(fx.state).toMatchObject({ idleDisposed: 1, promptDisposed: 1, rpcDisposed: 1 })
+})
+
+test("keeps the RPC registration when installing a hook throws", async () => {
+  process.env.CMUX_WORKSPACE_ID = "workspace-server"
+  const fx = fixture({ hook: "throw" })
+  const cleanup = await setupCmuxNotify(fx.context)
+  expect(fx.state.hooks).toBe(1)
+  expect(fx.state.rpcDisposed).toBe(0)
+  await cleanup()
+  expect(fx.state.rpcDisposed).toBe(1)
+})
+
+test("keeps the RPC registration when a hook is missing", async () => {
+  process.env.CMUX_WORKSPACE_ID = "workspace-server"
+  const fx = fixture({ hook: "missing" })
+  const cleanup = await setupCmuxNotify(fx.context)
+  expect(fx.state.hooks).toBe(2)
+  expect(fx.state.rpcDisposed).toBe(0)
+  await cleanup()
+  expect(fx.state.rpcDisposed).toBe(1)
 })

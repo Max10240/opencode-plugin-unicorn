@@ -110,7 +110,7 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 | Important memories | `memories` | `maxChars`、`keybind` |
 | 折叠对话记录 | `collapseTranscript` | 用 `features.collapseTranscript` 开关；无需额外参数 |
 | 会话录制 | `sessionRecord` | `keybind`（默认 `ctrl+shift+g`）、`directory`、`maxHumanDiffBytes` |
-| Cmux 通知 | `cmuxNotify` | `workspace`、`surface`、`target`（`workspace` 或 `surface`）、`notifyOnSuccess`、`notifyOnFailure`、`notifyOnInterrupt`、`interruptReasons`、`waitKinds`、`waitForBackground`、`waitDescendants`、`notifySubagents`、`desktop` |
+| Cmux 通知 | `cmuxNotify` | `target`（`workspace` 或 `surface`）、`notifyOnSuccess`、`notifyOnFailure`、`notifyOnInterrupt`、`interruptReasons`、`waitKinds`、`waitForBackground`、`waitDescendants`、`notifySubagents`、`desktop` |
 | 敏感信息加密 | `sensitiveEncrypt` | `publicKeyFileForEncrypt`、`privateKeyFileForDecrypt`、`maxBytes` |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |
 | 推荐配置 | `recommendedOpencodeConfig` | `enabled` |

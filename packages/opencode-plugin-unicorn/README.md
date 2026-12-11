@@ -113,7 +113,7 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 | Important memories | `memories` | `maxChars`, `keybind` |
 | Collapse transcript | `collapseTranscript` | Toggle with `features.collapseTranscript`; no required options |
 | Session record | `sessionRecord` | `keybind` (default `ctrl+shift+g`), `directory`, `maxHumanDiffBytes` |
-| Cmux notify | `cmuxNotify` | `workspace`, `surface`, `target` (`workspace` or `surface`), `notifyOnSuccess`, `notifyOnFailure`, `notifyOnInterrupt`, `interruptReasons`, `waitKinds`, `waitForBackground`, `waitDescendants`, `notifySubagents`, `desktop` |
+| Cmux notify | `cmuxNotify` | `target` (`workspace` or `surface`), `notifyOnSuccess`, `notifyOnFailure`, `notifyOnInterrupt`, `interruptReasons`, `waitKinds`, `waitForBackground`, `waitDescendants`, `notifySubagents`, `desktop` |
 | Sensitive encryption | `sensitiveEncrypt` | `publicKeyFileForEncrypt`, `privateKeyFileForDecrypt`, `maxBytes` |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
 | Recommended config | `recommendedOpencodeConfig` | `enabled` |

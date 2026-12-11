@@ -70,8 +70,6 @@ Child sessions created by subagents do not notify by default.
     "notifySubagents": false,
     "includeError": true,
     "includeSessionTitle": true,
-    "workspace": "4A09C9B6-72C9-40FF-9A67-13DF849437A3",
-    "surface": "DCDA6E5E-18DA-4984-A8A5-B8EEDC4FD247",
     "binary": "cmux",
     "timeoutMs": 5000
   },
@@ -79,8 +77,6 @@ Child sessions created by subagents do not notify by default.
 }
 ```
 
-- `workspace` / `surface`: explicit cmux targets and the highest-priority override. When omitted, the server uses the
-  TUI-registered target first, then `cmux current --json`, then the OpenCode server's `CMUX_*` environment.
 - `target`: `surface` (default) attaches the notification to the TUI surface/pane. `workspace` posts one workspace-level notification instead.
 - `interruptReasons`: defaults exclude `shutdown` because a restart resumes the turn. Add `shutdown` to notify for it.
 - `waitForBackground`: set to `false` to post success at the idle boundary even while background work runs.
@@ -96,17 +92,25 @@ Child sessions created by subagents do not notify by default.
 
 Each notification resolves its destination in this order:
 
-1. explicit `workspace` / `surface` options;
-2. the TUI-registered target for the Session (the TUI's own `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`);
+1. the TUI-registered target for the Session (the TUI's own `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`);
+2. another cmux tab in the same project: a TUI that displays a Session now wins over one that only showed it before,
+   then the same worktree, then the most recent registration;
 3. the Session's placement from `cmux current --json` (`agents[].session_id` -> `projections[].workspace_id` /
    `panel_id`);
 4. the OpenCode server's `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` environment.
 
-The TUI entry runs inside each TUI process and registers the Session it currently displays when the TUI opens, when
-that Session changes, and when the server reconnects, with a 30-second safety refresh; switching Sessions clears the
-previous target immediately. It only registers targets and never sends notifications itself, so the server sends
-exactly once. A target is valid for 90 seconds and only while its TUI pid is alive. Closing the TUI or clearing a
-target falls through to `cmux current` and then the server environment; a headless run uses those fallbacks directly.
+The TUI entry runs inside each TUI process and registers every Session that process has displayed: the one it opens
+with, each Session it switches to, and again after a server reconnect or a server plugin reload. Switching Sessions
+keeps the previous target, so a turn finishing in a background tab still notifies this pane instead of falling back to
+the service. Session tabs are shared across TUIs in a project, which is why registration follows each TUI's own route
+rather than the tab list. A deleted or moved-away Session and a closed TUI clear their targets. The entry only
+registers targets and never sends notifications itself, so the server sends exactly once. A target stays until the TUI
+clears it, the Session is deleted or moved away, or the TUI pid exits. Registration failures retry with backoff; there
+is no periodic refresh. Clearing a target falls through to `cmux current` and then the server environment; a headless
+run uses those fallbacks directly.
+
+Without a cmux environment and without explicit options the server plugin installs no hooks or event subscription; it
+registers only the RPC and activates the first time a TUI registers its placement.
 
 The default `binary: "cmux"` also falls back to `CMUX_BUNDLED_CLI_PATH` when the server PATH does not contain the
 desktop app's `bin`.

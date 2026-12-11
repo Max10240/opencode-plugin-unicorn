@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { setupCmuxNotifyTui, syncTuiTargets, type TuiReactivity } from "../src/tui.js"
+import { setupCmuxNotifyTui, type TuiReactivity } from "../src/tui.js"
 
 type Call = { method: string; input: Record<string, unknown> }
 
@@ -26,7 +26,7 @@ function fixture(
 ) {
   const calls: Call[] = []
   const effects: Array<() => void> = []
-  const connections: Array<() => void> = []
+  const handlers = new Map<string, Array<(event: unknown) => void>>()
   let route = initial
   let failRegister = options.failRegister ?? false
   const context = {
@@ -36,7 +36,7 @@ function fixture(
         register: async (input: Record<string, unknown>) => {
           calls.push({ method: "register", input })
           if (failRegister) throw new Error("rpc unavailable")
-          return { registered: true, expiresAt: 0 }
+          return { registered: true }
         },
         clear: async (input: Record<string, unknown>) => {
           calls.push({ method: "clear", input })
@@ -45,8 +45,10 @@ function fixture(
       }),
     },
     data: {
-      on: (_type: string, handler: () => void) => {
-        connections.push(handler)
+      on: (type: string, handler: (event: unknown) => void) => {
+        const list = handlers.get(type) ?? []
+        list.push(handler)
+        handlers.set(type, list)
         return () => {}
       },
     },
@@ -69,8 +71,8 @@ function fixture(
     runEffects() {
       for (const effect of effects) effect()
     },
-    reconnect() {
-      for (const handler of connections) handler()
+    emit(type: string, event: unknown) {
+      for (const handler of handlers.get(type) ?? []) handler(event)
     },
     setFailRegister(next: boolean) {
       failRegister = next
@@ -91,7 +93,13 @@ function cleared(calls: readonly Call[]) {
   return calls.filter((call) => call.method === "clear").map((call) => call.input.sessionID)
 }
 
-test("registers the displayed session and follows route changes", async () => {
+function flags(calls: readonly Call[]) {
+  return calls
+    .filter((call) => call.method === "register")
+    .map((call) => [call.input.sessionID, call.input.current])
+}
+
+test("registers the session this TUI displays", async () => {
   const fx = fixture()
   const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
   await drain()
@@ -101,14 +109,117 @@ test("registers the displayed session and follows route changes", async () => {
     workspace: WORKSPACE,
     surface: SURFACE,
     pid: process.pid,
+    current: true,
   })
+  cleanup?.()
+})
+
+test("keeps every session this TUI showed after switching away", async () => {
+  const fx = fixture()
+  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
+  await drain()
 
   fx.setRoute({ type: "session", sessionID: "s2" })
   fx.runEffects()
   await drain()
-  expect(registered(fx.calls)).toEqual(["s1", "s2"])
+  expect(registered(fx.calls)).toEqual(["s1", "s1", "s2"])
+  expect(flags(fx.calls)).toEqual([
+    ["s1", true],
+    ["s1", false],
+    ["s2", true],
+  ])
+  expect(cleared(fx.calls)).toEqual([])
+
+  fx.setRoute({ type: "home" })
+  fx.runEffects()
+  await drain()
+  expect(flags(fx.calls)).toEqual([
+    ["s1", true],
+    ["s1", false],
+    ["s2", true],
+    ["s1", false],
+    ["s2", false],
+  ])
+  expect(cleared(fx.calls)).toEqual([])
+  cleanup?.()
+})
+
+test("re-registers every owned session after the server reconnects", async () => {
+  const fx = fixture()
+  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
+  await drain()
+  fx.setRoute({ type: "session", sessionID: "s2" })
+  fx.runEffects()
+  await drain()
+  const before = fx.calls.length
+
+  fx.emit("server.connected", { type: "server.connected", data: {} })
+  await drain()
+  expect(fx.calls.slice(before).filter((call) => call.method === "register").map((call) => call.input.sessionID)).toEqual([
+    "s1",
+    "s2",
+  ])
+  cleanup?.()
+})
+
+test("re-registers when the server plugin reloads", async () => {
+  const fx = fixture()
+  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
+  await drain()
+  const before = fx.calls.length
+
+  fx.emit("plugin.updated", { type: "plugin.updated", data: {} })
+  await drain()
+  expect(fx.calls.slice(before)).toEqual([
+    { method: "register", input: { sessionID: "s1", workspace: WORKSPACE, surface: SURFACE, pid: process.pid, current: true } },
+  ])
+  cleanup?.()
+})
+
+test("forgets a deleted session and keeps the rest", async () => {
+  const fx = fixture()
+  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
+  await drain()
+  fx.setRoute({ type: "session", sessionID: "s2" })
+  fx.runEffects()
+  await drain()
+
+  fx.emit("session.deleted", { type: "session.deleted", data: { sessionID: "s1" } })
+  await drain()
+  expect(cleared(fx.calls)).toEqual(["s1"])
+
+  const before = fx.calls.length
+  fx.emit("server.connected", { type: "server.connected", data: {} })
+  await drain()
+  expect(fx.calls.slice(before).filter((call) => call.method === "register").map((call) => call.input.sessionID)).toEqual([
+    "s2",
+  ])
+  cleanup?.()
+})
+
+test("forgets a session moved to another directory", async () => {
+  const fx = fixture()
+  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
+  await drain()
+
+  fx.emit("session.moved", {
+    type: "session.moved",
+    data: { sessionID: "s1", location: { directory: "/elsewhere" } },
+  })
+  await drain()
   expect(cleared(fx.calls)).toEqual(["s1"])
   cleanup?.()
+})
+
+test("clears every owned session when the TUI closes", async () => {
+  const fx = fixture()
+  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
+  await drain()
+  fx.setRoute({ type: "session", sessionID: "s2" })
+  fx.runEffects()
+  await drain()
+  cleanup?.()
+  expect(cleared(fx.calls)).toEqual(["s1", "s2"])
 })
 
 test("recovers on the next event when a registration fails", async () => {
@@ -118,51 +229,11 @@ test("recovers on the next event when a registration fails", async () => {
   expect(fx.calls.map((call) => call.method)).toEqual(["register"])
 
   fx.setFailRegister(false)
-  fx.runEffects()
+  fx.emit("server.connected", { type: "server.connected", data: {} })
   await drain()
   expect(registered(fx.calls)).toEqual(["s1", "s1"])
   expect(cleared(fx.calls)).toEqual([])
   cleanup?.()
-})
-
-test("keeps the last target alive while a dialog covers the session", async () => {
-  const fx = fixture()
-  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
-  await drain()
-  const before = fx.calls.length
-
-  fx.setRoute({ type: "home" })
-  fx.runEffects()
-  await drain()
-  expect(fx.calls.slice(before)).toEqual([
-    { method: "register", input: { sessionID: "s1", workspace: WORKSPACE, surface: SURFACE, pid: process.pid } },
-  ])
-  cleanup?.()
-})
-
-test("re-registers after the server reconnects", async () => {
-  const fx = fixture()
-  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
-  await drain()
-  const before = fx.calls.length
-
-  fx.reconnect()
-  await drain()
-  expect(fx.calls.slice(before)).toEqual([
-    { method: "register", input: { sessionID: "s1", workspace: WORKSPACE, surface: SURFACE, pid: process.pid } },
-  ])
-  cleanup?.()
-})
-
-test("clears every registered session when the TUI closes", async () => {
-  const fx = fixture()
-  const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
-  await drain()
-  fx.setRoute({ type: "session", sessionID: "s2" })
-  fx.runEffects()
-  await drain()
-  cleanup?.()
-  expect(cleared(fx.calls)).toEqual(["s1", "s2"])
 })
 
 test("stays inert without a cmux environment", async () => {
@@ -204,35 +275,4 @@ test("the TUI entry honors its feature switch", async () => {
   ).toBeUndefined()
   await drain()
   expect(fx.calls).toEqual([])
-})
-
-test("syncs one session at a time and clears the previous one", async () => {
-  const calls: Call[] = []
-  const context = {
-    location: { directory: "/repo" },
-    client: {
-      rpc: () => ({
-        register: async (input: Record<string, unknown>) => {
-          calls.push({ method: "register", input })
-          return { registered: true, expiresAt: 0 }
-        },
-        clear: async (input: Record<string, unknown>) => {
-          calls.push({ method: "clear", input })
-          return { cleared: true }
-        },
-      }),
-    },
-  } as never
-  const registeredSet = new Set<string>()
-  await syncTuiTargets(context, { workspace: "workspace-a", surface: "surface-a", pid: 42 }, "s1", registeredSet)
-  await syncTuiTargets(context, { workspace: "workspace-a", surface: "surface-a", pid: 42 }, "s2", registeredSet)
-  expect(registered(calls)).toEqual(["s1", "s2"])
-  expect(cleared(calls)).toEqual(["s1"])
-  expect([...registeredSet]).toEqual(["s2"])
-})
-
-test("does nothing without a client RPC", async () => {
-  const registeredSet = new Set<string>()
-  await syncTuiTargets({ client: {}, location: { directory: "/repo" } } as never, { workspace: "w" }, "s1", registeredSet)
-  expect(registeredSet.size).toBe(0)
 })
