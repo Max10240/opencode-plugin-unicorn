@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os"
 import path from "node:path"
 import { buildFingerprint, buildLevels, mapLimit } from "../scripts/workspace.mjs"
-import { BUILD_MANIFEST, e2eTestLimit, executeWorkflow, isTestFile, testGroup, testSuites } from "../scripts/workflow.mjs"
+import { BUILD_MANIFEST, e2eBudget, e2eTestLimit, executeWorkflow, isTestFile, testGroup, testSuites } from "../scripts/workflow.mjs"
 import { ensureBuilt, packWorkspace, verifyBuild } from "../scripts/test-artifacts.mjs"
 
 async function fixture(run: (root: string) => Promise<void>) {
@@ -35,6 +35,34 @@ test("test selection is disjoint and keeps all E2E and renderer conditions", () 
   expect(testGroup("/repo/packages/a/test/tui/preview.test.tsx")).toBe("render")
   expect(testGroup("/repo/packages/a/test/model.test.ts")).toBe("unit")
   expect(testGroup("/repo/packages/a/test/e2e-environment.test.ts")).toBe("unit")
+})
+
+test("e2e budget tiers by load and always honors the override", () => {
+  expect(e2eBudget(0, 8, undefined)).toBe(6)
+  expect(e2eBudget(4, 8, undefined)).toBe(6)
+  expect(e2eBudget(4.1, 8, undefined)).toBe(4)
+  expect(e2eBudget(8, 8, undefined)).toBe(4)
+  expect(e2eBudget(8.1, 8, undefined)).toBe(2)
+  expect(e2eBudget(0, 6, undefined)).toBe(4)
+  expect(e2eBudget(0, 4, undefined)).toBe(2)
+  expect(e2eBudget(0, 2, undefined)).toBe(2)
+  expect(e2eBudget(99, 8, "3")).toBe(3)
+  expect(e2eBudget(0, 8, "0")).toBe(1)
+})
+
+test("test classification ignores e2e tokens in ancestor directories outside the test tree", () => {
+  // A checkout/worktree path such as ".../improve-e2e-performance/..." must not turn every
+  // unit suite into a per-file E2E process (and silently skip it in the everyday check).
+  expect(testGroup("/tmp/improve-e2e-performance/packages/a/test/model.test.ts")).toBe("unit")
+  expect(testGroup("/tmp/e2e-fixtures/repo/test/versions.test.ts")).toBe("unit")
+  expect(testGroup("/tmp/improve-e2e-performance/packages/a/test/auth-e2e.test.ts")).toBe("e2e")
+  expect(testGroup("/tmp/improve-e2e-performance/packages/a/test/tui/preview.test.tsx")).toBe("render")
+  expect(testGroup("/tmp/improve-e2e-performance/test/warm-tui-e2e.test.ts")).toBe("e2e")
+  // An "e2e" directory inside the test tree still marks its suites as E2E.
+  expect(testGroup("/repo/packages/a/test/e2e/model.test.ts")).toBe("e2e")
+  // The heavy auth-e2e concurrency cap applies to the basename, not ancestor directories.
+  expect(e2eTestLimit("/tmp/auth-e2e-checkout/packages/a/test/model.test.ts")).toBe(2)
+  expect(e2eTestLimit("/repo/packages/a/test/auth-e2e.test.ts")).toBe(3)
 })
 
 test("test discovery includes JS/spec files, ignores dependency fixtures, and fails on missing declared suites", async () => fixture(async (root) => {

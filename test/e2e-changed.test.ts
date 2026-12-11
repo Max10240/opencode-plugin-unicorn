@@ -27,6 +27,27 @@ test("a plugin-only change selects just that plugin's E2E suite", () => {
   ])
 })
 
+test("a sub-plugin change also selects dependents that assemble it (unicorn)", () => {
+  const unicorn = {
+    directory: path.join(process.cwd(), "packages", "opencode-plugin-unicorn"),
+    manifest: {
+      name: "@max10240/opencode-plugin-unicorn",
+      dependencies: { "@max10240/opencode-plugin-recall": "1.0.0" },
+    },
+  }
+  const result = selectE2eSuites({
+    changed: new Set(["packages/opencode-plugin-recall/src/index.ts"]),
+    packages: [...packages, unicorn],
+    e2eFiles: [...files, "packages/opencode-plugin-unicorn/test/e2e.test.ts"],
+  })
+  expect(result.owners.has("@max10240/opencode-plugin-unicorn")).toBe(true)
+  expect(result.selected).toEqual([
+    "packages/opencode-plugin-recall/test/e2e.test.ts",
+    "test/multi-session-e2e.test.ts",
+    "packages/opencode-plugin-unicorn/test/e2e.test.ts",
+  ])
+})
+
 test("a shared infrastructure change selects every E2E suite", () => {
   const result = selectE2eSuites({
     changed: new Set(["scripts/workflow.mjs"]),

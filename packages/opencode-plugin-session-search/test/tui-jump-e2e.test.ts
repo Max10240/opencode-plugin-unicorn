@@ -76,7 +76,7 @@ async function jump(tui: Awaited<ReturnType<typeof createTui>>, target: string) 
   expect(tui.pane()).not.toContain("Jump failed")
 }
 
-test.serial("jumps to compacted user and agent text and keeps the target at the top", async () => {
+test("jumps to compacted user and agent text and keeps the target at the top", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -89,7 +89,6 @@ test.serial("jumps to compacted user and agent text and keeps the target at the 
     const tui = await createTui(e2e, sessionID, "session-search-jump", { width: 160, height: 48 })
     try {
       await tui.waitFor("Session-Search-Jump", "the TUI did not start")
-      await Bun.sleep(1_000)
 
       await search(tui, "USER-ANCHOR-0040")
       await jump(tui, "USER-ANCHOR-0040")
@@ -110,7 +109,7 @@ test.serial("jumps to compacted user and agent text and keeps the target at the 
   }
 })
 
-test.serial("jumps inside a long transcript whose old pages were never loaded", async () => {
+test("jumps inside a long transcript whose old pages were never loaded", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -123,7 +122,6 @@ test.serial("jumps inside a long transcript whose old pages were never loaded", 
     const tui = await createTui(e2e, sessionID, "session-search-long-jump", { width: 160, height: 48 })
     try {
       await tui.waitFor("Session-Search-Jump", "the TUI did not start")
-      await Bun.sleep(1_000)
       await search(tui, "USER-ANCHOR-0040")
       await jump(tui, "USER-ANCHOR-0040")
       await search(tui, "AGENT-ANCHOR-1000", true)

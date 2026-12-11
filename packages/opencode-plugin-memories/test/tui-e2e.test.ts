@@ -171,8 +171,10 @@ test("arrow navigation keeps the highlighted row inside the scroll view", async 
       await tui.waitFor("Compaction-E2e · GPT-5.6 Luna", "model did not settle", 30_000)
       await openMemories(tui)
       await tui.waitFor("SCROLL_MARK_59", "messages did not load into the panel", 10_000)
-      expect(tui.pane()).toContain("memories none")
-      expect(tui.pane()).toContain("shell x3")
+      // The aggregated tool label renders in a later frame than the message rows; wait for the
+      // panel to settle instead of asserting whichever frame happened to be current.
+      await tui.waitFor("memories none", "memories panel did not settle", 10_000)
+      await tui.waitFor("shell x3", "tool aggregation did not render in the panel", 10_000)
 
       // Route through a view that unmounts the search input, then return to Saved.
       tui.send(["C-g"])

@@ -73,6 +73,26 @@ export function selectE2eSuites({ changed, packages, e2eFiles, base = "" }) {
       if (owner) owners.add(owner)
       if (file.startsWith("test/") && !file.startsWith("test/fixtures/")) owners.add("test")
     }
+    // A dependent rebuilds/reloads its workspace dependencies: unicorn assembles every
+    // sub-plugin, so a sub-plugin change must also run the dependent's E2E, not just its own.
+    const dependents = new Map()
+    for (const item of packages) {
+      for (const dependency of Object.keys({ ...item.manifest.dependencies, ...item.manifest.optionalDependencies })) {
+        const list = dependents.get(dependency) ?? new Set()
+        list.add(item.manifest.name)
+        dependents.set(dependency, list)
+      }
+    }
+    const queue = [...owners].filter((owner) => owner !== "test")
+    while (queue.length) {
+      const current = queue.pop()
+      for (const dependent of dependents.get(current) ?? []) {
+        if (!owners.has(dependent)) {
+          owners.add(dependent)
+          queue.push(dependent)
+        }
+      }
+    }
   }
   const selected = e2eFiles.filter((file) => {
     if (sharedChanged || owners.has("test")) return true

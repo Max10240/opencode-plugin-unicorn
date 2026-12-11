@@ -83,7 +83,7 @@ function groupRows(tui: Tui): GroupRow[] {
     })
 }
 
-test.serial("collapses groups that high verbosity opens by default", async () => {
+test("collapses groups that high verbosity opens by default", async () => {
   const e2e = await start("high")
   try {
     const sessionID = await createSession(e2e, "Collapse-Transcript-High")
@@ -117,7 +117,7 @@ test.serial("collapses groups that high verbosity opens by default", async () =>
   }
 })
 
-test.serial("counts a manually expanded activity group and collapses it again", async () => {
+test("counts a manually expanded activity group and collapses it again", async () => {
   const e2e = await start("low")
   try {
     const sessionID = await createSession(e2e, "Collapse-Transcript-Low")
@@ -148,7 +148,7 @@ test.serial("counts a manually expanded activity group and collapses it again", 
   }
 })
 
-test.serial("a revert removes destroyed groups from the count and a fork starts empty", async () => {
+test("a revert removes destroyed groups from the count and a fork starts empty", async () => {
   const e2e = await start("high")
   try {
     const parent = await createSession(e2e, "Collapse-Transcript-Lifecycle")
@@ -191,7 +191,7 @@ test.serial("a revert removes destroyed groups from the count and a fork starts 
   }
 })
 
-test.serial("a hint in one folder does not appear in a sibling folder", async () => {
+test("a hint in one folder does not appear in a sibling folder", async () => {
   const e2e = await start("high")
   try {
     const folderB = path.join(e2e.root, "workspace-b")
@@ -222,7 +222,7 @@ test.serial("a hint in one folder does not appear in a sibling folder", async ()
   }
 })
 
-test.serial("collapses groups in a long multi-page transcript", async () => {
+test("collapses groups in a long multi-page transcript", async () => {
   const e2e = await start("high")
   try {
     const fixture = await seedConversation(e2e, { turns: 80, prefix: "LONG" })
@@ -251,7 +251,7 @@ test.serial("collapses groups in a long multi-page transcript", async () => {
   }
 })
 
-test.serial("keeps counting a group after its header scrolls away", async () => {
+test("keeps counting a group after its header scrolls away", async () => {
   const e2e = await start("low")
   try {
     const fixture = await seedConversation(e2e, { turns: 8, prefix: "SCROLL" })

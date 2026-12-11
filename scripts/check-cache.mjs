@@ -149,19 +149,23 @@ export async function writeTimings(cacheRoot, kind, timings) {
 export async function pruneCache(cacheRoot, limit = 2_000) {
   try {
     const entries = await readdir(cacheRoot, { withFileTypes: true })
-    const markers = []
+    const markerFiles = []
     for (const entry of entries) {
       const directory = path.join(cacheRoot, entry.name)
       if (entry.isFile() && entry.name.endsWith(".json")) {
-        markers.push({ file: directory, at: (await stat(directory)).mtimeMs })
+        markerFiles.push(directory)
       } else if (entry.isDirectory()) {
         for (const file of await readdir(directory)) {
           if (!file.endsWith(".json")) continue
-          const marker = path.join(directory, file)
-          markers.push({ file: marker, at: (await stat(marker)).mtimeMs })
+          markerFiles.push(path.join(directory, file))
         }
       }
     }
+    // Stat in parallel: pruning runs before every check and the cache can hold ~2000 markers.
+    // A marker deleted concurrently is skipped instead of aborting the whole prune.
+    const markers = (await Promise.all(markerFiles.map(async (file) => {
+      try { return { file, at: (await stat(file)).mtimeMs } } catch { return undefined }
+    }))).filter((item) => item !== undefined)
     for (const item of markers.sort((left, right) => right.at - left.at).slice(limit)) await rm(item.file, { force: true })
 
     const pack = path.join(cacheRoot, "pack")

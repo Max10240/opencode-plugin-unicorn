@@ -16,6 +16,18 @@ export { BUILD_MANIFEST } from "./workspace.mjs"
  * Per-file concurrency limit for an E2E suite. Keep this policy here, not inline in the scheduler,
  * so the TUI-heavy suites that must run serially have precise regression coverage.
  */
+/**
+ * E2E file budget from machine load: a loaded host (load beyond the worker pool) keeps the
+ * previous budget of 2, because raising it starves plugin activation (RPC waits time out);
+ * a moderately loaded host gets half the pool, and an idle host gets up to 6.
+ */
+export function e2eBudget(load, pool, override) {
+  if (override !== undefined) return Math.max(1, Number(override))
+  const headroom = Math.min(4, Math.max(2, Math.floor(pool / 2)))
+  const idle = Math.min(6, Math.max(headroom, pool - 2))
+  return load > pool ? 2 : load > pool / 2 ? headroom : idle
+}
+
 export function e2eTestLimit(file) {
   // These TUI suites depend on terminal focus/command palette; serialize them to avoid input races.
   if (/opencode-plugin-(memories|notepad|recall)[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return 1
@@ -39,7 +51,8 @@ export function e2eTestLimit(file) {
   if (/test[/\\]rules-sync\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RULES_TESTS ?? 4)
   if (/opencode-plugin-show-img[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_SHOW_TESTS ?? 2)
   if (/opencode-plugin-recomended-opencode-config[/\\]test[/\\]e2e\.test\.ts$/.test(file)) return Number(process.env.UNICORN_E2E_RECOMMENDED_TESTS ?? 4)
-  if (/(?:auth)-e2e/.test(file)) return Number(process.env.UNICORN_E2E_HEAVY_TESTS ?? process.env.UNICORN_E2E_AUTH_TESTS ?? 3)
+  // Match the basename only: an "auth-e2e" ancestor directory must not throttle unrelated suites.
+  if (/(?:^|[-/\\])auth-e2e(?:[-.]|$)/.test(file.split(/[\\/]/).at(-1))) return Number(process.env.UNICORN_E2E_HEAVY_TESTS ?? process.env.UNICORN_E2E_AUTH_TESTS ?? 3)
   // This suite drives three real TUI processes against one shared server and plugin store per
   // case. Running its cases concurrently doubles that to six TUIs and the server's boot health
   // probe answers 503, killing a TUI ("TUI did not start"). Keep it serial like the other TUI suites.
@@ -94,11 +107,19 @@ export async function buildWorkspace(root, run = runCommand, { cache = false, sn
 }
 
 export function testGroup(file) {
-  if (/[/\\]test[/\\]tui[/\\]/.test(file)) return "render"
-  if (path.basename(file) === "e2e-environment.test.ts") return "unit"
+  // Classify only on the path inside the test tree. Matching the full path misclassifies every
+  // suite when an ancestor directory happens to contain an "e2e" token (for example a checkout
+  // or worktree named "improve-e2e-performance"): unit suites then run as E2E, one process per
+  // file, and the everyday check silently skips them.
+  const parts = file.split(/[\\/]/)
+  const base = parts[parts.length - 1]
+  const testIndex = parts.lastIndexOf("test")
+  const insideTest = testIndex >= 0 ? parts.slice(testIndex + 1).join("/") : base
+  if (testIndex >= 0 && parts[testIndex + 1] === "tui") return "render"
+  if (base === "e2e-environment.test.ts") return "unit"
   // Packaged tarball validation is a build artifact check, not plugin behavior in OpenCode.
-  if (/packaged-e2e\.test\.ts$/.test(file)) return "packaged"
-  if (path.basename(file) === "rules-sync.test.ts" || /(?:^|[-/\\])e2e(?:[-.]|$)/.test(file)) return "e2e"
+  if (/packaged-e2e\.test\.ts$/.test(base)) return "packaged"
+  if (base === "rules-sync.test.ts" || /(?:^|[-/\\])e2e(?:[-./]|$)/.test(insideTest)) return "e2e"
   return "unit"
 }
 
@@ -165,7 +186,7 @@ async function runWorkflow(mode, { root = repository, run = runCommand, fresh = 
   const tscVersion = await typescriptVersion(root, packages)
   await pruneCache(cacheRoot).catch(() => {})
   let distHashes = new Map()
-  for (const item of packages) distHashes.set(item.manifest.name, await distHash(item.directory))
+  await mapLimit(packages, concurrency, async (item) => { distHashes.set(item.manifest.name, await distHash(item.directory)) })
 
   const timings = cacheEnabled ? await readTimings(cacheRoot, "e2e") : {}
   const e2eStarted = performance.now()
@@ -205,15 +226,29 @@ async function runWorkflow(mode, { root = repository, run = runCommand, fresh = 
         if (/opencode-plugin-image-gen[/\\]test[/\\]auth-e2e\.test\.ts$/.test(file)) return 100
         return 0
       }
-      // Match the typical core count: a budget of 20 oversubscribes and makes every file ~1.5x slower.
-      const budget = Math.max(1, Number(process.env.UNICORN_E2E_BUDGET ?? 2))
+      // A fixed budget of 2 leaves most cores idle during the long tail of server/TUI suites;
+      // a budget near the core count oversubscribes and makes every file ~1.5x slower.
+      const averages = os.loadavg?.() ?? [0, 0, 0]
+      const load = Math.max(averages[0], averages[1])
+      const budget = e2eBudget(load, concurrency, process.env.UNICORN_E2E_BUDGET)
       const jobs = selected
         .map((file) => {
           const limit = testLimit(file)
           const duration = timings[path.relative(root, file)] ?? 0
           return { file, limit, weight: Math.min(limit, budget), priority: priority(file), duration }
         })
-        .sort((left, right) => right.priority - left.priority || right.duration - left.duration)
+        // Longest-processing-time first once timings exist, so the longest suite cannot become
+        // the tail. Ordering only affects makespan, never correctness. Files without a recorded
+        // timing use their static priority as a duration estimate (priority/100 seconds), so a
+        // newly added heavy suite is not deferred to the tail; with no timings at all this is
+        // exactly the previous priority order. The shared warm-TUI suite always stays first.
+        .sort((left, right) => {
+          const sharedOrder = Number(right.priority >= 10_000) - Number(left.priority >= 10_000)
+          if (sharedOrder) return sharedOrder
+          const estimate = (job) => job.duration > 0 ? job.duration : job.priority / 100
+          if (estimate(left) !== estimate(right)) return estimate(right) - estimate(left)
+          return right.priority - left.priority
+        })
       const schedule = async (queue, limit) => {
         const pending = [...queue]
         let used = 0
