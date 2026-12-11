@@ -17,12 +17,12 @@ afterEach(() => {
 
 type Handlers = Record<string, (input: unknown, request: { error: (...args: unknown[]) => never }) => Promise<unknown>>
 
-function fixture(options: { hook?: "ok" | "throw" | "missing" } = {}) {
+function fixture(options: { hook?: "ok" | "throw" | "missing"; parentID?: string } = {}) {
   const state = { hooks: 0, rpcDisposed: 0, idleDisposed: 0, promptDisposed: 0 }
   let handlers: Handlers = {}
   const session = {
     id: "ses_1",
-    parentID: undefined,
+    parentID: options.parentID,
     projectID: "project-1",
     location: { directory: "/repo" },
     time: {},
@@ -69,6 +69,15 @@ function fixture(options: { hook?: "ok" | "throw" | "missing" } = {}) {
         },
       })
     },
+    status: async () => {
+      const handler = handlers.status
+      if (!handler) throw new Error("status handler was not installed")
+      return handler({}, {
+        error: () => {
+          throw new Error("unexpected rpc error")
+        },
+      })
+    },
   }
 }
 
@@ -84,6 +93,23 @@ test("takes no runtime action until a TUI registers when cmux is absent", async 
 
   await cleanup()
   expect(fx.state).toMatchObject({ idleDisposed: 1, promptDisposed: 1, rpcDisposed: 1 })
+})
+
+test("does not register a subagent session", async () => {
+  const fx = fixture({ parentID: "ses_parent" })
+  const cleanup = await setupCmuxNotify(fx.context)
+
+  const result = await fx.register({
+    sessionID: "ses_1",
+    workspace: "workspace-tui",
+    surface: "surface-tui",
+    pid: process.pid,
+  })
+  expect(result).toEqual({ registered: false })
+  expect(fx.state.hooks).toBe(0)
+  expect(await fx.status()).toEqual({ targets: [] })
+
+  await cleanup()
 })
 
 test("installs hooks immediately when the server has a cmux environment", async () => {

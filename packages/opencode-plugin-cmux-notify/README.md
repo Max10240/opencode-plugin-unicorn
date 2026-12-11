@@ -48,7 +48,7 @@ The title defaults to `OpenCode`. The subtitle is the session title, or the work
 title. The notification targets the TUI surface by default, so it appears on the corresponding cmux tab/pane; set
 `target: "workspace"` for a workspace-level notification.
 
-Child sessions created by subagents do not notify by default.
+Child sessions created by subagents never notify; only the parent's completion does, after they drain.
 
 ## Options
 
@@ -67,7 +67,6 @@ Child sessions created by subagents do not notify by default.
     "title": "OpenCode",
     "target": "surface",
     "desktop": true,
-    "notifySubagents": false,
     "includeError": true,
     "includeSessionTitle": true,
     "binary": "cmux",
@@ -82,7 +81,6 @@ Child sessions created by subagents do not notify by default.
 - `waitForBackground`: set to `false` to post success at the idle boundary even while background work runs.
 - `waitKinds`: background kinds that delay the success notification.
 - `waitDescendants`: also wait for work owned by child sessions.
-- `notifySubagents`: also notify for child sessions themselves. Off by default to avoid one notification per subagent.
 - `includeError`: include the execution error text in failure notifications.
 - `binary` / `timeoutMs`: the cmux CLI and how long a single `cmux notify` may take.
 

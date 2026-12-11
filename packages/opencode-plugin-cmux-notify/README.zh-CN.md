@@ -44,7 +44,7 @@ server 进程属于 service。通过 Unicorn 使用时，在服务端和 TUI 端
 标题默认是 `OpenCode`。副标题是会话标题；没有标题时使用工作目录名。默认发送到 TUI 的 surface，因此会显示在对应的
 cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 
-子代理创建的子会话默认不发送通知。
+子代理创建的子会话从不发送通知；只有父会话在它们全部结束后才发送。
 
 ## 选项
 
@@ -63,7 +63,6 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
     "title": "OpenCode",
     "target": "surface",
     "desktop": true,
-    "notifySubagents": false,
     "includeError": true,
     "includeSessionTitle": true,
     "binary": "cmux",
@@ -78,7 +77,6 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 - `waitForBackground`：设为 `false` 时，idle 边界立即发送成功通知，不等待后台任务。
 - `waitKinds`：会延迟成功通知的后台任务类型。
 - `waitDescendants`：同时等待子会话拥有的后台任务。
-- `notifySubagents`：也为子会话本身发送通知。默认关闭，避免每个子代理都发一条。
 - `includeError`：失败通知是否包含错误文本。
 - `binary` / `timeoutMs`：cmux CLI 路径，以及单次 `cmux notify` 的超时时间。
 
