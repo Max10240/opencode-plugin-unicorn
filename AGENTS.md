@@ -7,6 +7,7 @@ Read this section before changing code. It defines the baseline every plugin and
 ### Concurrent environments
 
 - Users may run several OpenCode instances in different folders, including separate repositories and worktrees, and each folder may have several sessions active.
+- A single TUI can open multiple tabs (one root session each), including sessions from other directories; switching tabs only remounts the session route — background sessions keep running and emitting events, the current location follows the active tab, and plugins are not reloaded — so attribute work by each event's sessionID (root-normalized, location from that session), never the active tab/route/location, stash route-local state by sessionID or resync on return, and clean up on deletion/revert.
 - Scope persisted state, watchers, queues, caches, RPC handling, and message delivery to the owning instance, folder, and session. Never rely on process-wide globals or an ambient "current session".
 - Assume other instances and sessions read and write concurrently, and that servers and plugins restart. Do not duplicate, drop, or cross-deliver work.
 - Tests must prove isolation: state written in one session or folder must be absent in sibling sessions and folders.
