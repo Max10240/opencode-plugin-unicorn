@@ -66,11 +66,17 @@ function currentSessionID(context: Context): string | undefined {
 }
 
 function describe(error: unknown): string {
-  if (error instanceof Error) return error.message
-  if (error && typeof error === "object" && "message" in error && typeof (error as { message?: unknown }).message === "string") {
-    return (error as { message: string }).message
+  const message =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === "object" && "message" in error && typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : undefined
+  if (message === undefined) return "Session record command failed"
+  if (message.includes("unavailable") || message.includes("not registered") || message.includes("is unavailable")) {
+    return "Session-record server plugin is not loaded for this project. Restart OpenCode after updating Unicorn, then try again."
   }
-  return "Session record command failed"
+  return message
 }
 
 type LocationOption = { readonly directory: string }
@@ -149,6 +155,8 @@ function RecordFooter(props: { context: Context; sessionID?: string }) {
   const [active, setActive] = createSignal<RecordingSummary[]>([])
   const [now, setNow] = createSignal(Date.now())
   let request = 0
+  let failures = 0
+  let retryAt = 0
   let disposed = false
 
   const sessionID = () => props.sessionID ?? currentSessionID(props.context)
@@ -158,12 +166,17 @@ function RecordFooter(props: { context: Context; sessionID?: string }) {
       if (!disposed) setActive([])
       return
     }
+    if (Date.now() < retryAt) return
     const current = ++request
     try {
       const result = await statusFor(props.context, id)
       if (disposed || current !== request || sessionID() !== id) return
+      failures = 0
+      retryAt = 0
       setActive(result.active)
     } catch {
+      failures += 1
+      retryAt = Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5))
       if (!disposed && current === request && sessionID() === id) setActive([])
     }
   }

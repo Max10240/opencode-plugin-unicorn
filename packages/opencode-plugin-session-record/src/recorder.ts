@@ -74,6 +74,18 @@ type PendingContext = {
   prompt?: UserMessageInfo
 }
 
+type Capture = {
+  readonly kind: SessionHttpRequest["kind"]
+  readonly body: Buffer
+  readonly url: string
+  readonly method: string
+  readonly headers: Record<string, string>
+  readonly model?: { readonly id?: unknown; readonly providerID?: unknown }
+  readonly agent?: unknown
+  readonly transport: "http" | "websocket"
+  readonly pending?: PendingContext
+}
+
 type Runtime = {
   manager: unknown
   manifest: Manifest
@@ -90,6 +102,8 @@ type Runtime = {
     path: string
   }
   pending?: PendingContext
+  wsHandshake?: { readonly url: string; readonly headers: Record<string, string> }
+  pendingWs?: Capture
   landed: boolean
   finished: boolean
   inFlight: number
@@ -116,6 +130,7 @@ type CallRecord = {
   agent?: string
   url: string
   method: string
+  transport: "http" | "websocket"
   protocol: string
   headers: Record<string, string>
   at: number
@@ -409,10 +424,81 @@ export class SessionRecordManager {
   async onHttpRequest(event: SessionHttpRequest): Promise<void> {
     const runtime = this.shared.active.get(String(event.sessionID))
     if (runtime === undefined || runtime.finished) return
+    // A buffered WebSocket frame that never got a response was superseded by HTTP fallback
+    // for the same request kind. Other kinds (title, compaction) run independently.
+    if (runtime.pendingWs?.kind === event.kind) runtime.pendingWs = undefined
     runtime.inFlight += 1
     try {
       const body = await readRequestBody(event.request)
-      await this.record(runtime, event, body)
+      await this.record(runtime, {
+        kind: event.kind,
+        body,
+        url: redactUrl(event.request.url),
+        method: event.request.method,
+        headers: redactHeaders(event.request.headers),
+        model: event.model,
+        agent: event.agent,
+        transport: "http",
+      })
+    } finally {
+      runtime.inFlight -= 1
+      if (runtime.inFlight === 0) {
+        for (const resolve of runtime.idleWaiters.splice(0)) resolve()
+      }
+    }
+  }
+
+  onWsHandshake(event: { readonly sessionID: unknown; readonly url: string; readonly headers: Record<string, string> }): void {
+    const runtime = this.shared.active.get(String(event.sessionID))
+    if (runtime === undefined) return
+    runtime.wsHandshake = { url: redactUrl(event.url), headers: redactHeaders(new Headers(event.headers)) }
+  }
+
+  async onWsSend(event: {
+    readonly sessionID: unknown
+    readonly kind: SessionHttpRequest["kind"]
+    readonly agent?: unknown
+    readonly model?: { readonly id?: unknown; readonly providerID?: unknown }
+    readonly frame: string
+  }): Promise<void> {
+    const runtime = this.shared.active.get(String(event.sessionID))
+    if (runtime === undefined || runtime.finished) return
+    // A new send supersedes an unanswered frame: the previous attempt failed or fell back.
+    // Await it so sequencing and the primary chain stay in wire order.
+    if (runtime.pendingWs !== undefined) {
+      const previous = runtime.pendingWs
+      runtime.pendingWs = undefined
+      await this.commitWs(runtime, previous).catch(log)
+      // A stop may have landed while the previous frame was being written.
+      if (runtime.finished || this.shared.active.get(String(event.sessionID)) !== runtime) return
+    }
+    const pending = event.kind === "primary" ? runtime.pending : undefined
+    if (event.kind === "primary") runtime.pending = undefined
+    runtime.pendingWs = {
+      kind: event.kind,
+      body: Buffer.from(event.frame, "utf8"),
+      url: runtime.wsHandshake?.url ?? "",
+      method: "WS",
+      headers: runtime.wsHandshake?.headers ?? {},
+      model: event.model,
+      agent: event.agent,
+      transport: "websocket",
+      ...(pending === undefined ? {} : { pending }),
+    }
+  }
+
+  async onWsReceive(event: { readonly sessionID: unknown }): Promise<void> {
+    const runtime = this.shared.active.get(String(event.sessionID))
+    if (runtime === undefined || runtime.pendingWs === undefined) return
+    const capture = runtime.pendingWs
+    runtime.pendingWs = undefined
+    await this.commitWs(runtime, capture)
+  }
+
+  private async commitWs(runtime: Runtime, capture: Capture): Promise<void> {
+    runtime.inFlight += 1
+    try {
+      await this.record(runtime, capture)
     } finally {
       runtime.inFlight -= 1
       if (runtime.inFlight === 0) {
@@ -469,6 +555,11 @@ export class SessionRecordManager {
     if (runtime.finished) return
     runtime.finished = true
     runtime.abort.abort()
+    if (runtime.pendingWs !== undefined) {
+      const capture = runtime.pendingWs
+      runtime.pendingWs = undefined
+      await this.commitWs(runtime, capture).catch(log)
+    }
     if (runtime.inFlight > 0) {
       await new Promise<void>((resolve) => runtime.idleWaiters.push(resolve))
     }
@@ -603,12 +694,14 @@ export class SessionRecordManager {
     }
   }
 
-  private async record(runtime: Runtime, event: SessionHttpRequest, body: Buffer): Promise<void> {
+  private async record(runtime: Runtime, capture: Capture): Promise<void> {
     const seq = runtime.nextSeq
     runtime.nextSeq += 1
-    const kind = event.kind
-    const pending = kind === "primary" ? runtime.pending : undefined
-    if (kind === "primary") runtime.pending = undefined
+    const kind = capture.kind
+    const body = capture.body
+    const pending =
+      capture.pending ?? (kind === "primary" && capture.transport === "http" ? runtime.pending : undefined)
+    if (kind === "primary" && capture.transport === "http") runtime.pending = undefined
 
     let chain: CallRecord["chain"] = kind === "primary" ? "primary" : kind === "compaction" ? "compaction" : "auxiliary"
     let mode: "full" | "delta" = "full"
@@ -645,7 +738,7 @@ export class SessionRecordManager {
       reason = "first"
     }
 
-    const known = kind === "compaction" ? this.knownPrompt(String(event.sessionID)) : undefined
+    const known = kind === "compaction" ? this.knownPrompt(runtime.manifest.sessionID) : undefined
     const exchange =
       chain === "auxiliary"
         ? undefined
@@ -667,13 +760,14 @@ export class SessionRecordManager {
       ...(base === undefined ? {} : { base }),
       exchange: exchange?.number ?? 0,
       exchangeID: exchange?.id ?? "auxiliary",
-      ...(event.model?.id === undefined ? {} : { model: String(event.model.id) }),
-      ...(event.model?.providerID === undefined ? {} : { provider: String(event.model.providerID) }),
-      ...(event.agent === undefined ? {} : { agent: String(event.agent) }),
-      url: redactUrl(event.request.url),
-      method: event.request.method,
-      protocol: protocolTag(event.request.url),
-      headers: redactHeaders(event.request.headers),
+      ...(capture.model?.id === undefined ? {} : { model: String(capture.model.id) }),
+      ...(capture.model?.providerID === undefined ? {} : { provider: String(capture.model.providerID) }),
+      ...(capture.agent === undefined ? {} : { agent: String(capture.agent) }),
+      url: capture.url,
+      method: capture.method,
+      transport: capture.transport,
+      protocol: protocolTag(capture.url),
+      headers: capture.headers,
       at: Date.now(),
       bytes: body.length,
       sha256: sha256(body),

@@ -19,6 +19,8 @@ canonical JSON diff.
 - Compaction requests and `title`/`generate` requests are recorded separately, so background summaries cannot corrupt the
   primary diff chain.
 - No responses and no subagent sessions are recorded.
+- WebSocket-transport models (the native OpenAI/xAI defaults) are recorded from their outbound frames; the index marks
+  them with `transport: "websocket"`. HTTP records use `transport: "http"`.
 - Headers are stored with credentials replaced by `[REDACTED]`.
 
 ## Install
@@ -168,6 +170,8 @@ Add `?location[directory]=/path/to/project` when the session lives in another lo
 ## Notes
 
 - One active recording per session; past recordings are unlimited.
+- If the panel says the server plugin is not loaded, the running OpenCode server predates this plugin (or the location
+  was activated before it was added). Restart OpenCode after updating Unicorn so the server loads it.
 - A recording left unfinished by a restart is listed as `interrupted`; it is not resumed automatically.
 - Deleting an active recording is rejected. Stop it first.
 - Recordings are local files under the temp root by default; use the `directory` option or the start panel to choose another root. A custom root is remembered per project so its recordings remain listed after a restart.
