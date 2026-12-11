@@ -418,13 +418,20 @@ async function startMockProvider(): Promise<MockProvider> {
   mock.onImage("E2E image edit", { image: { b64Json: IMAGE_PNG_BASE64 } })
   mock.on({}, { content: PRIMARY_RESPONSE })
   await mock.start()
+  // Tests poll `requests` repeatedly (and each mapping stringifies every message). The journal
+  // appends immutable entries, so the mapped view can be reused until a new entry arrives or
+  // the last entry's response is attached.
+  let cachedRequests: { count: number; last: unknown; response: unknown; mapped: ProxyRequest[] } | undefined
   return {
     baseURL: `${mock.url}/v1`,
     mock,
     get requests() {
-      return mock
-        .getRequests()
-        .filter((entry) => entry.path.endsWith("/chat/completions"))
+      const entries = mock.getRequests().filter((entry) => entry.path.endsWith("/chat/completions"))
+      const last = entries.at(-1) as { response?: unknown } | undefined
+      if (cachedRequests && cachedRequests.count === entries.length && cachedRequests.last === last && cachedRequests.response === last?.response) {
+        return cachedRequests.mapped
+      }
+      const mapped = entries
         .map((entry) => {
           const body = entry.body as { model?: string; messages?: unknown[]; tools?: Array<{ function?: { name?: string }; name?: string }> } | null
           const messages = body?.messages ?? []
@@ -437,6 +444,8 @@ async function startMockProvider(): Promise<MockProvider> {
             tools: (body?.tools ?? []).map((tool) => tool.function?.name ?? tool.name).filter((name): name is string => !!name),
           } satisfies ProxyRequest
         })
+      cachedRequests = { count: entries.length, last, response: last?.response, mapped }
+      return mapped
     },
     get imageRequests() {
       return mock.getRequests().filter((entry) => entry.path.endsWith("/images/generations")).length
@@ -465,11 +474,14 @@ async function freePort() {
 }
 
 async function waitFor<T>(check: () => Promise<T | false>, message: string, timeout = 30_000): Promise<T> {
-  const deadline = Date.now() + timeout
+  const started = Date.now()
+  const deadline = started + timeout
+  let delay = 25
   while (Date.now() < deadline) {
     const result = await check()
     if (result !== false) return result
-    await Bun.sleep(25)
+    await Bun.sleep(delay)
+    if (Date.now() - started > 1_000) delay = Math.min(250, delay * 2)
   }
   throw new Error(message)
 }

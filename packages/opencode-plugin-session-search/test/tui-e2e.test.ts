@@ -9,7 +9,7 @@ setDefaultTimeout(180_000)
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "../../opencode-plugin-unicorn")
 
-test.serial("typing stays in the search input and Ctrl actions work", async () => {
+test("typing stays in the search input and Ctrl actions work", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -29,7 +29,6 @@ test.serial("typing stays in the search input and Ctrl actions work", async () =
     const tui = await createTui(e2e, sessionID, "session-search-tui", { width: 160, height: 48 })
     try {
       await tui.waitFor("Session-Search-TUI-E2E", "the TUI did not start")
-      await Bun.sleep(1_000)
 
       tui.send(["F8"])
       await tui.waitFor("Search current session", "session search did not open")
@@ -60,7 +59,7 @@ test.serial("typing stays in the search input and Ctrl actions work", async () =
   }
 })
 
-test.serial("deleting the current session closes session search", async () => {
+test("deleting the current session closes session search", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -76,7 +75,6 @@ test.serial("deleting the current session closes session search", async () => {
     const tui = await createTui(e2e, sessionID, "session-search-delete", { width: 160, height: 48 })
     try {
       await tui.waitFor("Session-Search-Delete-E2E", "the TUI did not start")
-      await Bun.sleep(1_000)
       tui.send(["F8"])
       await tui.waitFor("Search current session", "session search did not open")
 

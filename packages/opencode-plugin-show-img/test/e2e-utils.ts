@@ -149,8 +149,10 @@ export function headers() {
 }
 
 export async function waitFor(check: () => Promise<boolean>, message: string, timeout = 30_000) {
-  const deadline = Date.now() + timeout
+  const started = Date.now()
+  const deadline = started + timeout
   let lastError: unknown
+  let delay = 25
   while (Date.now() < deadline) {
     try {
       if (await check()) return
@@ -159,7 +161,10 @@ export async function waitFor(check: () => Promise<boolean>, message: string, ti
       // plugins activate. Keep the last error so a real failure still reports it.
       lastError = error
     }
-    await Bun.sleep(25)
+    await Bun.sleep(delay)
+    // Poll fast for the first second (most waits settle there), then back off: under parallel
+    // load a fixed 25ms poll keeps spawning requests against already-starved servers.
+    if (Date.now() - started > 1_000) delay = Math.min(250, delay * 2)
   }
   throw new Error(lastError === undefined ? message : `${message}: ${lastError instanceof Error ? lastError.message : String(lastError)}`)
 }

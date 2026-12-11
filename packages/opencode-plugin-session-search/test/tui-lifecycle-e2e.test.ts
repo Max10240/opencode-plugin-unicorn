@@ -65,7 +65,7 @@ async function jump(tui: Awaited<ReturnType<typeof createTui>>, target: string) 
   expect(tui.pane()).not.toContain("Jump failed")
 }
 
-test.serial("forked history stays searchable and jumpable with copied message ids", async () => {
+test("forked history stays searchable and jumpable with copied message ids", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -85,7 +85,6 @@ test.serial("forked history stays searchable and jumpable with copied message id
     const tui = await createTui(e2e, childID, "session-search-fork", { width: 160, height: 48 })
     try {
       await tui.waitFor("Session-Search-Fork-Parent (fork #1)", "the fork TUI did not start")
-      await Bun.sleep(1_000)
       await search(tui, "USER-ANCHOR-0005")
       await tui.waitFor("1/1 matches", "the copied user message was not indexed")
       await jump(tui, "USER-ANCHOR-0005")
@@ -100,7 +99,7 @@ test.serial("forked history stays searchable and jumpable with copied message id
   }
 })
 
-test.serial("revert across compaction keeps pre-boundary history jumpable and refuses reverted messages", async () => {
+test("revert across compaction keeps pre-boundary history jumpable and refuses reverted messages", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -119,7 +118,6 @@ test.serial("revert across compaction keeps pre-boundary history jumpable and re
     const tui = await createTui(e2e, session.sessionID, "session-search-revert", { width: 160, height: 48 })
     try {
       await tui.waitFor("Session-Search-Revert", "the TUI did not start")
-      await Bun.sleep(1_000)
 
       await search(tui, "USER-ANCHOR-0002")
       await tui.waitFor("1/1 matches", "the pre-compaction message was not indexed")
@@ -152,7 +150,7 @@ test.serial("revert across compaction keeps pre-boundary history jumpable and re
   }
 })
 
-test.serial("compaction during an active turn keeps old history searchable and the next turn searchable", async () => {
+test("compaction during an active turn keeps old history searchable and the next turn searchable", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -162,10 +160,13 @@ test.serial("compaction during an active turn keeps old history searchable and t
   try {
     await enableSessionSearch(e2e)
     const session = await importTranscript(e2e, { turns: 80, title: "Session-Search-Active-Compaction" })
+    // The latency only has to keep the turn in flight until the compact call below lands
+    // (needle-seen proves the provider request started); the wait after compacting lasts
+    // roughly 3x the latency, so 2s keeps the same active-turn window at a third of the cost.
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "ACTIVE_TURN_NEEDLE", sequenceIndex: 0 },
       response: { content: "ACTIVE_TURN_ANSWER" },
-      latency: 5_000,
+      latency: 2_000,
     })
     const promptID = `msg_${crypto.randomUUID().replaceAll("-", "")}`
     await api(e2e, `/api/session/${session.sessionID}/prompt`, { id: promptID, text: "ACTIVE_TURN_NEEDLE", delivery: "queue" })
@@ -183,7 +184,6 @@ test.serial("compaction during an active turn keeps old history searchable and t
     const tui = await createTui(e2e, session.sessionID, "session-search-active-compaction", { width: 160, height: 48 })
     try {
       await tui.waitFor("Session-Search-Active-Compaction", "the TUI did not start")
-      await Bun.sleep(1_000)
       await search(tui, "USER-ANCHOR-0002")
       await tui.waitFor("1/1 matches", "pre-compaction history was not indexed")
       await jump(tui, "USER-ANCHOR-0002")

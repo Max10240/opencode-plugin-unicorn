@@ -9,7 +9,7 @@ setDefaultTimeout(180_000)
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "../../opencode-plugin-unicorn")
 
-test.serial("typing stays in the search input and Ctrl actions work", async () => {
+test("typing stays in the search input and Ctrl actions work", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -29,7 +29,6 @@ test.serial("typing stays in the search input and Ctrl actions work", async () =
     const tui = await createTui(e2e, sessionID, "prompt-search-tui", { width: 160, height: 48 })
     try {
       await tui.waitFor("Prompt-Search-TUI-E2E", "the TUI did not start")
-      await Bun.sleep(1_000)
 
       tui.send(["F7"])
       await tui.waitFor("Search previous prompts", "prompt search did not open")
@@ -60,7 +59,7 @@ test.serial("typing stays in the search input and Ctrl actions work", async () =
   }
 })
 
-test.serial("a committed revert refreshes the open prompt index", async () => {
+test("a committed revert refreshes the open prompt index", async () => {
   if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -92,7 +91,6 @@ test.serial("a committed revert refreshes the open prompt index", async () => {
     const tui = await createTui(e2e, sessionID, "prompt-search-revert", { width: 160, height: 48 })
     try {
       await tui.waitFor("Prompt-Search-Revert-E2E", "the TUI did not start")
-      await Bun.sleep(1_000)
       tui.send(["F7"])
       await tui.waitFor("Search previous prompts", "prompt search did not open")
       tui.type("PROMPT_REVERT_")

@@ -99,11 +99,16 @@ export async function createTui(e2e: OpenCodeE2E, sessionID: string, name: strin
 }
 
 export async function waitFor<T>(check: () => Promise<T | false>, message: string, timeout = 30_000): Promise<T> {
-  const deadline = Date.now() + timeout
+  const started = Date.now()
+  const deadline = started + timeout
+  let delay = 25
   while (Date.now() < deadline) {
     const result = await check()
     if (result !== false) return result
-    await Bun.sleep(25)
+    await Bun.sleep(delay)
+    // Each poll spawns a tmux capture-pane; poll fast for the first second, then back off so
+    // long waits under parallel load do not churn the process table.
+    if (Date.now() - started > 1_000) delay = Math.min(250, delay * 2)
   }
   throw new Error(message)
 }
