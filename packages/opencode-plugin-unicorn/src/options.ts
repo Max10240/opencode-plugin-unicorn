@@ -112,9 +112,14 @@ export function showImgFeatureEnabled(options: Readonly<Record<string, unknown>>
   return !isRecord(features) || features.showImg !== false
 }
 
+// Opt-in: the built-in /usage command already shows the active account's Go allowance, so this stays off
+// unless explicitly enabled with features.opencodeGoUsage: true or by providing opencodeGoUsage options.
+// features.opencodeGoUsage: false always wins.
 export function opencodeGoUsageFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
   const features = options.features
-  return !isRecord(features) || features.opencodeGoUsage !== false
+  if (isRecord(features) && features.opencodeGoUsage === false) return false
+  if (isRecord(features) && features.opencodeGoUsage === true) return true
+  return isRecord(options.opencodeGoUsage)
 }
 
 export function infiniteLoopFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {

@@ -139,7 +139,7 @@ test("recall TUI honors its independent feature gate", async () => {
 })
 
 test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate", async () => {
-  for (const enabled of [false, true]) {
+  for (const enabled of [false, true, undefined]) {
     let layers = 0
     let subscriptions = 0
     const context = {
@@ -151,7 +151,7 @@ test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate"
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: enabled,
+          ...(enabled === undefined ? {} : { opencodeGoUsage: enabled }),
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -169,8 +169,8 @@ test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate"
       ui: { dialog: { show: () => {}, set: () => {}, clear: () => {} } },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(layers).toBe(enabled ? 4 : 3)
-    expect(subscriptions).toBe(enabled ? 3 : 0)
+    expect(layers).toBe(enabled === true ? 4 : 3)
+    expect(subscriptions).toBe(enabled === true ? 3 : 0)
     if (cleanup) await cleanup()
   }
 })

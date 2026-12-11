@@ -69,7 +69,7 @@ test("Unicorn rolls back earlier registrations when a child setup throws", async
 })
 
 test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
-  for (const enabled of [false, true]) {
+  for (const enabled of [false, true, undefined]) {
     let rpc = 0
     const context = {
       options: {
@@ -80,7 +80,7 @@ test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: enabled,
+          ...(enabled === undefined ? {} : { opencodeGoUsage: enabled }),
           sensitiveEncrypt: false,
           sensitiveProtection: false,
         delayedQueue: false, cmuxNotify: false,
@@ -98,7 +98,7 @@ test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(rpc).toBe(2 + Number(enabled))
+    expect(rpc).toBe(2 + Number(enabled === true))
     if (cleanup) await cleanup()
     expect(rpc).toBe(0)
   }

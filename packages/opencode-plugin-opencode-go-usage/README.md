@@ -42,8 +42,9 @@ account with `/connect` enables it without restarting; removing the last account
 | `enabled` | `"auto"` | `"auto"` enables the command when an OpenCode Console credential exists. `true` always enables it; `false` disables the plugin. |
 | `keybind` | `false` | Optional keyboard shortcut for the command. There is no default binding. |
 
-The standalone plugin also honors `features.opencodeGoUsage: false`. In Unicorn, use
-`features.opencodeGoUsage: false` instead.
+The standalone plugin also honors `features.opencodeGoUsage: false`. Through Unicorn it is disabled by default —
+the built-in `/usage` already shows the active account's Go allowance — so set `features.opencodeGoUsage: true`
+there to enable this all-accounts view.
 
 ## Accounts and privacy
 
@@ -59,4 +60,6 @@ only one is active. This plugin reads all of them and queries each account's Go 
 ## Scope
 
 This plugin shows the Go allowance only. It does not show OpenCode Console dollar budgets or model budgets; use the
-built-in `/usage` command for those. The Go usage endpoint is an internal OpenCode endpoint and may change.
+built-in `/usage` command for those. The built-in `/usage` also shows the active account's three Go windows; this
+plugin's niche is showing every signed-in account at once. The Go usage endpoint is an internal OpenCode endpoint
+and may change.

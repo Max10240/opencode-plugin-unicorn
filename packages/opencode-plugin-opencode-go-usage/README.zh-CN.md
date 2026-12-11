@@ -41,8 +41,8 @@
 | `enabled` | `"auto"` | `"auto"` 表示有 OpenCode Console credential 时启用；`true` 始终启用；`false` 完全关闭。 |
 | `keybind` | `false` | 可选快捷键。默认不绑定快捷键。 |
 
-独立插件也支持 `features.opencodeGoUsage: false`。通过 Unicorn 使用时请设置
-`features.opencodeGoUsage: false`。
+独立插件也支持 `features.opencodeGoUsage: false`。通过 Unicorn 使用时它默认关闭——官方内置 `/usage` 已显示当前
+active 账号的 Go 额度——如需全部账号一屏视图，请设置 `features.opencodeGoUsage: true` 开启。
 
 ## 账号与隐私
 
@@ -57,4 +57,5 @@ OpenCode 将凭据保存在 server 的 SQLite 数据库中。同一个 server �
 ## 范围
 
 本插件只展示 Go 额度，不展示 OpenCode Console 的美元预算或模型预算；这些请使用内置 `/usage`。
+内置 `/usage` 也能显示当前 active 账号的三个 Go 窗口；本插件的差异在于一次性展示全部已登录账号。
 Go 用量接口是 OpenCode 的内部接口，未来可能变化。
