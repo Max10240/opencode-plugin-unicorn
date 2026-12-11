@@ -31,7 +31,7 @@ export async function setupSessionRecord(context: PluginContext) {
   const root = resolveRoot(options.directory, projectDirectory)
   const manager = new SessionRecordManager(context, options, root)
 
-  const registrations = await Promise.all([
+  const settled = await Promise.allSettled([
     context.session.hook("prompt", (event) => {
       try {
         manager.onPrompt(event)
@@ -61,6 +61,43 @@ export async function setupSessionRecord(context: PluginContext) {
       }
     }),
   ])
+  const registrations = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []))
+  const failed = settled.find((result) => result.status === "rejected")
+  if (failed?.status === "rejected") {
+    await Promise.allSettled(registrations.map((item) => item.dispose()))
+    throw failed.reason
+  }
+
+  // WebSocket-transport models never reach http.request on success; their frames
+  // arrive here instead. Buffer each frame until the first response frame lands.
+  // These hooks are optional: on a host without them, HTTP recording still works.
+  const wsSettled = await Promise.allSettled([
+    context.session.hook("experimental.ws.handshake", (event) => {
+      try {
+        manager.onWsHandshake(event)
+      } catch (error) {
+        warn("ws handshake hook", error)
+      }
+    }),
+    context.session.hook("experimental.ws.send", async (event) => {
+      try {
+        await manager.onWsSend(event)
+      } catch (error) {
+        warn("ws send hook", error)
+      }
+    }),
+    context.session.hook("experimental.ws.receive", async (event) => {
+      try {
+        await manager.onWsReceive(event)
+      } catch (error) {
+        warn("ws receive hook", error)
+      }
+    }),
+  ])
+  for (const result of wsSettled) {
+    if (result.status === "fulfilled") registrations.push(result.value)
+    else warn("websocket hook registration", result.reason)
+  }
 
   const registration = await context.rpc.register(SessionRecordRpc, {
     start: async (raw, request) => {

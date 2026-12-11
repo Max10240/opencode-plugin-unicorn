@@ -185,6 +185,103 @@ test("remembers a custom output root across manager restarts", async () => {
   await managerB.shutdown()
 })
 
+test("records a websocket frame on first receive and discards it on http fallback", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "session-record-test-"))
+  const project = await mkdtemp(path.join(os.tmpdir(), "session-record-project-"))
+  roots.push(root, project)
+  const manager = new SessionRecordManager(fakeContext(project), resolveOptions({ enabled: true }), root)
+  const started = await manager.start({ sessionID: "ses_ws" })
+
+  const frame = JSON.stringify({ type: "response.create", model: "test-model", input: [{ role: "user", content: "hello ws" }] })
+  manager.onWsHandshake({ sessionID: "ses_ws", url: "wss://example.test/v1/responses", headers: { authorization: "Bearer secret" } } as any)
+  manager.onContext({ sessionID: "ses_ws", messages: [user("msg_1", "hello ws")] } as any)
+  manager.onWsSend({ sessionID: "ses_ws", kind: "primary", agent: "build", model: { providerID: "openai", id: "test-model" }, frame } as any)
+  await manager.onWsReceive({ sessionID: "ses_ws" } as any)
+
+  let lines = (await readFile(path.join(started.path, "requests.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toMatchObject({ seq: 1, kind: "primary", chain: "primary", mode: "full", transport: "websocket", protocol: "openai-responses", method: "WS" })
+  expect(lines[0].url).toBe("wss://example.test/v1/responses")
+  expect(lines[0].headers.authorization).toBe("[REDACTED]")
+  const body = await readFile(path.join(started.path, lines[0].machine), "utf8")
+  expect(body).toBe(frame)
+
+  // A frame that never gets a response is superseded by the HTTP fallback for the same call.
+  const frame2 = JSON.stringify({ type: "response.create", model: "test-model", input: [{ role: "user", content: "fallback" }] })
+  manager.onContext({ sessionID: "ses_ws", messages: [user("msg_1", "hello ws"), assistant("msg_2", "hi"), user("msg_3", "fallback")] } as any)
+  manager.onWsSend({ sessionID: "ses_ws", kind: "primary", agent: "build", model: { providerID: "openai", id: "test-model" }, frame: frame2 } as any)
+  await manager.onHttpRequest(event("ses_ws", "primary", JSON.stringify({ model: "test-model", messages: [{ role: "user", content: "fallback" }] })))
+
+  lines = (await readFile(path.join(started.path, "requests.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  expect(lines).toHaveLength(2)
+  expect(lines[1]).toMatchObject({ seq: 2, transport: "http", mode: "delta", base: 1 })
+  await manager.shutdown()
+})
+
+test("a concurrent title request does not discard a buffered websocket frame", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "session-record-test-"))
+  const project = await mkdtemp(path.join(os.tmpdir(), "session-record-project-"))
+  roots.push(root, project)
+  const manager = new SessionRecordManager(fakeContext(project), resolveOptions({ enabled: true }), root)
+  const started = await manager.start({ sessionID: "ses_ws_title" })
+
+  manager.onWsHandshake({ sessionID: "ses_ws_title", url: "wss://example.test/v1/responses?key=secret", headers: {} } as any)
+  manager.onContext({ sessionID: "ses_ws_title", messages: [user("msg_1", "hello ws")] } as any)
+  manager.onWsSend({
+    sessionID: "ses_ws_title",
+    kind: "primary",
+    agent: "build",
+    model: { providerID: "openai", id: "test-model" },
+    frame: JSON.stringify({ type: "response.create", input: [{ role: "user", content: "hello ws" }] }),
+  } as any)
+  // Title generation runs on its own fiber and can land while the frame awaits a response.
+  await manager.onHttpRequest(event("ses_ws_title", "title", JSON.stringify({ messages: [user("msg_1", "hello ws")] })))
+  await manager.onWsReceive({ sessionID: "ses_ws_title" } as any)
+
+  const lines = (await readFile(path.join(started.path, "requests.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  expect(lines.map((line) => line.kind)).toEqual(["title", "primary"])
+  expect(lines[1]).toMatchObject({ transport: "websocket", mode: "full" })
+  expect(lines[1].url).toBe("wss://example.test/v1/responses?key=%5BREDACTED%5D")
+  await manager.shutdown()
+})
+
+test("records both frames when an unanswered websocket send is retried", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "session-record-test-"))
+  const project = await mkdtemp(path.join(os.tmpdir(), "session-record-project-"))
+  roots.push(root, project)
+  const manager = new SessionRecordManager(fakeContext(project), resolveOptions({ enabled: true }), root)
+  const started = await manager.start({ sessionID: "ses_ws_retry" })
+
+  const messages = [user("msg_1", "hello ws")]
+  manager.onWsHandshake({ sessionID: "ses_ws_retry", url: "wss://example.test/v1/responses", headers: {} } as any)
+  // First attempt: frame goes out, no response frame ever arrives (ambiguous delivery).
+  manager.onContext({ sessionID: "ses_ws_retry", messages } as any)
+  await manager.onWsSend({
+    sessionID: "ses_ws_retry",
+    kind: "primary",
+    agent: "build",
+    model: { providerID: "openai", id: "test-model" },
+    frame: JSON.stringify({ type: "response.create", input: [{ role: "user", content: "hello ws" }] }),
+  } as any)
+  // The runner retries the step from scratch: same context, new preparation, new frame.
+  manager.onContext({ sessionID: "ses_ws_retry", messages } as any)
+  await manager.onWsSend({
+    sessionID: "ses_ws_retry",
+    kind: "primary",
+    agent: "build",
+    model: { providerID: "openai", id: "test-model" },
+    frame: JSON.stringify({ type: "response.create", input: [{ role: "user", content: "hello ws" }] }),
+  } as any)
+  await manager.onWsReceive({ sessionID: "ses_ws_retry" } as any)
+  await manager.stop({ sessionID: "ses_ws_retry" })
+
+  const lines = (await readFile(path.join(started.path, "requests.jsonl"), "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  expect(lines).toHaveLength(2)
+  expect(lines[0]).toMatchObject({ seq: 1, transport: "websocket", mode: "full", reason: "first" })
+  // Identical retry: prefix extension, byte delta with an empty insert.
+  expect(lines[1]).toMatchObject({ seq: 2, transport: "websocket", mode: "delta", base: 1 })
+})
+
 test("a shared output root stays isolated between project locations", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "session-record-test-"))
   const projectA = await mkdtemp(path.join(os.tmpdir(), "session-record-project-a-"))

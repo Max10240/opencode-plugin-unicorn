@@ -348,3 +348,41 @@ test("marks an unfinished recording interrupted after a server restart", async (
     await rm(output, { recursive: true, force: true })
   }
 })
+
+test("a recording started from another activated location still captures the session", async () => {
+  const output = await mkdtemp(path.join(os.tmpdir(), "session-record-e2e-xloc-"))
+  const e2e = await createOpenCodeE2E({
+    plugin: "session-record",
+    pluginPackage: PACKAGE_ROOT,
+    pluginOptions: { directory: output },
+  })
+  try {
+    const otherDir = path.join(e2e.root, "other-project")
+    await mkdir(otherDir, { recursive: true })
+    e2e.proxy.mock.prependFixture({ match: { userMessage: "B_SEED" }, response: { content: "B_SEED_OK" } })
+    e2e.proxy.mock.prependFixture({ match: { userMessage: "A_PROMPT" }, response: { content: "A_PROMPT_OK" } })
+    const sessionA = await createSession(e2e, "Session-A")
+    const createdB = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "Session-B",
+      agent: "compaction-e2e",
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: otherDir },
+    })
+    await waitForRpc(e2e)
+    const rpcAt = async <T>(directory: string, method: string, input: unknown): Promise<T> => {
+      const result = await api<{ output?: T }>(e2e, `/api/rpc/${RPC}/${method}?location[directory]=${encodeURIComponent(directory)}`, { input })
+      return result.output as T
+    }
+    await waitFor(async () => {
+      try { await rpcAt(otherDir, "list", {}); return true } catch { return false }
+    }, "RPC unavailable at the other location")
+    await prompt(e2e, createdB.data.id, "B_SEED")
+    const started = await rpcAt<{ recording: Recording }>(otherDir, "start", { sessionID: sessionA })
+    await prompt(e2e, sessionA, "A_PROMPT")
+    const listed = await rpc<{ recordings: Recording[] }>(e2e, "list", { sessionID: sessionA })
+    expect(listed.recordings.find((item) => item.recordingID === started.recording.recordingID)?.calls).toBe(1)
+  } finally {
+    await e2e.close()
+    await rm(output, { recursive: true, force: true })
+  }
+})

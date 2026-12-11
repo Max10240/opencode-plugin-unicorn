@@ -148,3 +148,38 @@ test("the footer shows REC for the current recording", async () => {
     await rm(output, { recursive: true, force: true })
   }
 })
+
+test("panel recording captures a prompt typed in the TUI", async () => {
+  if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
+  const output = await mkdtemp(path.join(os.tmpdir(), "session-record-tui-typed-"))
+  const { e2e, sessionID } = await prepare(output)
+  try {
+    e2e.proxy.mock.prependFixture({ match: { userMessage: "TUI_TYPED" }, response: { content: "TUI_TYPED_OK" } })
+    const tui = await createTui(e2e, sessionID, "session-record-tui-typed", { width: 160, height: 48 })
+    try {
+      await settle(tui)
+      await openPanel(tui)
+      tui.send(["C-s"])
+      await tui.waitFor("Output directory", "ctrl+s did not open the output directory")
+      tui.send(["C-s"])
+      await waitFor(
+        async () => (await rpc<{ recordings: Recording[] }>(e2e, "list", { sessionID })).recordings.some((item) => item.active),
+        "the panel did not start a recording",
+      )
+      tui.send(["Escape"])
+      await tui.waitUntil(() => !panelOpen(tui), "panel did not close", 10_000)
+      tui.type("TUI_TYPED")
+      tui.send(["Enter"])
+      await tui.waitFor("TUI_TYPED_OK", "typed prompt did not complete", 30_000)
+      await waitFor(
+        async () => (await rpc<{ recordings: Recording[] }>(e2e, "list", { sessionID })).recordings.some((item) => item.calls >= 1),
+        "the typed prompt was not captured",
+      )
+    } finally {
+      tui.close()
+    }
+  } finally {
+    await e2e.close()
+    await rm(output, { recursive: true, force: true })
+  }
+})

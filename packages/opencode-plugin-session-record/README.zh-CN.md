@@ -15,6 +15,7 @@ OpenCode 每个模型 step 都会构造一条新的 provider 请求。这个插�
 - 每条增量同时保存 canonical JSON 的 unified diff，便于人查看。
 - compaction、`title`、`generate` 请求单独记录，不会污染 primary 的 diff 链。
 - 不录 response，不录子代理 session。
+- WebSocket 传输的模型（原生 OpenAI/xAI 默认）会从出站帧录制，索引里标记为 `transport: "websocket"`；HTTP 记录标记为 `transport: "http"`。
 - header 中的凭据统一写成 `[REDACTED]`。
 
 ## 安装
@@ -155,6 +156,7 @@ curl -sS -X POST 'http://127.0.0.1:4096/api/rpc/max10240.session-record/start' \
 ## 说明
 
 - 每个 session 同时只允许一个 active 录制；历史录制不限。
+- 如果面板提示 server 插件未加载，说明当前运行的 OpenCode server 早于该插件（或该 location 在插件加入前已激活）。更新 Unicorn 后重启 OpenCode 让 server 重新加载。
 - 重启时未完成的录制会显示为 `interrupted`，不会自动续录。
 - 不允许删除 active 录制，先停止再删。
 - 录制默认保存在临时目录；可用 `directory` 或开始面板指定其他根目录。自定义根目录会按项目记住，重启后仍能列出。
