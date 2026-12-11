@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@max10240/opencode-plugin-session-record",
-  "version": "1.0.59",
+  "version": "1.0.60",
   "description": "Record every model request for an OpenCode session and inspect the transcript diffs",
   "type": "module",
   "exports": {
