@@ -27,7 +27,6 @@ export type CmuxNotifyOptions = {
   readonly title: string
   readonly target: CmuxNotifyTarget
   readonly desktop: boolean
-  readonly notifySubagents: boolean
   readonly includeError: boolean
   readonly includeSessionTitle: boolean
   readonly binary: string
@@ -54,7 +53,6 @@ export function parseCmuxNotifyOptions(raw: Readonly<Record<string, unknown>> = 
     title: readText(raw.title, "title", "OpenCode"),
     target: readTarget(raw.target),
     desktop: readBoolean(raw.desktop, "desktop", true),
-    notifySubagents: readBoolean(raw.notifySubagents, "notifySubagents", false),
     includeError: readBoolean(raw.includeError, "includeError", true),
     includeSessionTitle: readBoolean(raw.includeSessionTitle, "includeSessionTitle", true),
     binary: readText(raw.binary, "binary", "cmux"),

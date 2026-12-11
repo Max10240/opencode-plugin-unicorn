@@ -673,9 +673,10 @@ test.serial("can post success before background work drains when configured", as
   }
 })
 
-test.serial("notifies for subagent child sessions when enabled", async () => {
+test.serial("never notifies for a subagent child session", async () => {
   const harness = await createHarness({
     env: { CMUX_WORKSPACE_ID: "workspace-subagents" },
+    // A legacy opt-in must not resurrect child notifications: subagents are excluded outright.
     pluginOptions: { notifySubagents: true },
   })
   try {
@@ -703,12 +704,10 @@ test.serial("notifies for subagent child sessions when enabled", async () => {
       response: { content: "CHILD_ONLY_DONE" },
     })
     await prompt(harness.e2e, sessionID, "E2E_CMUX_SUBAGENTS")
-    await waitFor(
-      async () => (await readNotifications(harness.log)).length >= 2,
-      "parent and child notifications were not both posted",
-      35_000,
-    )
-    expect(await readNotifications(harness.log)).toHaveLength(2)
+    // The child finishes first; only the parent's completion may notify, exactly once.
+    await waitForNotification(harness.log, "Cmux-Subagents-E2E", "parent notification was not posted", 35_000)
+    expect(await readNotifications(harness.log)).toHaveLength(1)
+    expect((await notificationsFor(harness.log, "Cmux-Subagents-E2E"))[0]?.["--workspace"]).toBe("workspace-subagents")
   } finally {
     await harness.close()
   }

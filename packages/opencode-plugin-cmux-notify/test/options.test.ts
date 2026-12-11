@@ -23,7 +23,6 @@ test("uses safe defaults", () => {
   expect(options.title).toBe("OpenCode")
   expect(options.target).toBe("surface")
   expect(options.desktop).toBe(true)
-  expect(options.notifySubagents).toBe(false)
   expect(options.includeError).toBe(true)
   expect(options.includeSessionTitle).toBe(true)
   expect(options.binary).toBe("cmux")
@@ -50,7 +49,6 @@ test("parses overrides", () => {
     title: "  My OpenCode  ",
     target: "surface",
     desktop: false,
-    notifySubagents: true,
     includeError: false,
     includeSessionTitle: false,
     binary: " /opt/cmux ",
@@ -67,7 +65,6 @@ test("parses overrides", () => {
   expect(options.title).toBe("My OpenCode")
   expect(options.target).toBe("surface")
   expect(options.desktop).toBe(false)
-  expect(options.notifySubagents).toBe(true)
   expect(options.includeError).toBe(false)
   expect(options.includeSessionTitle).toBe(false)
   expect(options.binary).toBe("/opt/cmux")

@@ -91,7 +91,9 @@ export async function setupCmuxNotify(context: PluginContext) {
     const info = await sessionInfo(sessionID)
     if (info === undefined) return false
     if (!ownsSession(context.location, info)) return false
-    if (!options.notifySubagents && info.parentID !== undefined) return false
+    // Subagent (child) sessions never notify for their own turns; the parent's notification
+    // still waits for them to drain.
+    if (info.parentID != null) return false
     if (fallback === undefined && !(await hasTarget(sessionID, info))) return false
     return true
   }
@@ -132,6 +134,8 @@ export async function setupCmuxNotify(context: PluginContext) {
   const send = async (sessionID: string, body: string): Promise<void> => {
     const info = await sessionInfo(sessionID)
     if (info === undefined || !ownsSession(context.location, info)) return
+    // Final choke point: a subagent session must never reach cmux, however it got here.
+    if (info.parentID != null) return
     const target = await resolveSessionTarget(sessionID, info)
     if (target === undefined) return
     const result = await notifyCmux({
@@ -246,6 +250,13 @@ export async function setupCmuxNotify(context: PluginContext) {
               ? Math.floor(value.pid)
               : undefined
           const current = value.current !== false
+          // Subagent sessions are never notification targets, so do not store them either;
+          // otherwise they could occupy the slot or serve as same-project fallbacks.
+          if (info.parentID != null) {
+            tuiTargets.clear(value.sessionID)
+            await projectTargets.clear(value.sessionID)
+            return { registered: false }
+          }
           const existing = (await projectTargets.get(value.sessionID)) ?? tuiTargets.get(value.sessionID)
           // A TUI that only showed this Session earlier must not steal it back from the TUI that
           // displays it now; its own refreshes still update its target.
@@ -423,7 +434,7 @@ async function seed(context: PluginContext, controller: CmuxNotifyController, op
     })
     for (const info of page.data) {
       if (!ownsSession(context.location, info)) continue
-      if (!options.notifySubagents && info.parentID !== undefined) continue
+      if (info.parentID != null) continue
       if (!isBusy(info)) continue
       void controller.seed(info.id)
     }
