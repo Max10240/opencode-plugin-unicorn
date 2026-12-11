@@ -1,1 +1,1 @@
-export { default, setupCmuxNotifyTui, syncTuiTargets } from "./src/tui.js"
+export { default, setupCmuxNotifyTui } from "./src/tui.js"

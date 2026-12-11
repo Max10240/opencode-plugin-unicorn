@@ -1,9 +1,9 @@
-export const DEFAULT_TUI_TARGET_TTL_MS = 90_000
-
 export type TuiTarget = {
   readonly workspace: string
   readonly surface?: string
   readonly pid?: number
+  /** Whether the registering TUI displays this Session right now, not just earlier. */
+  readonly current: boolean
   readonly at: number
 }
 
@@ -11,6 +11,7 @@ export type TuiTargetRegistration = {
   readonly workspace: string
   readonly surface?: string
   readonly pid?: number
+  readonly current?: boolean
 }
 
 export type TuiTargetEntry = TuiTarget & {
@@ -18,7 +19,6 @@ export type TuiTargetEntry = TuiTarget & {
 }
 
 export type TuiTargetStoreOptions = {
-  readonly ttlMs?: number
   readonly now?: () => number
   readonly alive?: (pid: number) => boolean
 }
@@ -30,12 +30,10 @@ export type TuiTargetStoreOptions = {
  */
 export class TuiTargetStore {
   private readonly targets = new Map<string, TuiTarget>()
-  private readonly ttlMs: number
   private readonly now: () => number
   private readonly alive: (pid: number) => boolean
 
   constructor(options: TuiTargetStoreOptions = {}) {
-    this.ttlMs = options.ttlMs ?? DEFAULT_TUI_TARGET_TTL_MS
     this.now = options.now ?? (() => Date.now())
     this.alive = options.alive ?? defaultPidAlive
   }
@@ -45,6 +43,7 @@ export class TuiTargetStore {
       workspace: input.workspace,
       ...(input.surface === undefined ? {} : { surface: input.surface }),
       ...(input.pid === undefined ? {} : { pid: input.pid }),
+      current: input.current ?? true,
       at: this.now(),
     }
     this.targets.set(sessionID, target)
@@ -54,7 +53,7 @@ export class TuiTargetStore {
   get(sessionID: string): TuiTarget | undefined {
     const target = this.targets.get(sessionID)
     if (target === undefined) return undefined
-    if (this.fresh(target)) return target
+    if (this.live(target)) return target
     this.targets.delete(sessionID)
     return undefined
   }
@@ -68,10 +67,9 @@ export class TuiTargetStore {
   }
 
   list(): TuiTargetEntry[] {
-    const now = this.now()
     const entries: TuiTargetEntry[] = []
     for (const [sessionID, target] of this.targets) {
-      if (!this.freshAt(target, now)) {
+      if (!this.live(target)) {
         this.targets.delete(sessionID)
         continue
       }
@@ -80,14 +78,8 @@ export class TuiTargetStore {
     return entries
   }
 
-  private fresh(target: TuiTarget): boolean {
-    return this.freshAt(target, this.now())
-  }
-
-  private freshAt(target: TuiTarget, now: number): boolean {
-    if (now - target.at > this.ttlMs) return false
-    if (target.pid !== undefined && !this.alive(target.pid)) return false
-    return true
+  private live(target: TuiTarget): boolean {
+    return target.pid === undefined || this.alive(target.pid)
   }
 }
 

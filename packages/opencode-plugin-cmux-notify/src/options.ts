@@ -30,8 +30,6 @@ export type CmuxNotifyOptions = {
   readonly notifySubagents: boolean
   readonly includeError: boolean
   readonly includeSessionTitle: boolean
-  readonly workspace?: string
-  readonly surface?: string
   readonly binary: string
   readonly timeoutMs: number
 }
@@ -43,8 +41,6 @@ export function cmuxNotifyEnabled(raw: Readonly<Record<string, unknown>> = {}): 
 }
 
 export function parseCmuxNotifyOptions(raw: Readonly<Record<string, unknown>> = {}): CmuxNotifyOptions {
-  const workspace = readOptionalText(raw.workspace, "workspace")
-  const surface = readOptionalText(raw.surface, "surface")
   return {
     enabled: cmuxNotifyEnabled(raw),
     notifyOnSuccess: readBoolean(raw.notifyOnSuccess, "notifyOnSuccess", true),
@@ -61,8 +57,6 @@ export function parseCmuxNotifyOptions(raw: Readonly<Record<string, unknown>> = 
     notifySubagents: readBoolean(raw.notifySubagents, "notifySubagents", false),
     includeError: readBoolean(raw.includeError, "includeError", true),
     includeSessionTitle: readBoolean(raw.includeSessionTitle, "includeSessionTitle", true),
-    ...(workspace === undefined ? {} : { workspace }),
-    ...(surface === undefined ? {} : { surface }),
     binary: readText(raw.binary, "binary", "cmux"),
     timeoutMs: readInteger(raw.timeoutMs, "timeoutMs", MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
   }
@@ -84,12 +78,6 @@ function readInteger(raw: unknown, name: string, min: number, max: number, fallb
 
 function readText(raw: unknown, name: string, fallback: string): string {
   if (raw === undefined) return fallback
-  if (typeof raw !== "string" || !raw.trim()) throw new Error(`${name} must be a non-empty string`)
-  return raw.trim()
-}
-
-function readOptionalText(raw: unknown, name: string): string | undefined {
-  if (raw === undefined) return undefined
   if (typeof raw !== "string" || !raw.trim()) throw new Error(`${name} must be a non-empty string`)
   return raw.trim()
 }

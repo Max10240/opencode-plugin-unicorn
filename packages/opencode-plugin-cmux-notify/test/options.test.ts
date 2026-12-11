@@ -26,8 +26,6 @@ test("uses safe defaults", () => {
   expect(options.notifySubagents).toBe(false)
   expect(options.includeError).toBe(true)
   expect(options.includeSessionTitle).toBe(true)
-  expect(options.workspace).toBeUndefined()
-  expect(options.surface).toBeUndefined()
   expect(options.binary).toBe("cmux")
   expect(options.timeoutMs).toBe(DEFAULT_TIMEOUT_MS)
 })
@@ -55,8 +53,6 @@ test("parses overrides", () => {
     notifySubagents: true,
     includeError: false,
     includeSessionTitle: false,
-    workspace: " workspace-1 ",
-    surface: " surface-1 ",
     binary: " /opt/cmux ",
     timeoutMs: 3_000,
   })
@@ -74,8 +70,6 @@ test("parses overrides", () => {
   expect(options.notifySubagents).toBe(true)
   expect(options.includeError).toBe(false)
   expect(options.includeSessionTitle).toBe(false)
-  expect(options.workspace).toBe("workspace-1")
-  expect(options.surface).toBe("surface-1")
   expect(options.binary).toBe("/opt/cmux")
   expect(options.timeoutMs).toBe(3_000)
 })
@@ -88,6 +82,5 @@ test("rejects invalid values", () => {
   expect(() => parseCmuxNotifyOptions({ interruptReasons: ["unknown"] })).toThrow()
   expect(() => parseCmuxNotifyOptions({ target: "window" })).toThrow()
   expect(() => parseCmuxNotifyOptions({ title: " " })).toThrow()
-  expect(() => parseCmuxNotifyOptions({ workspace: "" })).toThrow()
   expect(() => parseCmuxNotifyOptions({ notifyOnSuccess: "yes" })).toThrow()
 })

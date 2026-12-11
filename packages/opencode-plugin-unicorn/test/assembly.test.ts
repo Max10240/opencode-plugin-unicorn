@@ -147,43 +147,49 @@ test("Unicorn wires the dead loop through its feature gate", async () => {
 })
 
 test("Unicorn wires cmux notify through its independent feature gate", async () => {
-  for (const enabled of [false, true]) {
-    let hooks = 0
-    const context = {
-      options: {
-        features: {
-          recommendedOpencodeConfig: false,
-          sessionRecord: false,
-          sendMessageAcrossSessions: false,
-          imageGen: false,
-          notepad: false,
-          showImg: false,
-          opencodeGoUsage: false,
-          sensitiveEncrypt: false,
-          sensitiveProtection: false,
-          delayedQueue: false,
-          infiniteLoop: false,
-          cmuxNotify: enabled,
+  const previous = process.env.CMUX_WORKSPACE_ID
+  process.env.CMUX_WORKSPACE_ID = "workspace-unicorn-test"
+  try {
+    for (const enabled of [false, true]) {
+      let hooks = 0
+      const context = {
+        options: {
+          features: {
+            recommendedOpencodeConfig: false,
+            sessionRecord: false,
+            sendMessageAcrossSessions: false,
+            imageGen: false,
+            notepad: false,
+            showImg: false,
+            opencodeGoUsage: false,
+            sensitiveEncrypt: false,
+            sensitiveProtection: false,
+            delayedQueue: false,
+            infiniteLoop: false,
+            cmuxNotify: enabled,
+          },
         },
-        cmuxNotify: { workspace: "workspace-unicorn-test" },
-      },
-      location: { directory: "/repo", workspaceID: "workspace-unicorn-test" },
-      session: {
-        hook: async () => {
-          hooks++
-          return { dispose: async () => { hooks-- } }
+        location: { directory: "/repo", workspaceID: "workspace-unicorn-test" },
+        session: {
+          hook: async () => {
+            hooks++
+            return { dispose: async () => { hooks-- } }
+          },
+          list: async () => ({ data: [], cursor: undefined }),
         },
-        list: async () => ({ data: [], cursor: undefined }),
-      },
-      event: {
-        subscribe: async function* () {},
-      },
-      rpc: { register: async () => ({ dispose: async () => {} }) },
-    } as unknown as Context
-    const cleanup = await unicorn.setup(context)
-    expect(hooks).toBe(enabled ? 2 : 0)
-    if (cleanup) await cleanup()
-    expect(hooks).toBe(0)
+        event: {
+          subscribe: async function* () {},
+        },
+        rpc: { register: async () => ({ dispose: async () => {} }) },
+      } as unknown as Context
+      const cleanup = await unicorn.setup(context)
+      expect(hooks).toBe(enabled ? 2 : 0)
+      if (cleanup) await cleanup()
+      expect(hooks).toBe(0)
+    }
+  } finally {
+    if (previous === undefined) delete process.env.CMUX_WORKSPACE_ID
+    else process.env.CMUX_WORKSPACE_ID = previous
   }
 })
 

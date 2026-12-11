@@ -66,8 +66,6 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
     "notifySubagents": false,
     "includeError": true,
     "includeSessionTitle": true,
-    "workspace": "4A09C9B6-72C9-40FF-9A67-13DF849437A3",
-    "surface": "DCDA6E5E-18DA-4984-A8A5-B8EEDC4FD247",
     "binary": "cmux",
     "timeoutMs": 5000
   },
@@ -75,8 +73,6 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 }
 ```
 
-- `workspace` / `surface`：显式指定 cmux 目标，优先级最高。省略时先用 TUI 注册的目标，再用 `cmux current --json`，
-  最后退回 OpenCode 服务进程的 `CMUX_*` 环境。
 - `target`：`surface`（默认）挂到 TUI 的 surface/pane；`workspace` 改为只发送 Workspace 级通知。
 - `interruptReasons`：默认不包含 `shutdown`，因为重启会继续这一轮。需要时加入 `shutdown`。
 - `waitForBackground`：设为 `false` 时，idle 边界立即发送成功通知，不等待后台任务。
@@ -92,16 +88,22 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 
 每条通知按以下顺序确定目标：
 
-1. 显式配置的 `workspace` / `surface`；
-2. TUI 注册的目标（TUI 自己的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`）；
+1. TUI 注册的目标（TUI 自己的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID`）；
+2. 同项目其它 Session 的 cmux tab：当前正在显示该 Session 的 TUI 优先于只是访问过它的 TUI，其次优先同 worktree，
+   最后取最近登记；
 3. 从 `cmux current --json` 读取该 Session 的位置（`agents[].session_id` -> `projections[].workspace_id` /
    `panel_id`）；
 4. OpenCode 服务进程的 `CMUX_WORKSPACE_ID` / `CMUX_SURFACE_ID` 环境。
 
-TUI 入口在每个 TUI 进程内运行，在 TUI 打开、切换 Session、server 重连时立即注册当前显示的 Session，并有 30 秒
-一次的安全刷新；切换 Session 会立刻清除上一个目标。它只注册，不发通知，server 统一发送，因此不会重复。注册有效期
-90 秒，且只在 TUI pid 存活时有效。TUI 关闭或清除注册后，回退到 `cmux current`，再回退到 server 环境；headless
-运行直接使用这些兜底。
+TUI 入口在每个 TUI 进程内运行，登记该进程展示过的所有 Session：启动时的那个、之后切换到的每一个，以及 server
+重连或 server 插件重载后的重新登记。切换 Session 不会清除上一个目标，因此后台 tab 完成的任务仍然通知到这个 pane，
+而不是回退到 service。Session tab 在项目内跨 TUI 共享，因此登记跟随每个 TUI 自己的路由，而不是 tab 列表。当前正在
+显示某个 Session 的 TUI 优先于只是访问过它的 TUI。Session 被删除、移出目录或 TUI 关闭时清除对应目标。它只注册，
+不发通知，server 统一发送，因此不会重复。目标会一直保留，直到 TUI 清除、Session 被删除或移出目录，或 TUI 进程
+退出。登记失败会退避重试，没有定时刷新。清除注册后回退到 `cmux current`，再回退到 server 环境；headless 运行直接
+使用这些兜底。
+
+没有 cmux 环境且没有显式配置时，server 插件不安装 hook、不订阅事件，只注册 RPC；首次收到 TUI 注册后才激活。
 
 默认 `binary: "cmux"` 在服务 PATH 中没有桌面版 `bin` 时，也会回退到 `CMUX_BUNDLED_CLI_PATH`。
 

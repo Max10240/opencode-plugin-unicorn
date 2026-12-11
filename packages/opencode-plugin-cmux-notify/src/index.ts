@@ -7,14 +7,17 @@ import {
   parseCmuxNotifyOptions,
   type CmuxNotifyOptions,
 } from "./options.js"
+import { ProjectTargetRegistry, type TargetStorage } from "./registry.js"
 import { cmuxBinary, isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "./session.js"
 import { CmuxNotifyRpc } from "./rpc.js"
-import { DEFAULT_TUI_TARGET_TTL_MS, TuiTargetStore } from "./targets.js"
+import { TuiTargetStore } from "./targets.js"
 
-type PluginContext = Pick<Context, "options" | "session" | "event" | "location" | "rpc">
+type PluginContext = Pick<Context, "options" | "session" | "event" | "location" | "rpc" | "storage">
 
 type SessionInfo = Awaited<ReturnType<Context["session"]["get"]>>
 type SessionError = { readonly type?: string; readonly message?: string }
+type HookRegistration = { dispose(): Promise<void> }
+type ActiveHooks = { readonly idle: HookRegistration; readonly prompt: HookRegistration; readonly abort: AbortController }
 
 const MAX_SEED_PAGES = 10
 const SEED_PAGE_SIZE = 200
@@ -32,18 +35,24 @@ export async function setupCmuxNotify(context: PluginContext) {
     return async () => {}
   }
   if (!options.enabled || !cmuxNotifyEnabled(context.options)) return async () => {}
-  if (typeof context.session?.hook !== "function") {
+
+  const fallback = resolveCmuxTarget(options)
+  const rpcAvailable = typeof context.rpc?.register === "function"
+  // Without cmux and without RPC there is nothing to notify and nothing to register.
+  if (fallback === undefined && !rpcAvailable) return async () => {}
+  // With RPC but no cmux environment the plugin stays inert and only listens for a TUI that
+  // registers its own placement; hooks and events are installed on that first registration.
+  const lazy = fallback === undefined
+  if (!lazy && typeof context.session?.hook !== "function") {
     console.warn("Cmux notify disabled: the running OpenCode does not expose session hooks")
     return async () => {}
   }
 
-  const fallback = resolveCmuxTarget(options)
-  // No environment target is not an error: a TUI can register its own workspace/surface. Keep
-  // the plugin alive for that case when the server exposes RPC; otherwise there is nothing to do.
-  if (fallback === undefined && typeof context.rpc?.register !== "function") return async () => {}
   const binary = cmuxBinary(options.binary)
-  const explicit = options.workspace !== undefined || options.surface !== undefined
   const tuiTargets = new TuiTargetStore()
+  // Storage is shared by every location of a project and survives a location unloading, so a
+  // Session can fall back to another worktree's cmux tab instead of the service environment.
+  const projectTargets = new ProjectTargetRegistry(context.storage as TargetStorage | undefined)
 
   let lastWarningAt = 0
   const warn = (text: string) => {
@@ -61,29 +70,46 @@ export async function setupCmuxNotify(context: PluginContext) {
     }
   }
 
+  const resolved = (target: { readonly workspace: string; readonly surface?: string }) => ({
+    workspace: target.workspace,
+    ...(options.target === "surface" && target.surface !== undefined ? { surface: target.surface } : {}),
+  })
+
+  const hasTarget = async (sessionID: string, info: SessionInfo): Promise<boolean> => {
+    if ((await projectTargets.get(sessionID)) !== undefined) return true
+    if (tuiTargets.get(sessionID) !== undefined) return true
+    return (
+      (await projectTargets.sibling({
+        projectID: info.projectID,
+        exclude: sessionID,
+        directory: info.location.directory,
+      })) !== undefined
+    )
+  }
+
   const shouldNotify = async (sessionID: string): Promise<boolean> => {
-    if (fallback === undefined && tuiTargets.get(sessionID) === undefined) return false
     const info = await sessionInfo(sessionID)
     if (info === undefined) return false
     if (!ownsSession(context.location, info)) return false
     if (!options.notifySubagents && info.parentID !== undefined) return false
+    if (fallback === undefined && !(await hasTarget(sessionID, info))) return false
     return true
   }
 
   /**
-   * A shared OpenCode server keeps the cmux environment of the process that started it. Resolve
-   * every Session through `cmux current --json` so two workspaces (or two panes) that share one
-   * server still notify their own placement. Explicit workspace/surface options stay authoritative.
+   * Resolution order: the Session's own TUI target, another cmux tab of the same project
+   * (preferring this worktree), `cmux current`, then the server environment. The same-project step
+   * keeps a notification inside the project instead of the service pane.
    */
-  const resolveSessionTarget = async (sessionID: string) => {
-    if (explicit) return fallback
-    const tui = tuiTargets.get(sessionID)
-    if (tui !== undefined) {
-      return {
-        workspace: tui.workspace,
-        ...(options.target === "surface" && tui.surface !== undefined ? { surface: tui.surface } : {}),
-      }
-    }
+  const resolveSessionTarget = async (sessionID: string, info: SessionInfo) => {
+    const own = (await projectTargets.get(sessionID)) ?? tuiTargets.get(sessionID)
+    if (own !== undefined) return resolved(own)
+    const sibling = await projectTargets.sibling({
+      projectID: info.projectID,
+      exclude: sessionID,
+      directory: info.location.directory,
+    })
+    if (sibling !== undefined) return resolved(sibling)
     const mapped = await resolveCmuxSessionTarget({
       binary,
       sessionID,
@@ -106,7 +132,7 @@ export async function setupCmuxNotify(context: PluginContext) {
   const send = async (sessionID: string, body: string): Promise<void> => {
     const info = await sessionInfo(sessionID)
     if (info === undefined || !ownsSession(context.location, info)) return
-    const target = await resolveSessionTarget(sessionID)
+    const target = await resolveSessionTarget(sessionID, info)
     if (target === undefined) return
     const result = await notifyCmux({
       binary,
@@ -147,12 +173,67 @@ export async function setupCmuxNotify(context: PluginContext) {
     onError: (error, sessionID) => console.warn(`Cmux notify failed for ${sessionID}: ${message(error)}`),
   })
 
+  let active: ActiveHooks | undefined
+  let starting: Promise<void> | undefined
+  let disposed = false
+
+  const install = async (): Promise<void> => {
+    let idleHook: HookRegistration | undefined
+    let promptHook: HookRegistration | undefined
+    try {
+      idleHook = await context.session.hook("experimental.idle", (event) => {
+        try {
+          void controller.onIdle(event.sessionID, event.background.map(toBackground)).catch((error) => {
+            console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
+          })
+        } catch (error) {
+          console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
+        }
+      })
+      promptHook = await context.session.hook("prompt", async (event) => {
+        try {
+          // Await the turn marker so a very fast first idle boundary cannot overtake it.
+          await controller.onPrompt(event.sessionID)
+        } catch (error) {
+          console.warn(`Cmux notify prompt handling failed for ${event.sessionID}: ${message(error)}`)
+        }
+      })
+      if (idleHook === undefined || promptHook === undefined) throw new Error("session hooks are unavailable")
+      const abort = new AbortController()
+      active = { idle: idleHook, prompt: promptHook, abort }
+      void watchEvents(context, controller, tuiTargets, projectTargets, abort.signal)
+      void seed(context, controller, options).catch((error) => {
+        console.warn(`Cmux notify could not seed running sessions: ${message(error)}`)
+      })
+    } catch (error) {
+      await idleHook?.dispose().catch(() => undefined)
+      await promptHook?.dispose().catch(() => undefined)
+      throw error
+    }
+  }
+
+  const activate = (): Promise<void> => {
+    if (disposed) return Promise.resolve()
+    if (active !== undefined) return Promise.resolve()
+    if (starting !== undefined) return starting
+    starting = install().finally(() => {
+      starting = undefined
+    })
+    return starting
+  }
+
   let rpcRegistration: { dispose: () => Promise<void> } | undefined
-  if (typeof context.rpc?.register === "function") {
+  if (rpcAvailable) {
     try {
       rpcRegistration = await context.rpc.register(CmuxNotifyRpc, {
         register: async (input, request) => {
-          const value = input as { sessionID: string; workspace: string; surface?: string; pid?: number }
+          const value = input as {
+            sessionID: string
+            workspace: string
+            surface?: string
+            pid?: number
+            current?: boolean
+          }
           const info = await sessionInfo(value.sessionID)
           if (info === undefined || !ownsSession(context.location, info)) {
             return request.error("invalid", "Session is not in this directory", {})
@@ -164,15 +245,35 @@ export async function setupCmuxNotify(context: PluginContext) {
             value.pid !== undefined && Number.isFinite(value.pid) && value.pid > 0
               ? Math.floor(value.pid)
               : undefined
+          const current = value.current !== false
+          const existing = (await projectTargets.get(value.sessionID)) ?? tuiTargets.get(value.sessionID)
+          // A TUI that only showed this Session earlier must not steal it back from the TUI that
+          // displays it now; its own refreshes still update its target.
+          if (!current && existing !== undefined && existing.current && existing.pid !== pid) {
+            return { registered: false }
+          }
           const target = tuiTargets.register(value.sessionID, {
             workspace,
             ...(surface ? { surface } : {}),
             ...(pid === undefined ? {} : { pid }),
+            current,
           })
-          return { registered: true, expiresAt: target.at + DEFAULT_TUI_TARGET_TTL_MS }
+          await projectTargets.set({
+            sessionID: value.sessionID,
+            projectID: info.projectID,
+            directory: info.location.directory,
+            ...target,
+          })
+          try {
+            await activate()
+          } catch (error) {
+            console.warn(`Cmux notify could not activate: ${message(error)}`)
+          }
+          return { registered: true }
         },
         clear: async (input) => {
           const value = input as { sessionID: string }
+          await projectTargets.clear(value.sessionID)
           return { cleared: tuiTargets.clear(value.sessionID) }
         },
         status: async () => ({ targets: tuiTargets.list() }),
@@ -182,56 +283,27 @@ export async function setupCmuxNotify(context: PluginContext) {
     }
   }
 
-  type HookRegistration = { dispose(): Promise<void> }
-  let idleHook: HookRegistration | undefined
-  let promptHook: HookRegistration | undefined
-  try {
-    idleHook = await context.session.hook("experimental.idle", (event) => {
-      try {
-        void controller.onIdle(event.sessionID, event.background.map(toBackground)).catch((error) => {
-          console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
-        })
-      } catch (error) {
-        console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
-      }
+  if (!lazy) {
+    await activate().catch((error) => {
+      console.warn(`Cmux notify disabled: ${message(error)}`)
     })
-    promptHook = await context.session.hook("prompt", async (event) => {
-      try {
-        // Await the turn marker so a very fast first idle boundary cannot overtake it.
-        await controller.onPrompt(event.sessionID)
-      } catch (error) {
-        console.warn(`Cmux notify prompt handling failed for ${event.sessionID}: ${message(error)}`)
-      }
-    })
-  } catch (error) {
-    if (idleHook) await idleHook.dispose().catch(() => undefined)
-    if (promptHook) await promptHook.dispose().catch(() => undefined)
-    controller.dispose()
-    await rpcRegistration?.dispose().catch(() => undefined)
-    console.warn(`Cmux notify disabled: ${message(error)}`)
-    return async () => {}
   }
-  if (idleHook === undefined || promptHook === undefined) {
-    await idleHook?.dispose().catch(() => undefined)
-    controller.dispose()
-    await rpcRegistration?.dispose().catch(() => undefined)
-    return async () => {}
-  }
-  const idle = idleHook
-  const prompt = promptHook
-
-  const abort = new AbortController()
-  void watchEvents(context, controller, tuiTargets, abort.signal)
-  void seed(context, controller, options).catch((error) => {
-    console.warn(`Cmux notify could not seed running sessions: ${message(error)}`)
-  })
 
   return async () => {
-    abort.abort()
+    disposed = true
     controller.dispose()
+    // An activation that started just before disposal may still finish; wait for it before
+    // disposing the hooks it installed.
+    await starting?.catch(() => undefined)
+    if (active !== undefined) {
+      active.abort.abort()
+      await active.idle.dispose().catch(() => undefined)
+      await active.prompt.dispose().catch(() => undefined)
+      active = undefined
+    }
+    // A location can unload while its TUI is still running; the registry entry stays valid and
+    // is removed by the TUI's clear, a session event, or the pid check.
     tuiTargets.clearAll()
-    await idle.dispose()
-    await prompt.dispose()
     await rpcRegistration?.dispose()
   }
 }
@@ -278,6 +350,7 @@ async function watchEvents(
   context: PluginContext,
   controller: CmuxNotifyController,
   tuiTargets: TuiTargetStore,
+  projectTargets: ProjectTargetRegistry,
   signal: AbortSignal,
 ) {
   try {
@@ -310,6 +383,7 @@ async function watchEvents(
         }
         if (type === "session.deleted") {
           tuiTargets.clear(sessionID)
+          void projectTargets.clear(sessionID)
           void controller.onSessionDeleted(sessionID)
           continue
         }
@@ -325,6 +399,7 @@ async function watchEvents(
               workspaceID !== context.location.workspaceID)
           if (movedAway) {
             tuiTargets.clear(sessionID)
+            void projectTargets.clear(sessionID)
             void controller.onSessionMoved(sessionID)
           }
         }
@@ -370,7 +445,5 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export default Plugin.define({
   id: "max10240.cmux-notify",
-  async setup(context) {
-    return setupCmuxNotify(context)
-  },
+  setup: (context) => setupCmuxNotify(context),
 })

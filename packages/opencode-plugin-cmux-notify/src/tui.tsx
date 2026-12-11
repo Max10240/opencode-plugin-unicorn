@@ -3,10 +3,9 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { createEffect, createRoot } from "solid-js"
 import { CmuxNotifyRpc } from "./rpc.js"
 
-/** Safety refresh only; route changes and reconnects register immediately. */
-const RECONCILE_MS = 30_000
-/** Retry cadence while the server plugin is not ready yet. */
+/** Retry cadence while the server plugin is not ready yet; this is failure backoff, not polling. */
 const RETRY_MS = 1_000
+const RETRY_MAX_MS = 30_000
 
 type TuiPlacement = {
   readonly workspace: string
@@ -32,6 +31,10 @@ export default Plugin.define({
 /**
  * Runs inside one TUI process. Its cmux environment is the only authoritative placement for the
  * pane/tab that actually displays the Session; the server's environment belongs to the service.
+ *
+ * Session tabs are shared across TUIs in a project, so the tab list cannot attribute a tab to one
+ * TUI. Registration therefore follows this process's own route: every Session this TUI has shown
+ * stays registered to its surface, so a turn finishing in a background tab still notifies here.
  */
 export function setupCmuxNotifyTui(
   context: Context,
@@ -50,13 +53,15 @@ export function setupCmuxNotifyTui(
     ...(surface ? { surface } : {}),
     pid: process.pid,
   }
-  const registered = new Set<string>()
-  let displayed: string | undefined
+  const owned = new Set<string>()
+  let currentSession: string | undefined
+  let pending: string[] = []
   let disposed = false
   let running = false
-  let pending: string | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
   let retryDelay = RETRY_MS
+
+  const rpc = () => context.client?.rpc?.(CmuxNotifyRpc)
 
   const clearRetry = () => {
     if (retry === undefined) return
@@ -64,98 +69,120 @@ export function setupCmuxNotifyTui(
     retry = undefined
   }
 
-  const schedule = (sessionID: string | undefined) => {
-    if (disposed || sessionID === undefined) return
-    pending = sessionID
-    if (running) return
-    running = true
-    void (async () => {
-      try {
-        while (!disposed && pending !== undefined) {
-          const target = pending
-          pending = undefined
-          try {
-            await syncTuiTargets(context, placement, target, registered)
-          } catch {
-            // The server plugin may not be loaded yet, the client may be reconnecting, or the
-            // Session is gone. Back off so a dead route cannot hammer the RPC.
-            if (!disposed) {
-              retry ??= setTimeout(() => {
-                retry = undefined
-                schedule(displayed)
-              }, retryDelay)
-              retry.unref?.()
-              retryDelay = Math.min(retryDelay * 2, RECONCILE_MS)
-            }
-            return
-          }
-          clearRetry()
-          retryDelay = RETRY_MS
+  const flush = async () => {
+    let failed = false
+    try {
+      while (!disposed && pending.length > 0) {
+        const sessionID = pending.shift()
+        if (sessionID === undefined || !owned.has(sessionID)) continue
+        const client = rpc()
+        if (!client) {
+          failed = true
+          break
         }
-      } finally {
-        running = false
+        try {
+          await client.register(
+            {
+              sessionID,
+              workspace: placement.workspace,
+              ...(placement.surface === undefined ? {} : { surface: placement.surface }),
+              ...(placement.pid === undefined ? {} : { pid: placement.pid }),
+              current: sessionID === currentSession,
+            },
+            { location: context.location },
+          )
+        } catch {
+          // The server plugin may not be ready, the client may be reconnecting, or the Session is
+          // gone. The backoff below re-registers everything owned once it works again.
+          failed = true
+        }
       }
-    })()
+    } finally {
+      running = false
+    }
+    if (disposed) return
+    if (failed) {
+      retry ??= setTimeout(() => {
+        retry = undefined
+        enqueue(owned)
+      }, retryDelay)
+      retry.unref?.()
+      retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS)
+      return
+    }
+    clearRetry()
+    retryDelay = RETRY_MS
   }
 
-  const route = context.ui?.router?.current()
-  if (route?.type === "session") displayed = route.sessionID
+  const schedule = () => {
+    if (disposed || running || pending.length === 0) return
+    running = true
+    void flush()
+  }
+
+  const enqueue = (sessionIDs: Iterable<string>) => {
+    if (disposed) return
+    for (const sessionID of sessionIDs) {
+      if (!owned.has(sessionID) || pending.includes(sessionID)) continue
+      pending.push(sessionID)
+    }
+    schedule()
+  }
+
+  const forget = (sessionID: string) => {
+    if (!owned.delete(sessionID)) return
+    pending = pending.filter((entry) => entry !== sessionID)
+    const client = rpc()
+    if (client) void client.clear({ sessionID }, { location: context.location }).catch(() => undefined)
+  }
 
   const stop = reactivity.root((dispose) => {
     // `router.current()` reads a Solid store, so this effect re-runs on every route change and
     // registers the new Session immediately instead of waiting for a poll.
     reactivity.effect(() => {
-      const current = context.ui?.router?.current()
-      if (current?.type === "session") displayed = current.sessionID
-      schedule(displayed)
+      const route = context.ui?.router?.current()
+      currentSession = route?.type === "session" ? route.sessionID : undefined
+      if (currentSession !== undefined) owned.add(currentSession)
+      // Refresh every owned Session so a switch both adds the new one and downgrades the previous
+      // one from current to visited.
+      enqueue(owned)
     })
     return dispose
   })
 
-  // A restarted server loses the in-memory target table; re-register as soon as it is back.
-  const offConnected = context.data?.on?.("server.connected", () => schedule(displayed)) ?? (() => {})
-
-  // Backstop for anything the events cannot see, such as a plugin hot reload on the server.
-  const timer = setInterval(() => schedule(displayed), RECONCILE_MS)
-  timer.unref?.()
+  // A restarted server loses the in-memory target table; re-register as soon as it is back or the
+  // server-side plugin is reloaded.
+  const offConnected = context.data?.on?.("server.connected", () => enqueue(owned)) ?? (() => {})
+  const offPlugin = context.data?.on?.("plugin.updated", () => enqueue(owned)) ?? (() => {})
+  const offDeleted =
+    context.data?.on?.("session.deleted", (event) => forget(event.data.sessionID)) ?? (() => {})
+  const offMoved =
+    context.data?.on?.("session.moved", (event) => {
+      const location = event.data.location
+      const directory = location?.directory
+      const workspaceID = location?.workspaceID
+      const movedAway =
+        (typeof directory === "string" && directory !== context.location?.directory) ||
+        (workspaceID !== undefined &&
+          context.location?.workspaceID !== undefined &&
+          workspaceID !== context.location.workspaceID)
+      if (movedAway) forget(event.data.sessionID)
+    }) ?? (() => {})
 
   return () => {
     disposed = true
-    clearInterval(timer)
     clearRetry()
     stop()
     offConnected()
-    const rpc = context.client?.rpc?.(CmuxNotifyRpc)
-    if (!rpc) return
-    for (const sessionID of registered) {
-      void rpc.clear({ sessionID }, { location: context.location }).catch(() => undefined)
+    offPlugin()
+    offDeleted()
+    offMoved()
+    const client = rpc()
+    if (!client) return
+    for (const sessionID of owned) {
+      void client.clear({ sessionID }, { location: context.location }).catch(() => undefined)
     }
-    registered.clear()
-  }
-}
-
-export async function syncTuiTargets(
-  context: Pick<Context, "client" | "location">,
-  placement: TuiPlacement,
-  sessionID: string,
-  registered: Set<string>,
-): Promise<void> {
-  const rpc = context.client?.rpc?.(CmuxNotifyRpc)
-  if (!rpc) return
-  await rpc.register(
-    {
-      sessionID,
-      workspace: placement.workspace,
-      ...(placement.surface === undefined ? {} : { surface: placement.surface }),
-      ...(placement.pid === undefined ? {} : { pid: placement.pid }),
-    },
-    { location: context.location },
-  )
-  registered.add(sessionID)
-
-  for (const other of [...registered]) {
-    if (other === sessionID) continue
-    registered.delete(other)
-    await rpc.clear({ sessionID: other }, { location: context.location })
+    owned.clear()
+    pending = []
   }
 }

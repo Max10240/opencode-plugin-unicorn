@@ -14,16 +14,11 @@ type SessionLocation = {
 
 /** Resolve the cmux notification destination without relying on a global "current workspace". */
 export function resolveCmuxTarget(
-  options: {
-    readonly target: "workspace" | "surface"
-    readonly workspace?: string
-    readonly surface?: string
-  },
+  options: { readonly target: "workspace" | "surface" },
   env: NodeJS.ProcessEnv = process.env,
 ): CmuxTarget | undefined {
-  const workspace = options.workspace ?? nonEmpty(env.CMUX_WORKSPACE_ID)
-  const configuredSurface = options.surface ?? nonEmpty(env.CMUX_SURFACE_ID)
-  const surface = options.target === "surface" ? configuredSurface : undefined
+  const workspace = nonEmpty(env.CMUX_WORKSPACE_ID)
+  const surface = options.target === "surface" ? nonEmpty(env.CMUX_SURFACE_ID) : undefined
   if (workspace === undefined && surface === undefined) return undefined
   return {
     ...(workspace === undefined ? {} : { workspace }),

@@ -14,15 +14,6 @@ test("resolves the surface target when requested", () => {
   })
 })
 
-test("explicit workspace and surface override the environment", () => {
-  expect(
-    resolveCmuxTarget(
-      { target: "surface", workspace: "configured-w", surface: "configured-s" },
-      { CMUX_WORKSPACE_ID: "env-w", CMUX_SURFACE_ID: "env-s" },
-    ),
-  ).toEqual({ workspace: "configured-w", surface: "configured-s" })
-})
-
 test("falls back to a workspace-only target when no surface is available", () => {
   expect(resolveCmuxTarget({ target: "surface" }, { CMUX_WORKSPACE_ID: "w1" })).toEqual({ workspace: "w1" })
 })
