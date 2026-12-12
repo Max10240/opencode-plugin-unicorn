@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import path from "node:path"
 import { createOpenCodeE2E } from "../packages/opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, prompt } from "../packages/opencode-plugin-show-img/test/e2e-utils.js"
-import { presets, seedConversation } from "./fixtures/conversation.js"
+import { seedConversation } from "./fixtures/conversation.js"
 
 setDefaultTimeout(180_000)
 
@@ -11,7 +11,7 @@ test("large fixture imports 240 turns with varied tools across compactions", asy
     pluginPackage: path.resolve(import.meta.dir, "../packages/opencode-plugin-unicorn/dist"),
   })
   try {
-    const fixture = await seedConversation(e2e, presets.large())
+    const fixture = await seedConversation(e2e, { prefix: "LARGE" })
     const exported = await api<any>(e2e, `/api/experimental/session/${fixture.sessionID}/export`)
     const users = exported.data.messages.filter((message: any) => message.type === "user" && String(message.text).startsWith("LARGE_USER_"))
     expect(users).toHaveLength(240)
@@ -55,7 +55,9 @@ test("default fixture mixes single-message and multi-step turns like real sessio
     const shows = messages.flatMap((message: any, messageIndex: number) =>
       (message.content ?? []).filter((part: any) => part.type === "tool" && part.name === "show_img_to_user")
         .map((part: any) => ({ message, messageIndex, part })))
-    expect(shows).toHaveLength(12)
+    // Judge-shape turns at 1,5,9,17,21 (13 is an aggregation turn) plus parallel turns
+    // at 3,7,11,15,19,23 all end in a show step.
+    expect(shows).toHaveLength(11)
     const firstShow = shows[0]!
     expect(firstShow.message.content.map((part: any) => part.type)).toEqual(["reasoning", "tool"])
     expect(firstShow.message.content[0].text).toBe("")
@@ -77,7 +79,7 @@ test("small fixture injects recalled history into the model request", async () =
     pluginPackage: path.resolve(import.meta.dir, "../packages/opencode-plugin-unicorn/dist"),
   })
   try {
-    const fixture = await seedConversation(e2e, presets.small())
+    const fixture = await seedConversation(e2e, { turns: 24, compactEvery: 12, imageAt: 10, prefix: "SMOKE" })
     await prompt(e2e, fixture.sessionID, "FIXTURE_PROBE")
     const request = e2e.proxy.requests
       .filter((entry) => entry.kind === "primary" && JSON.stringify(entry.messages).includes("FIXTURE_PROBE"))

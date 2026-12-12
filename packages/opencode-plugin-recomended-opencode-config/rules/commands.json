@@ -22,7 +22,7 @@
     "description": "Research and verify first; implement only after explicit approval"
   },
   "summary-for-me": {
-    "template": "Summarize all changes you made: simple, direct, and accurate. For each key flow, show before vs after, and include the structured data that changed where available."
+    "template": "Summarize all changes you made(uncommitted): simple, direct, and accurate. For each key flow, show before vs after, and include the structured data that changed where available."
   },
   "plan-your-summary-for-me": {
     "template": "Summarize all changes you will make: simple, direct, and accurate. For each key flow, show before vs after, and include the structured data that changed where available."
