@@ -5,28 +5,55 @@ export type PreviewEntry = PreviewReference & { key: string; groupKey: string; s
 type Message = { id: string; type: string; content?: readonly { type: string; id?: string; name?: string; text?: string; state?: unknown }[] }
 
 export function previewEntries(sessionID: string, messages: readonly Message[], revertID?: string): PreviewEntry[] {
-  return messages.flatMap((message) => {
+  return messages.flatMap((message, index) => {
     if (message.type !== "assistant" || (revertID && message.id >= revertID)) return []
+    let fallbacks: string[] | undefined
     return (message.content ?? []).flatMap((part): PreviewEntry[] => {
       if (part.type !== "tool") return []
       const state = part.state as { status?: unknown; metadata?: unknown } | undefined
       if (!part.id || !["show_img_to_user", "show_img", "image_gen"].includes(part.name ?? "") || state?.status !== "completed") return []
       const references = previewReferences(state.metadata)
       if (references.length === 0) return []
+      // Computed lazily: most assistant messages have no previews.
+      const resolved = fallbacks ??= fallbackAnchors(messages, index)
       const groupKey = `${sessionID}:${message.id}`
       const anchor = `session-part:${message.id}:${part.id}`
-      // Low verbosity groups tool rows into an activity summary, and grouped
-      // rows carry no id. The first row of an assistant message always keeps
-      // the message id, so it is the fallback anchor for every preview.
-      return references.map((reference, index) => ({
+      return references.map((reference, refIndex) => ({
         ...reference,
-        key: index === 0 ? `${groupKey}:${part.id}` : `${groupKey}:${part.id}#${index}`,
+        key: refIndex === 0 ? `${groupKey}:${part.id}` : `${groupKey}:${part.id}#${refIndex}`,
         groupKey,
         sessionID,
-        anchors: [anchor, message.id],
+        anchors: [anchor, ...resolved],
       }))
     })
   })
+}
+
+/**
+ * Fallback row ids, nearest first. Grouped rows carry no id, and a message id is
+ * only assigned to the first row that references it, so a tool in a later step of
+ * a multi-step turn (grouped with earlier steps) has neither anchor in the tree.
+ * Its neighbours in the same contiguous assistant run still have identifiable
+ * rows (their first text row or their assigned message row) near the group.
+ */
+function fallbackAnchors(messages: readonly Message[], index: number): string[] {
+  const own = messages[index]!
+  const anchors = [`session-part:${own.id}:text:0`, own.id]
+  let prev = true
+  let next = true
+  for (let d = 1; d <= 64 && (prev || next); d++) {
+    if (prev) {
+      const m = messages[index - d]
+      if (m?.type === "assistant") anchors.push(`session-part:${m.id}:text:0`, m.id)
+      else prev = false
+    }
+    if (next) {
+      const m = messages[index + d]
+      if (m?.type === "assistant") anchors.push(`session-part:${m.id}:text:0`, m.id)
+      else next = false
+    }
+  }
+  return anchors
 }
 
 export function previewAnchors(root: Renderable, entries: readonly PreviewEntry[]) {

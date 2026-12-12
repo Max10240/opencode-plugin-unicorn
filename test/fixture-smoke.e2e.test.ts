@@ -34,6 +34,44 @@ test("large fixture imports 240 turns with varied tools across compactions", asy
   }
 })
 
+test("default fixture mixes single-message and multi-step turns like real sessions", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../packages/opencode-plugin-unicorn/dist"),
+  })
+  try {
+    const fixture = await seedConversation(e2e, { turns: 24, compactEvery: 12, imageAt: 10, prefix: "STEPS" })
+    const exported = await api<any>(e2e, `/api/experimental/session/${fixture.sessionID}/export`)
+    const messages = exported.data.messages
+    const users = messages.filter((message: any) => message.type === "user" && String(message.text).startsWith("STEPS_USER_"))
+    expect(users).toHaveLength(24)
+
+    // Legacy shape survives on turn 0: one message, text first, varied tools.
+    const firstAssistant = messages[messages.indexOf(users[0]!) + 1]
+    expect(firstAssistant.type).toBe("assistant")
+    expect(firstAssistant.content[0].type).toBe("text")
+
+    // Multi-step turns (every fourth, offset by one) end in a show step whose own
+    // message carries only empty reasoning + the tool; the step before it is the read.
+    const shows = messages.flatMap((message: any, messageIndex: number) =>
+      (message.content ?? []).filter((part: any) => part.type === "tool" && part.name === "show_img_to_user")
+        .map((part: any) => ({ message, messageIndex, part })))
+    expect(shows).toHaveLength(12)
+    const firstShow = shows[0]!
+    expect(firstShow.message.content.map((part: any) => part.type)).toEqual(["reasoning", "tool"])
+    expect(firstShow.message.content[0].text).toBe("")
+    expect(messages[firstShow.messageIndex - 1].content.at(-1).name).toBe("read")
+    const firstStep = messages[firstShow.messageIndex - 2]
+    expect(firstStep.content.map((part: any) => part.type)).toEqual(["reasoning", "text", "tool"])
+    expect(firstStep.content[2].name).toBe("shell")
+
+    // Instruction-load synthetics and interrupted steps appear in the mix.
+    expect(messages.some((message: any) => message.type === "synthetic")).toBe(true)
+    expect(messages.some((message: any) => message.type === "assistant" && message.finish === "error")).toBe(true)
+  } finally {
+    await e2e.close()
+  }
+})
+
 test("small fixture injects recalled history into the model request", async () => {
   const e2e = await createOpenCodeE2E({
     pluginPackage: path.resolve(import.meta.dir, "../packages/opencode-plugin-unicorn/dist"),

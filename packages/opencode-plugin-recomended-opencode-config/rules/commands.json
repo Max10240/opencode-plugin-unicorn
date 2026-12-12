@@ -45,5 +45,8 @@
   },
   "summary-in-one-line": {
     "template": "Summarize everything you just said in one sentence, or a few at most. Keep it simple, direct, and clear, and leave out nothing important."
+  },
+  "answer-first": {
+    "template": "$ARGUMENTS\n\n---\n\nAnswer my question first. Take no action until I confirm."
   }
 }

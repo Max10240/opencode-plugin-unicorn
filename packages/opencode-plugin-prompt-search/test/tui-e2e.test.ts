@@ -4,6 +4,7 @@ import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, prompt } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { createTui } from "../../../test/tui-support.js"
+import { seedConversation } from "../../../test/fixtures/conversation.js"
 
 setDefaultTimeout(180_000)
 
@@ -101,6 +102,35 @@ test.serial("a committed revert refreshes the open prompt index", async () => {
       await api(e2e, `/api/session/${sessionID}/revert/stage`, { messageID: boundary })
       await api(e2e, `/api/session/${sessionID}/revert/commit`, {})
       await tui.waitFor("1 matches", "the open prompt index did not drop the reverted prompt", 20_000)
+    } finally {
+      tui.close()
+    }
+  } finally {
+    await e2e.close()
+  }
+})
+
+test.serial("finds prompts from the seeded full-history fixture", async () => {
+  if (Bun.spawnSync(["tmux", "-V"]).exitCode !== 0) throw new Error("tmux is required for this E2E test")
+  const e2e = await createOpenCodeE2E({
+    plugin: "unicorn",
+    pluginPackage: PACKAGE_ROOT,
+    pluginOptions: { promptSearch: { keybind: "f7" } },
+  })
+  try {
+    await writeFile(path.join(e2e.configDirectory, "cli.json"), `${JSON.stringify({
+      plugins: [{ package: PACKAGE_ROOT, options: { promptSearch: { keybind: "f7" } } }],
+    }, null, 2)}\n`)
+    const fixture = await seedConversation(e2e, { turns: 6, prefix: "PSEED" })
+    const tui = await createTui(e2e, fixture.sessionID, "prompt-search-fixture", { width: 160, height: 48 })
+    try {
+      await tui.waitFor("Fixture-PSEED", "the seeded TUI did not start")
+      await Bun.sleep(1_000)
+      tui.send(["F7"])
+      await tui.waitFor("Search previous prompts", "prompt search did not open")
+      tui.type("PSEED_USER_003")
+      await tui.waitFor("1. prompt", "the seeded prompt was not indexed")
+      expect(tui.pane()).toContain("PSEED_USER_003")
     } finally {
       tui.close()
     }

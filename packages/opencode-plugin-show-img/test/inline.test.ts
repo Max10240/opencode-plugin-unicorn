@@ -7,11 +7,37 @@ const tool = (id: string, name = "show_img_to_user", status = "completed") => ({
 test("each completed preview keeps its tool anchor and the message fallback used by grouped low-verbosity rows", () => {
   const entries = previewEntries("s", [{ id: "m", type: "assistant", content: [{ type: "text", text: "Here is the image" }, tool("first"), tool("second", "image_gen"), tool("pending", "show_img_to_user", "running"), tool("legacy", "show_img"), tool("other", "read")] }])
   expect(entries).toHaveLength(3)
-  expect(entries[0].anchors).toEqual(["session-part:m:first", "m"])
-  expect(entries[1].anchors).toEqual(["session-part:m:second", "m"])
-  expect(entries[2].anchors).toEqual(["session-part:m:legacy", "m"])
+  expect(entries[0].anchors).toEqual(["session-part:m:first", "session-part:m:text:0", "m"])
+  expect(entries[1].anchors).toEqual(["session-part:m:second", "session-part:m:text:0", "m"])
+  expect(entries[2].anchors).toEqual(["session-part:m:legacy", "session-part:m:text:0", "m"])
   expect(entries[0].key).not.toBe(entries[1].key)
-  expect(previewEntries("s", [{ id: "m", type: "assistant", content: [{ type: "reasoning", text: "thought" }, tool("image")] }])[0].anchors).toEqual(["session-part:m:image", "m"])
+  expect(previewEntries("s", [{ id: "m", type: "assistant", content: [{ type: "reasoning", text: "thought" }, tool("image")] }])[0].anchors).toEqual(["session-part:m:image", "session-part:m:text:0", "m"])
+})
+
+test("multi-step turns fall back to neighbouring steps when the tool message id was never assigned to a row", () => {
+  // Real shape: step1 reasoning+text+shell, step2 shell, step3 show_img_to_user.
+  // Low verbosity merges the three shell/show tools into one activity group whose
+  // row carries no id, and step3's message id is assigned to no row at all.
+  const step = (id: string, content: readonly { type: string; id?: string; name?: string; text?: string; state?: unknown }[]) => ({ id, type: "assistant", content })
+  const entries = previewEntries("s", [
+    { id: "u", type: "user", content: [] },
+    step("m1", [{ type: "reasoning", text: "thinking" }, { type: "text", text: "checking" }, tool("shell1", "shell")]),
+    step("m2", [{ type: "reasoning", text: "" }, tool("shell2", "shell")]),
+    step("m3", [{ type: "reasoning", text: "" }, tool("show")]),
+    { id: "u2", type: "user", content: [] },
+  ])
+  expect(entries).toHaveLength(1)
+  expect(entries[0].anchors.slice(0, 5)).toEqual([
+    "session-part:m3:show",
+    "session-part:m3:text:0",
+    "m3",
+    "session-part:m2:text:0",
+    "m2",
+  ])
+  expect(entries[0].anchors).toContain("session-part:m1:text:0")
+  expect(entries[0].anchors).toContain("m1")
+  expect(entries[0].anchors).not.toContain("u")
+  expect(entries[0].anchors).not.toContain("u2")
 })
 
 test("multiple references from one tool call share a message group and keep unique keys", () => {
@@ -35,8 +61,8 @@ test("multiple references from one tool call share a message group and keep uniq
   expect(entries[0].groupKey).toBe("s:m")
   expect(entries[1].groupKey).toBe("s:m")
   expect(entries[0].key).not.toBe(entries[1].key)
-  expect(entries[0].anchors).toEqual(["session-part:m:multi", "m"])
-  expect(entries[1].anchors).toEqual(["session-part:m:multi", "m"])
+  expect(entries[0].anchors).toEqual(["session-part:m:multi", "session-part:m:text:0", "m"])
+  expect(entries[1].anchors).toEqual(["session-part:m:multi", "session-part:m:text:0", "m"])
 })
 
 test("reverted messages, malformed references and non-assistant messages cannot create previews", () => {

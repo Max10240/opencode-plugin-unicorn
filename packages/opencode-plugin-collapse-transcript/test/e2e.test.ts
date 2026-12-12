@@ -260,9 +260,22 @@ test.serial("keeps counting a group after its header scrolls away", async () => 
       await ready(tui, "Fixture-SCROLL")
       await tui.waitUntil(() => groupRows(tui).length > 0, "no activity groups rendered", 20_000)
 
-      const bottom = groupRows(tui).at(-1)!
-      clickAt(tui, 8, bottom.row)
-      await tui.waitFor("Collapse all (1)", "the bottom group expansion was not counted", 15_000)
+      // Click a currently-collapsed group row from the visible pane. Which group is
+      // visible depends on scroll settling, so retry until the count actually moves.
+      const clickCollapsed = async (fromEnd: boolean, expected: string) => {
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const rows = groupRows(tui).filter((row) => row.icon === "+")
+          const target = fromEnd ? rows.at(-1) : rows[0]
+          if (!target) break
+          clickAt(tui, 8, target.row)
+          try {
+            await tui.waitFor(expected, "group expansion was not counted", 3_000)
+            return
+          } catch { /* row shifted while mounting; re-read the pane and click again */ }
+        }
+        await tui.waitFor(expected, "the group expansion was not counted", 15_000)
+      }
+      await clickCollapsed(true, "Collapse all (1)")
 
       // Navigate to the first message. The expanded bottom header is now off the viewport.
       tui.send(["C-g"])
@@ -270,9 +283,7 @@ test.serial("keeps counting a group after its header scrolls away", async () => 
       expect(tui.pane()).not.toContain("SCROLL_USER_007")
       await tui.waitUntil(() => groupRows(tui).length > 0, "the top groups did not render", 20_000)
 
-      const top = groupRows(tui)[0]!
-      clickAt(tui, 8, top.row)
-      await tui.waitFor("Collapse all (2)", "the offscreen expansion was dropped from the count", 15_000)
+      await clickCollapsed(false, "Collapse all (2)")
 
       clickLine(tui, "Collapse all (")
       await tui.waitUntil(() => !tui.pane().includes("Collapse all"), "the hint did not disappear", 15_000)

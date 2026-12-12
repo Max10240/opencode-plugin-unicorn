@@ -5,6 +5,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { seedConversation } from "../../../test/fixtures/conversation.js"
 
 setDefaultTimeout(120_000)
 
@@ -644,6 +645,35 @@ test("memories keeps user text when the instruction exceeds 64K", async () => {
     expect(preview.output.preview.text).toContain(second)
     expect(preview.output.preview.text).toContain("AGENT: A1")
     expect(preview.output.preview.text).toContain("AGENT: A3")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("memories preview associates replies across multi-step turns in the full fixture", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
+  })
+  try {
+    // Default fixture turns cycle shapes: turn 1 replies in its first step with a
+    // later show step after it; turn 2 replies only in its final step.
+    const fixture = await seedConversation(e2e, { turns: 6, prefix: "MSEED" })
+    const listed = await call<{ output: { turns: Array<{ seq: number; text: string }> } }>(e2e, e2e.workspace, "messages", { sessionID: fixture.sessionID, directory: e2e.workspace })
+    const seqOf = (text: string) => listed.output.turns.find((turn) => turn.text === text)?.seq
+    const first = seqOf("MSEED_USER_001")
+    const second = seqOf("MSEED_USER_002")
+    expect(first).toBeNumber()
+    expect(second).toBeNumber()
+
+    await call(e2e, e2e.workspace, "add", { sessionID: fixture.sessionID, directory: e2e.workspace, seqs: [first!, second!] })
+    const preview = await call<{ output: { preview: { text: string; count: number } } }>(e2e, e2e.workspace, "preview", { sessionID: fixture.sessionID, directory: e2e.workspace })
+    expect(preview.output.preview.count).toBe(2)
+    expect(preview.output.preview.text).toContain("MSEED_USER_001")
+    expect(preview.output.preview.text).toContain("MSEED_AGENT_001_0")
+    expect(preview.output.preview.text).toContain("MSEED_USER_002")
+    expect(preview.output.preview.text).toContain("MSEED_AGENT_002_0")
+    expect(preview.output.preview.text).not.toContain("MSEED-steps-a.png")
+    expect(preview.output.preview.text).not.toContain("bun run check fixture-")
   } finally {
     await e2e.close()
   }
