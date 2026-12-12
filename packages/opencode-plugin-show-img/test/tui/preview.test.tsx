@@ -17,7 +17,7 @@ function image(fixture: typeof rasterFixtures[number] = rasterFixtures[0]): Prev
   return { data: fixture.bytes.toString("base64"), mime: fixture.mime, name: `${fixture.kind}.bin` }
 }
 
-async function renderPreview(read: Read, width = 80, height = 24, grouped = false) {
+async function renderPreview(read: Read, width = 80, height = 24, grouped = false, multiStep = false) {
   const [messages, setMessages] = createSignal<Record<string, unknown[]>>({ a: [assistant(tool("first"))], b: [] })
   const [sessionID, setSessionID] = createSignal("a")
   const [enabled, setEnabled] = createSignal(true)
@@ -57,6 +57,18 @@ async function renderPreview(read: Read, width = 80, height = 24, grouped = fals
     let previous = new Map<string, { id: string; anchor: string | undefined }>()
     const rows = createMemo(() => {
       const next = new Map<string, { id: string; anchor: string | undefined }>()
+      if (multiStep) {
+        // Faithful low-verbosity row ids for a multi-step turn: step 1's reasoning
+        // group owns m1, its text row keeps session-part:m1:text:0, and the merged
+        // shell/show activity group (steps 1-3) has no id at all.
+        const anchors: (string | undefined)[] = ["m1", "session-part:m1:text:0", undefined]
+        anchors.forEach((anchor, i) => {
+          const id = `${sessionID()}:multi:${i}`
+          next.set(id, previous.get(id) ?? { id, anchor })
+        })
+        previous = next
+        return [...next.values()]
+      }
       for (const message of messages()[sessionID()] ?? []) {
         const value = message as any
         if (grouped) {
@@ -142,6 +154,18 @@ test("low verbosity activity groups fall back to the message row when grouped to
   try {
     app.setMessages({ a: [assistant({ type: "text", text: "Here is the image" }, tool("first"))] })
     await app.waitForFrame((frame) => frame.includes("Image preview: first.png") && frame.includes("96 x 48"))
+  } finally { app.renderer.destroy() }
+})
+
+test("multi-step turn previews mount on an earlier step's text row when the tool step owns no row id", async () => {
+  const app = await renderPreview(async () => image(), 80, 24, false, true)
+  try {
+    app.setMessages({ a: [
+      { id: "m1", type: "assistant", content: [{ type: "reasoning", text: "thinking" }, { type: "text", text: "checking" }, { ...tool("shell1"), name: "shell" }] },
+      { id: "m2", type: "assistant", content: [{ type: "reasoning", text: "" }, { ...tool("shell2"), name: "shell" }] },
+      { id: "m3", type: "assistant", content: [{ type: "reasoning", text: "" }, tool("show")] },
+    ] })
+    await app.waitForFrame((frame) => frame.includes("Image preview: show.png") && frame.includes("96 x 48"))
   } finally { app.renderer.destroy() }
 })
 
