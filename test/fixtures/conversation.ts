@@ -25,12 +25,10 @@ const LONG = "x".repeat(400)
 export type ConversationOptions = {
   /** Number of user turns. Default 240 (a realistic long session). */
   readonly turns?: number
-  /** Auto-compact after every N turns. 0 = none. */
+  /** Auto-compact after every N turns. Default 40; 0 = none. */
   readonly compactEvery?: number
-  /** Turn index that carries two inline images. */
+  /** Turn index that carries two inline images. Default 230 (no effect on shorter seeds). */
   readonly imageAt?: number
-  /** Force N identical tool calls on every turn to exercise aggregation. 0 = natural variety. */
-  readonly repeatedTools?: number
   /** Prefix for user/agent markers so tests can assert exact content. */
   readonly prefix?: string
   /** Append a second assistant fragment after an idle message on every turn. */
@@ -75,12 +73,16 @@ async function base(e2e: OpenCodeE2E) {
   return { info: exported.data.info, user, assistant, idle }
 }
 
-/** Import a realistic long conversation into a new session and return its identifiers. */
+/**
+ * Import one full realistic conversation: 240 turns by default, compactions every 40
+ * turns, a late image turn, all turn shapes and tool types mixed in. Callers only
+ * override size/prefix for targeted cases; there are no per-plugin variants to choose.
+ */
 export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOptions = {}): Promise<Conversation> {
   const turns = Math.max(1, options.turns ?? 240)
   const prefix = options.prefix ?? "FIX"
-  const compactEvery = Math.max(0, options.compactEvery ?? 0)
-  const repeatedTools = Math.max(0, options.repeatedTools ?? 0)
+  const compactEvery = Math.max(0, options.compactEvery ?? 40)
+  const imageAt = options.imageAt ?? 230
   const splitReplies = options.splitReplies ?? true
   const root = crypto.randomUUID().replaceAll("-", "")
   const { info, user, assistant, idle } = await base(e2e)
@@ -116,7 +118,7 @@ export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOp
       })
     }
     turnOffsets.push(messages.length)
-    const withImage = options.imageAt === index
+    const withImage = imageAt === index
     messages.push({
       ...user,
       id: nid(),
@@ -143,7 +145,9 @@ export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOp
     // several steps; reasoning+tool and tool-only steps dominate). index%4==0 keeps the
     // legacy single-message shape, 1 is a text-first tool loop ending in show_img_to_user,
     // 2 is a reasoning+tool chain with a tool-only step, 3 is parallel tools then show.
-    const shape = repeatedTools > 0 ? "legacy" : index % 4
+    // Every ninth turn is an aggregation turn: one message with three identical calls.
+    const aggregate = index % 9 === 4
+    const shape = aggregate ? 0 : index % 4
     const showCall: ToolCase = { name: "show_img_to_user", input: { abs_file_paths: [`/repo/${prefix}-steps-a.png`, `/repo/${prefix}-steps-b.png`] }, status: "completed" }
     const stepSets: Record<number, any[][]> = {
       1: [
@@ -170,7 +174,7 @@ export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOp
         [{ type: "reasoning", text: "" }, toolPart(2, showCall, 1)],
       ],
     }
-    const steps = shape === "legacy" ? undefined : stepSets[shape]
+    const steps = shape === 0 ? undefined : stepSets[shape]
     if (steps) {
       steps.forEach((parts, step) => {
         messages.push({
@@ -182,11 +186,11 @@ export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOp
       })
     } else {
       const parts: any[] = [{ type: "text", text: agentText(index, 0) }]
-      const count = repeatedTools > 0 ? repeatedTools : 1 + (index % 4)
+      const count = aggregate ? 3 : 1 + (index % 4)
       for (let tool = 0; tool < count; tool++) {
-        // With repeatedTools the same tool repeats exactly (aggregation); otherwise cycle through
+        // Aggregation turns repeat one identical call; other legacy turns cycle through
         // every real tool case so long histories contain a realistic mix.
-        const call = repeatedTools > 0
+        const call = aggregate
           ? { name: "shell", input: { command: `bun run check ${prefix} ${LONG}` }, status: "completed" as const }
           : TOOL_CASES[legacyToolCursor++ % TOOL_CASES.length]!
         parts.push(toolPart(tool, call))
@@ -235,13 +239,3 @@ export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOp
   }
   return { sessionID, turns, prefix, userText, agentText, imageID }
 }
-
-/** Common presets. Use these instead of inventing small ad-hoc histories. */
-export const presets = {
-  /** 24 turns, one compaction, one image: fast smoke with a few real tool calls. */
-  small: (): ConversationOptions => ({ turns: 24, compactEvery: 12, imageAt: 10, prefix: "SMOKE" }),
-  /** 240 turns, 6 compactions, image late, every real tool type: exercises the 50-turn cap. */
-  large: (): ConversationOptions => ({ turns: 240, compactEvery: 40, imageAt: 230, prefix: "LARGE" }),
-  /** 180 turns x 3 identical shell calls: exercises tool aggregation and long tool lists. */
-  tools: (): ConversationOptions => ({ turns: 180, repeatedTools: 3, compactEvery: 60, prefix: "TOOLS" }),
-} as const
