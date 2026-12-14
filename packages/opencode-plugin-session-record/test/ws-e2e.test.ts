@@ -46,8 +46,14 @@ test.serial("records websocket-transport requests that never reach http.request"
       .filter(Boolean)
       .map((line) => JSON.parse(line))
     const primary = lines.filter((line) => line.chain === "primary")
+    // Guard first: if OpenCode silently fell back to HTTP (for example a mock whose WebSocket
+    // handshake a standards-compliant client rejects), name the journal transports here
+    // instead of failing later recorder assertions with a misleading transport mismatch.
     // The provider only ever saw WebSocket frames: no HTTP request was made to fall back on.
-    expect(e2e.proxy.mock.getRequests().every((entry) => entry.method === "WS")).toBe(true)
+    const transports = e2e.proxy.mock.getRequests().map((entry) => entry.method)
+    if (transports.length === 0 || transports.some((method) => method !== "WS")) {
+      throw new Error(`expected only WebSocket traffic to the mock, got ${JSON.stringify(transports)}`)
+    }
     expect(primary).toHaveLength(2)
     expect(primary[0]).toMatchObject({ seq: 1, mode: "full", transport: "websocket", protocol: "openai-responses", method: "WS" })
     expect(primary[1]).toMatchObject({ seq: 2, mode: "delta", base: 1, transport: "websocket" })

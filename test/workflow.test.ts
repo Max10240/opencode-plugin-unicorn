@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os"
 import path from "node:path"
 import { buildFingerprint, buildLevels, mapLimit } from "../scripts/workspace.mjs"
-import { BUILD_MANIFEST, e2eBudget, e2eTestLimit, executeWorkflow, isTestFile, testGroup, testSuites } from "../scripts/workflow.mjs"
+import { BUILD_MANIFEST, e2eBudget, e2eJobWeight, e2eTestLimit, executeWorkflow, isTestFile, testGroup, testSuites } from "../scripts/workflow.mjs"
 import { ensureBuilt, packWorkspace, verifyBuild } from "../scripts/test-artifacts.mjs"
 
 async function fixture(run: (root: string) => Promise<void>) {
@@ -35,6 +35,10 @@ test("test selection is disjoint and keeps all E2E and renderer conditions", () 
   expect(testGroup("/repo/packages/a/test/tui/preview.test.tsx")).toBe("render")
   expect(testGroup("/repo/packages/a/test/model.test.ts")).toBe("unit")
   expect(testGroup("/repo/packages/a/test/e2e-environment.test.ts")).toBe("unit")
+  // Dot-separated ".e2e." infix names are real-server suites too: classify them as E2E so they
+  // run in their own per-file processes under the E2E budget instead of the shared unit batch.
+  expect(testGroup("/repo/test/active-compaction.e2e.test.ts")).toBe("e2e")
+  expect(testGroup("/repo/test/fixture-smoke.e2e.test.ts")).toBe("e2e")
 })
 
 test("e2e budget tiers by load and always honors the override", () => {
@@ -171,6 +175,10 @@ test("a failed build prevents all checks and tests", async () => fixture(async (
 }))
 
 test("a failing E2E file prevents later suites when E2E runs serially", async () => fixture(async (root) => {
+  // Pin the scheduler budget: with the load-derived default, an idle many-core host runs both
+  // auth-e2e jobs in parallel and the second one legitimately finishes before the first fails.
+  const previousBudget = process.env.UNICORN_E2E_BUDGET
+  process.env.UNICORN_E2E_BUDGET = "1"
   let otherFinished = false
   await expect(executeWorkflow("check", { root, fresh: true, pack: async () => [], run: async (args: string[]) => {
     const file = (suffix: string) => args.some((arg) => arg.endsWith(suffix))
@@ -184,6 +192,8 @@ test("a failing E2E file prevents later suites when E2E runs serially", async ()
     return ""
   } })).rejects.toThrow("e2e failed")
   expect(otherFinished).toBe(false)
+  if (previousBudget === undefined) delete process.env.UNICORN_E2E_BUDGET
+  else process.env.UNICORN_E2E_BUDGET = previousBudget
 }), 15_000)
 
 test("a source change during tests cannot produce a passing check and still cleans its lease", async () => fixture(async (root) => {
@@ -294,4 +304,26 @@ test("TUI-heavy E2E suites run serially so they never overload one server with c
   expect(e2eTestLimit("/repo/packages/opencode-plugin-notepad/test/tui-e2e.test.ts")).toBe(1)
   // Unrelated suites keep the default, so only the flaky TUI cases are serialized.
   expect(e2eTestLimit("/repo/test/fixture-smoke.e2e.test.ts")).toBe(2)
+})
+
+test("serial TUI suites reserve the whole E2E budget so they never run alongside other suites", () => {
+  // At weight 1 a budget-6 pool admits six of these at once and their pane/RPC waits
+  // starve (warm-tui, retry, and notepad failures under full parallel load, all solo-passing).
+  for (const file of [
+    "/repo/test/warm-tui-e2e.test.ts",
+    "/repo/test/multi-session-e2e.test.ts",
+    "/repo/packages/opencode-plugin-notepad/test/tui-e2e.test.ts",
+    "/repo/packages/opencode-plugin-memories/test/tui-e2e.test.ts",
+    "/repo/packages/opencode-plugin-recall/test/tui-e2e.test.ts",
+    "/repo/packages/opencode-plugin-retry/test/tui-e2e.test.ts",
+    "/repo/packages/opencode-plugin-session-record/test/tui-e2e.test.ts",
+    "/repo/packages/opencode-plugin-session-record/test/tui-all-e2e.test.ts",
+  ]) {
+    expect(e2eJobWeight(file, 6)).toBe(6)
+    expect(e2eJobWeight(file, 2)).toBe(2)
+  }
+  // Everything else keeps its within-file concurrency as the weight, capped by the budget.
+  expect(e2eJobWeight("/repo/test/fixture-smoke.e2e.test.ts", 6)).toBe(2)
+  expect(e2eJobWeight("/repo/packages/a/test/auth-e2e.test.ts", 6)).toBe(3)
+  expect(e2eJobWeight("/repo/packages/a/test/auth-e2e.test.ts", 2)).toBe(2)
 })

@@ -167,6 +167,17 @@ test.serial("records a multi-turn multi-compaction conversation over websocket",
     const compaction = records.filter((record) => record.chain === "compaction")
     const auxiliary = records.filter((record) => record.chain === "auxiliary")
 
+    // Guard first (see ws-e2e.test.ts): a silent HTTP fallback must fail here as a transport
+    // failure, not as misleading recorder transport or compaction-count mismatches below.
+    const journal = e2e.proxy.mock.getRequests()
+    const wsTransports = journal.filter((entry) => entry.method === "WS").length
+    if (wsTransports !== primary.length) {
+      throw new Error(
+        `expected ${primary.length} WebSocket exchanges to the mock, got ${wsTransports} `
+        + `(journal: ${JSON.stringify(journal.map((entry) => entry.method))})`,
+      )
+    }
+
     // Primary traffic rode the websocket; compaction requests used HTTP. Both are recorded.
     expect(primary.length).toBeGreaterThanOrEqual(10)
     expect(primary.every((record) => record.transport === "websocket")).toBe(true)
@@ -175,7 +186,6 @@ test.serial("records a multi-turn multi-compaction conversation over websocket",
     expect(auxiliary.every((record) => record.mode === "full")).toBe(true)
 
     // The journal saw exactly one provider exchange per recorded call.
-    const journal = e2e.proxy.mock.getRequests()
     expect(journal).toHaveLength(records.length)
     expect(journal.filter((entry) => entry.method === "WS")).toHaveLength(primary.length)
     expect(journal.filter((entry) => entry.method === "POST")).toHaveLength(records.length - primary.length)

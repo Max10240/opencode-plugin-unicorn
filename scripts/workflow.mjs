@@ -60,6 +60,22 @@ export function e2eTestLimit(file) {
   return Number(process.env.UNICORN_E2E_WIDE_TESTS ?? 2)
 }
 
+/**
+ * Scheduler weight for one E2E file within the budget. The TUI suites that e2eTestLimit
+ * serializes within a file also run alone across files: at weight 1 a budget-6 pool admits
+ * six server+TUI suites at once, and their 20-30 s pane/RPC waits starve past timeout
+ * under the combined load (observed in warm-tui, retry, and notepad suites, all passing
+ * solo). Reserving the whole budget keeps the "serial" policy true across files too.
+ */
+export function e2eJobWeight(file, budget) {
+  if (/opencode-plugin-(?:memories|notepad|recall)[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return budget
+  if (file.endsWith("test/warm-tui-e2e.test.ts")) return budget
+  if (/opencode-plugin-retry[/\\]test[/\\]tui-e2e\.test\.ts$/.test(file)) return budget
+  if (/opencode-plugin-session-record[/\\]test[/\\]tui(?:-all|-files)?-e2e\.test\.ts$/.test(file)) return budget
+  if (/test[/\\]multi-session-e2e\.test\.ts$/.test(file)) return budget
+  return Math.min(e2eTestLimit(file), budget)
+}
+
 async function typescriptVersion(root, packages) {
   for (const directory of [root, ...packages.map((item) => item.directory)]) {
     try {
@@ -119,7 +135,7 @@ export function testGroup(file) {
   if (base === "e2e-environment.test.ts") return "unit"
   // Packaged tarball validation is a build artifact check, not plugin behavior in OpenCode.
   if (/packaged-e2e\.test\.ts$/.test(base)) return "packaged"
-  if (base === "rules-sync.test.ts" || /(?:^|[-/\\])e2e(?:[-./]|$)/.test(insideTest)) return "e2e"
+  if (base === "rules-sync.test.ts" || /(?:^|[-./\\])e2e(?:[-./]|$)/.test(insideTest)) return "e2e"
   return "unit"
 }
 
@@ -205,7 +221,8 @@ async function runWorkflow(mode, { root = repository, run = runCommand, fresh = 
   const test = (kind) => timed(kind, async () => {
     if (kind === "e2e") {
       // Warm TUI drives a shared server with real tmux input; keep it serial to avoid flakes
-      // under parallel E2E load. It is scheduled first but only reserves one slot.
+      // under parallel E2E load. It is scheduled first and reserves the whole budget
+      // (see e2eJobWeight), so no other suite runs alongside it.
       const shared = (file) => file.endsWith("test/warm-tui-e2e.test.ts")
       const selected = e2eFiles
       if (selected.length === 0) return
@@ -235,7 +252,7 @@ async function runWorkflow(mode, { root = repository, run = runCommand, fresh = 
         .map((file) => {
           const limit = testLimit(file)
           const duration = timings[path.relative(root, file)] ?? 0
-          return { file, limit, weight: Math.min(limit, budget), priority: priority(file), duration }
+          return { file, limit, weight: e2eJobWeight(file, budget), priority: priority(file), duration }
         })
         // Longest-processing-time first once timings exist, so the longest suite cannot become
         // the tail. Ordering only affects makespan, never correctness. Files without a recorded
