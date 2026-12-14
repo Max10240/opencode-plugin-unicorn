@@ -10,7 +10,8 @@ OpenCode already has a manual escape hatch: press Ctrl+B and the work moves to t
 have to notice, stop what you are doing, and press it every time.
 
 This plugin presses it for you. After a configurable delay, long-running Bash and subagent calls move to the background
-automatically, and the agent is free to take your next instruction.
+automatically, and the agent is free to take your next instruction. In full Code Mode, long-running `execute`
+scripts move at the same threshold.
 
 ## When to use it
 
@@ -34,11 +35,12 @@ If your commands usually finish in a second or two, you probably do not need thi
 
 ## Quick start
 
-The plugin is TUI-side. Load it in `cli.json`:
+Load it on both sides with the same options: `cli.json` drives the TUI-side shell/subagent timing, and
+`opencode.jsonc` enables the server-side Code Mode `execute` timeout:
 
 ```jsonc
+// cli.json and opencode.jsonc
 {
-  "$schema": "https://opencode.ai/v2/cli.json",
   "plugins": [{
     "package": "@max10240/opencode-plugin-non-blocking",
     "options": { "thresholdMs": 10000 }
@@ -73,9 +75,10 @@ genuinely long jobs.
 
 ## Good to know
 
-- **Only Bash and subagents can be moved.** OpenCode's background support covers `shell` / `bash` and `subagent` /
-  `task`. Other waiting tools, such as MCP tools, custom tools, or questions, have no background equivalent and are not
-  handled.
+- **Only Bash, subagents, and full-Code-Mode scripts can be moved.** OpenCode's background support covers
+  `shell` / `bash`, `subagent` / `task`, and—with full Code Mode—whole `execute` scripts. An inner tool call inside a
+  script cannot be backgrounded on its own. Other waiting tools, such as MCP tools, custom tools, or questions, have
+  no background equivalent and are not handled.
 - **Backgrounding is per session.** If several blocking tools are running in the same session, more than one may move
   together. This matches Ctrl+B behavior.
 - **Nothing is canceled.** A backgrounded command keeps running. You can check on it later just like any other

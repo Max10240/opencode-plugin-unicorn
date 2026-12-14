@@ -9,6 +9,7 @@ Agent 没空开始别的事。OpenCode 其实留了手动出口：按 Ctrl+B 可
 停下手头的事、再按一下。
 
 这个插件替你按。前台工具运行到设定时间后，Bash 和 subagent 会自动转入后台，Agent 马上可以接受你的下一条指令。
+启用完整 Code Mode 后，长时间运行的 `execute` 脚本也会在同一阈值转入后台。
 
 ## 什么时候需要它
 
@@ -30,11 +31,12 @@ Agent 没空开始别的事。OpenCode 其实留了手动出口：按 Ctrl+B 可
 
 ## 快速开始
 
-插件运行在 TUI 端，在 `cli.json` 中加载：
+两侧用相同选项加载：`cli.json` 负责 TUI 端的 shell/subagent 计时，`opencode.jsonc` 负责 server 端的
+Code Mode `execute` 超时：
 
 ```jsonc
+// cli.json 和 opencode.jsonc
 {
-  "$schema": "https://opencode.ai/v2/cli.json",
   "plugins": [{
     "package": "@max10240/opencode-plugin-non-blocking",
     "options": { "thresholdMs": 10000 }
@@ -68,8 +70,9 @@ Agent 没空开始别的事。OpenCode 其实留了手动出口：按 Ctrl+B 可
 
 ## 注意事项
 
-- **只有 Bash 和 subagent 能转后台。** OpenCode 的后台能力对应 `shell` / `bash` 和 `subagent` / `task`。MCP 工具、
-  自定义工具、question 等其他等待型工具没有后台接口，本插件不会处理。
+- **只有 Bash、subagent 和完整 Code Mode 脚本能转后台。** OpenCode 的后台能力对应 `shell` / `bash`、
+  `subagent` / `task`，以及完整 Code Mode 下的整个 `execute` 脚本；脚本内部的单个工具调用无法独立转后台。
+  MCP 工具、自定义工具、question 等其他等待型工具没有后台接口，本插件不会处理。
 - **后台化以 session 为单位。** 同一个 session 里有多个阻塞工具时，可能一起进入后台，这与手动 Ctrl+B 的行为一致。
 - **不会取消任务。** 转入后台的命令会继续运行，之后可以像其他后台任务一样查看。
 - **已经在后台的任务会被忽略。** 以 `background: true` 启动的工具不会重复处理。
