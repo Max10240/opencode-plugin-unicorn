@@ -42,18 +42,79 @@ Use one persistent `main` browser through the global `playwright-cli` so every a
 CLI="$(npm prefix -g)/bin/playwright-cli"
 test -x "$CLI" || npm i -g @playwright/cli
 
-# Reuse main, or start it if absent.
+# Reuse main, or start it if absent. This open is the only operation that may take focus.
 "$CLI" list --json | grep -q '"name": *"main"' || "$CLI" -s=main open --headed --persistent --profile="$HOME/.local/state/playwright/profiles/main"
 
-# Reuse this session for every later command.
-"$CLI" -s=main goto https://example.com
+# Scenario 1 (first time, full code): create background pages over browser-level CDP and print each page's Page GUID.
+# Returns e.g. [{"id":"page@cf89d719fef5261e34ce49e2597e44b9","url":"https://example.com/"}]
+# Prefer saving code to a file and running it with `"$CLI" -s=main run-code --filename="<file>"` over inlining it.
+"$CLI" -s=main run-code $'async bootstrap => {
+  const context = bootstrap.context();
+  const cdp = await context.browser().newBrowserCDPSession();
+  // createPage: subscribe first, create via CDP, then receive the matching Page object by targetId.
+  const createPage = async (url) => {
+    const { promise: wanted, resolve: resolveWanted } = Promise.withResolvers();
+    const pagePromise = context.waitForEvent("page", {
+      timeout: 30000,
+      predicate: async (candidate) => {
+        const targetId = await wanted;
+        const session = await context.newCDPSession(candidate);
+        try {
+          return (await session.send("Target.getTargetInfo")).targetInfo?.targetId === targetId;
+        } finally {
+          await session.detach().catch(() => {});
+        }
+      },
+    });
+    const { targetId } = await cdp.send("Target.createTarget", { url, background: true });
+    resolveWanted(targetId);
+    return { targetId, page: await pagePromise };
+  };
+  const created = [];
+  for (const url of ["https://example.com", "https://example.org"]) created.push(await createPage(url));
+  return created.map(({ page }) => ({ id: page._guid, url: page.url() }));
+}'
 
-# Close the tabs you opened.
-"$CLI" -s=main tab-close
+# Scenario 2 (later calls): find your page by GUID and operate on the handle (replace the example GUID with Scenario 1's).
+SHOTDIR="${TMPDIR:-/tmp}/opencode-shots"
+mkdir -p "$SHOTDIR"
+"$CLI" -s=main run-code $'async bootstrap => {
+  const page = bootstrap.context().pages().find((candidate) => candidate._guid === "page@cf89d719fef5261e34ce49e2597e44b9");
+  if (!page) throw new Error("page not found");
+  // snapshot: get the aria structure of this page
+  const snap = await page.locator("body").ariaSnapshot();
+  // screenshot: into the fixed temp screenshot folder above; name the file per task/step, never reuse a name
+  await page.screenshot({ path: "'"$SHOTDIR"'/step2-shot.png" });
+  // read text
+  const text = await page.locator("#result").innerText();
+  // fill an input
+  await page.locator("#name").fill("...");
+  // click a button
+  await page.locator("#submit").click();
+  // press a key
+  await page.keyboard.press("Tab");
+  return text;
+}'
+
+# Scenario 3 (done): close your page by handle. ...
+"$CLI" -s=main run-code $'async bootstrap => {
+  const page = bootstrap.context().pages().find((candidate) => candidate._guid === "page@cf89d719fef5261e34ce49e2597e44b9");
+  await page?.close();
+}'
 ```
 
-Keep the profile intact and leave my windows untouched. Stay headed unless I explicitly ask for headless. Turn recurring operations into re-runnable scripts — direct network requests and programmatic clicks included — rather than clicking step by step.
+- Keep the profile intact.
+- Stay headed unless I explicitly ask for headless; the initial open may take focus once, no later operation may take it again.
+- Never use `tab-select`, `tab-new`, `bringToFront`, `Target.activateTarget`, or CLI page commands (snapshot, screenshot, click, type, fill, eval, goto, press) — they only act on the current tab and/or steal focus. Operate only through `run-code` handles; create pages with CDP `background: true`.
+- Before creating a page, look up its GUID among the ones you remember — create only on a miss; in later calls re-find it by GUID, exactly one match, or stop. Never identify pages by index, current tab, or URL tags.
+- Never output cookie or storage values: report counts only.
+- Write `run-code` files under `$TMPDIR` and delete them after use; turn recurring operations into re-runnable scripts (including direct network requests and programmatic clicks) instead of clicking step by step.
 
 ### Subagents
 
 Use subagents only when the user explicitly asks for one.
+
+### Bash Command Execution
+
+- Never-ending processes (such as a dev server): do not use the bash tool — it stays in background tasks forever. Start them with `nohup <command> >/dev/null 2>&1 &` instead.
+- Finite tasks: always use the bash tool, so completion sends a notification and the session continues. Running them any other way loses that notification and stalls the session midway.
