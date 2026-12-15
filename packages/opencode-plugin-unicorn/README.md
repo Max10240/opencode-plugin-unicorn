@@ -82,6 +82,7 @@ the same name:
 | Collapse transcript | `features.collapseTranscript` | Folds every expanded thought and tool group from one hint in the transcript |
 | Session record | `features.sessionRecord` | Records every session model request as full snapshots and byte-exact deltas with human-readable diffs |
 | Cmux notify | `features.cmuxNotify` | Posts a cmux surface/workspace notification on success, failure, or interruption after background work drains |
+| TTFT | `features.ttft` | Shows the latest turn's time to first token in the prompt footer |
 | Notepad | `features.notepad` | Session goals and session, folder, and global notes that never interrupt the conversation |
 | Sensitive encryption | `features.sensitiveEncrypt` | Encrypts secrets with a public key and decrypts only to a file |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
@@ -115,6 +116,7 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 | Collapse transcript | `collapseTranscript` | Toggle with `features.collapseTranscript`; no required options |
 | Session record | `sessionRecord` | `keybind` (default `ctrl+shift+g`), `directory`, `maxHumanDiffBytes` |
 | Cmux notify | `cmuxNotify` | `target` (`workspace` or `surface`), `notifyOnSuccess`, `notifyOnFailure`, `notifyOnInterrupt`, `interruptReasons`, `waitKinds`, `waitForBackground`, `waitDescendants`, `desktop` |
+| TTFT | `ttft` | Toggle with `features.ttft`; no required options |
 | Sensitive encryption | `sensitiveEncrypt` | `publicKeyFileForEncrypt`, `privateKeyFileForDecrypt`, `maxBytes` |
 | Sensitive protection | `sensitiveProtection` | `files`, `maxContentBytes`, `notifications`, `historyLimit`, `historyKeybind` |
 | Recommended config | `recommendedOpencodeConfig` | `enabled` |
@@ -181,6 +183,7 @@ Each feature has its own README with usage examples and edge cases:
 - [Important memories](../opencode-plugin-memories/README.md)
 - [Collapse transcript](../opencode-plugin-collapse-transcript/README.md)
 - [Cmux notify](../opencode-plugin-cmux-notify/README.md)
+- [TTFT](../opencode-plugin-ttft/README.md)
 - [Notepad](../opencode-plugin-notepad/README.md)
 - [Sensitive encryption](../opencode-plugin-sensitive-encrypt/README.md)
 - [Sensitive protection](../opencode-plugin-sensitive-protection/README.md)

@@ -33,6 +33,10 @@ export type ConversationOptions = {
   readonly prefix?: string
   /** Append a second assistant fragment after an idle message on every turn. */
   readonly splitReplies?: boolean
+  /** Directory the imported session is located in. Default the E2E workspace. */
+  readonly locationDirectory?: string
+  /** Mutate the built message rows before import, e.g. to stamp per-case timestamps. */
+  readonly adjustMessages?: (messages: any[], helpers: { readonly userText: (index: number) => string; readonly agentText: (index: number, fragment?: number) => string }) => void
 }
 
 export type Conversation = {
@@ -223,10 +227,11 @@ export async function seedConversation(e2e: OpenCodeE2E, options: ConversationOp
       })
     }
   }
+  options.adjustMessages?.(messages, { userText, agentText })
   const created = await api<{ data: { id: string } }>(e2e, "/api/experimental/session/import", {
     info: { ...info, id: `ses_${prefix}_${root}`, title: `Fixture-${prefix}` },
     messages,
-    location: { directory: e2e.workspace },
+    location: { directory: options.locationDirectory ?? e2e.workspace },
   })
   const sessionID = created.data.id
   // Real compactions via the API produce the exact DB rows the plugins read, including the

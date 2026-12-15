@@ -15,6 +15,7 @@ import { setupMemories } from "@max10240/opencode-plugin-memories"
 import { setupCollapseTranscript } from "@max10240/opencode-plugin-collapse-transcript"
 import { setupSessionRecord } from "@max10240/opencode-plugin-session-record"
 import { setupCmuxNotify } from "@max10240/opencode-plugin-cmux-notify"
+import { setupTtft } from "@max10240/opencode-plugin-ttft"
 import { setupNonBlockingServer } from "@max10240/opencode-plugin-non-blocking"
 import { disposeAll } from "./cleanup.js"
 import { UnicornStatusRpc } from "./status-rpc.js"
@@ -37,6 +38,7 @@ import {
   collapseTranscriptFeatureEnabled,
   sessionRecordFeatureEnabled,
   cmuxNotifyFeatureEnabled,
+  ttftFeatureEnabled,
   nonBlockingFeatureEnabled,
 } from "./options.js"
 
@@ -79,6 +81,8 @@ export default Plugin.define({
         cleanups.push(await setupSessionRecord(childContext(ctx, "sessionRecord")))
       if (cmuxNotifyFeatureEnabled(ctx.options))
         cleanups.push(await setupCmuxNotify(childContext(ctx, "cmuxNotify")))
+      if (ttftFeatureEnabled(ctx.options))
+        cleanups.push(await setupTtft(childContext(ctx, "ttft")))
       if (nonBlockingFeatureEnabled(ctx.options))
         cleanups.push(await setupNonBlockingServer(childContext(ctx, "nonBlocking")))
     } catch (error) {
@@ -111,4 +115,5 @@ export {
   collapseTranscriptFeatureEnabled,
   sessionRecordFeatureEnabled,
   cmuxNotifyFeatureEnabled,
+  ttftFeatureEnabled,
 } from "./options.js"

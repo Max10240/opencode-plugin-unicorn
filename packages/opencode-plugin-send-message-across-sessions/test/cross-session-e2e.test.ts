@@ -277,6 +277,9 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     collapseTranscript: path.resolve(import.meta.dir, "../../opencode-plugin-collapse-transcript"),
     sessionRecord: path.resolve(import.meta.dir, "../../opencode-plugin-session-record"),
     cmuxNotify: path.resolve(import.meta.dir, "../../opencode-plugin-cmux-notify"),
+    ttft: path.resolve(import.meta.dir, "../../opencode-plugin-ttft"),
+    nonBlocking: path.resolve(import.meta.dir, "../../opencode-plugin-non-blocking"),
+    retry: path.resolve(import.meta.dir, "../../opencode-plugin-retry"),
   }
   const nodeModules = path.join(root, "node_modules")
   await mkdir(nodeModules, { recursive: true })
@@ -315,6 +318,7 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     memories: string
     collapseTranscript: string
     cmuxNotify: string
+    ttft: string
   }
 }
 

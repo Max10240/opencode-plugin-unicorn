@@ -10,7 +10,7 @@ test("TUI assembly honors both the Unicorn feature gate and show-img's own neste
       let slots = 0
       const context = {
         options: {
-          features: { sessionRecord: false, promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false },
+          features: { sessionRecord: false, promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false, ttft: false },
           showImg: { features: { showImg: nested } },
         },
         ui: { slot: () => { slots++; return () => { slots-- } } },
@@ -49,6 +49,7 @@ test("collapse transcript is wired through Unicorn's independent TUI feature gat
           recall: false,
           memories: false,
           collapseTranscript: enabled,
+          ttft: false,
         },
       },
       renderer: {
@@ -57,6 +58,43 @@ test("collapse transcript is wired through Unicorn's independent TUI feature gat
         requestAnimationFrame: () => 0,
         cancelAnimationFrame: () => {},
         sendMouseEvent: () => {},
+      },
+      ui: { slot: () => { slots++; return () => { slots-- } } },
+      keymap: { layer: () => {} },
+    } as unknown as Context
+    const cleanup = await unicorn.setup(context)
+    expect(slots).toBe(enabled ? 1 : 0)
+    if (cleanup) await cleanup()
+    expect(slots).toBe(0)
+  }
+})
+
+test("ttft is wired through Unicorn's independent TUI feature gate", async () => {
+  for (const enabled of [false, true]) {
+    let slots = 0
+    const context = {
+      options: {
+        features: {
+          recommendedOpencodeConfig: false,
+          sessionRecord: false,
+          sendMessageAcrossSessions: false,
+          imageGen: false,
+          notepad: false,
+          showImg: false,
+          opencodeGoUsage: false,
+          promptSearch: false,
+          sensitiveEncrypt: false,
+          sensitiveProtection: false,
+          sessionSearch: false,
+          nonBlocking: false,
+          infiniteLoop: false,
+          delayedQueue: false,
+          retry: false,
+          recall: false,
+          memories: false,
+          collapseTranscript: false,
+          ttft: enabled,
+        },
       },
       ui: { slot: () => { slots++; return () => { slots-- } } },
       keymap: { layer: () => {} },
@@ -91,6 +129,7 @@ test("memories TUI honors its independent feature gate", async () => {
           retry: false,
           recall: false,
           memories: enabled,
+          ttft: false,
         },
       },
       ui: { slot: () => { slots++; return () => { slots-- } } },
@@ -126,6 +165,7 @@ test("recall TUI honors its independent feature gate", async () => {
           retry: false,
           memories: false,
           recall: enabled,
+          ttft: false,
         },
       },
       ui: { slot: () => { slots++; return () => { slots-- } } },
@@ -319,6 +359,7 @@ test("delayed queue is wired through Unicorn's independent TUI feature gate", as
           delayedQueue: enabled,
           retry: false,
           recall: false,
+          ttft: false,
         },
       },
       keymap: { layer: () => { layers++ } },

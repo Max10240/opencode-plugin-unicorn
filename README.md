@@ -69,6 +69,7 @@ See the [Unicorn README](./packages/opencode-plugin-unicorn/README.md) for every
 | [Collapse transcript](./packages/opencode-plugin-collapse-transcript) | Folds every expanded thought and tool group with one transcript hint | A long session has too many open groups and you want the compact view back |
 | [Session record](./packages/opencode-plugin-session-record) | Records every model request as full snapshots and byte-exact deltas with readable diffs | You need the exact transcript a model saw, including what changed after compaction |
 | [Cmux notify](./packages/opencode-plugin-cmux-notify) | Posts a cmux surface or workspace notification when a turn finishes, fails, or is interrupted, after background work drains | You run OpenCode in cmux workspaces and want reliable completion and error pings |
+| [TTFT](./packages/opencode-plugin-ttft) | Shows the latest turn's time to first token in the prompt footer, live from the first streamed token | You want the wait for the first token separately from tok/s |
 | [Recommended config](./packages/opencode-plugin-recomended-opencode-config) | Adds curated rules and commands, and sets OpenAI `store:false` | You want a safer, more consistent OpenCode setup without writing rules yourself |
 
 ## Install only what you need
@@ -91,6 +92,7 @@ Every plugin also works standalone. Open its README for the exact config, keybin
 - [Collapse transcript](./packages/opencode-plugin-collapse-transcript/README.md)
 - [Session record](./packages/opencode-plugin-session-record/README.md)
 - [Cmux notify](./packages/opencode-plugin-cmux-notify/README.md)
+- [TTFT](./packages/opencode-plugin-ttft/README.md)
 - [Recommended config](./packages/opencode-plugin-recomended-opencode-config/README.md)
 
 Server-side features are configured in `opencode.jsonc`; TUI features are configured in `cli.json`. Some plugins use
