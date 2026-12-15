@@ -47,7 +47,8 @@ test("integrates image generation as an independently switchable Unicorn feature
     await writeFile(`${enabled.workspace}/e2e-image.png`, originalImage)
     const result = await enabled.runImagePrompt()
     expect(result.messages.some((message) => message.type === "user" && message.text === "E2E_IMAGE_GEN")).toBe(true)
-    expect(enabled.proxy.requests.some((request) => request.tools.includes("image_gen"))).toBe(true)
+    expect(enabled.proxy.requests.some((request) => request.tools.includes("image_gen"))).toBe(false)
+    expect(enabled.proxy.mock.getRequests().some((request) => JSON.stringify(request.body).includes("- image_gen (1 tool, none shown)"))).toBe(true)
     expect(enabled.proxy.imageRequests).toBe(1)
     expect(await readFile(`${enabled.workspace}/e2e-image.png`)).toEqual(originalImage)
     await access(`${enabled.workspace}/e2e-image-v2.png`)
@@ -67,11 +68,12 @@ test("integrates image generation as an independently switchable Unicorn feature
 
 })
 
-test("advertises all packaged tool descriptions", async () => {
+test("advertises packaged tools natively and in the Code Mode catalog", async () => {
   const e2e = await createOpenCodeE2E({ pluginOptions: { promptSearch: { keybind: "f12" } } })
   try {
     await e2e.waitForModelContext(DEFAULT_LOW_LIMIT.context)
     await e2e.runImagePrompt()
+    const codeModeTools = new Set(["image_gen", "show_img_to_user", "register_sensitive_file", "request_sensitive_unprotect"])
     const seen = new Set<string>()
     for (const request of e2e.proxy.mock.getRequests()) {
       const body = request.body as { tools?: Array<{ function?: { name: string; description: string } }> } | null
@@ -79,9 +81,14 @@ test("advertises all packaged tool descriptions", async () => {
         const definition = tool.function
         if (!definition || !(definition.name in toolDescriptions)) continue
         seen.add(definition.name)
+        if (codeModeTools.has(definition.name)) continue
         expect(definition.description).toBe(toolDescriptions[definition.name as keyof typeof toolDescriptions])
       }
     }
-    expect([...seen].sort()).toEqual(Object.keys(toolDescriptions).sort())
+    expect([...seen].sort()).toEqual(Object.keys(toolDescriptions).filter((name) => !codeModeTools.has(name)).sort())
+    const bodies = e2e.proxy.mock.getRequests().map((request) => JSON.stringify(request.body))
+    for (const name of codeModeTools) {
+      expect(bodies.some((body) => body.includes(`- ${name} (1 tool, none shown)`))).toBe(true)
+    }
   } finally { await e2e.close() }
 })

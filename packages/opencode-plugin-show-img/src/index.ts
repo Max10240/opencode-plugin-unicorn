@@ -35,7 +35,7 @@ export async function setupShowImg(context: Context) {
     const registration = await context.tool.transform((editor) => {
       editor.add({
         name: "show_img_to_user",
-        options: { codemode: false },
+        options: { codemode: true },
         description: "Display server-side images to the user in the TUI. Images never enter model context, so you cannot see them; use read to inspect an image.",
         input: {
           type: "object",

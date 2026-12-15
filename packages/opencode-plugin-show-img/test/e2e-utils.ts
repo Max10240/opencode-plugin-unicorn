@@ -47,12 +47,13 @@ export async function checkShowImg(e2e: E2E, enabled = true) {
   const sessionID = created.data.id
   await prompt(e2e, sessionID, "E2E_SHOW_IMG")
   const requests = e2e.proxy.requests
-  if (enabled && !requests.some((request) => request.tools.includes("show_img_to_user"))) {
+  if (enabled && !e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body).includes("- show_img_to_user (1 tool, none shown)"))) {
     const plugins = await api(e2e, `/api/plugin?${new URLSearchParams({ "location[directory]": e2e.workspace })}`)
     const log = await readFile(path.join(e2e.root, "xdg-data/opencode/log/opencode.log"), "utf8").catch(() => "")
     throw new Error(`show_img_to_user was not advertised: ${JSON.stringify(plugins)}\n${JSON.stringify(requests)}\n${log.split("\n").filter((line) => /plugin|rpc/.test(line)).slice(-15).join("\n")}`)
   }
-  expect(requests.some((request) => request.tools.includes("show_img_to_user"))).toBe(enabled)
+  expect(requests.some((request) => request.tools.includes("show_img_to_user"))).toBe(false)
+  expect(e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body).includes("- show_img_to_user (1 tool, none shown)"))).toBe(enabled)
   expect(requests.some((request) => request.tools.includes("show_img"))).toBe(false)
   if (!enabled) {
     const rpc = await fetch(`${e2e.baseURL}${previewEndpoint(e2e)}`, {

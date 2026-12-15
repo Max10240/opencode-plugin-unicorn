@@ -111,10 +111,11 @@ test("memory block count ignores the same heading inside user text", () => {
 })
 
 test("instructions from older releases are rebuilt, current ones are kept", () => {
-  const current = "## Important memories (curated by user)\n\nImage placeholders can be recovered with recover_image_for_important_memory_only({ ids: [\"U12.0\"] }).\n"
-  const reference = `${current}Agent replies are referenced by A<seq>; read one with read_agent_reply_for_important_memory_only({ ids: ["A12"] }).\n`
+  const current = "## Important memories (curated by user)\n\nImage placeholders can be recovered with tools.recover_image_for_important_memory_only({ ids: [\"U12.0\"] }).\n"
+  const reference = `${current}Agent replies are referenced by A<seq>; read one with tools.read_agent_reply_for_important_memory_only({ ids: ["A12"] }).\n`
   expect(instructionNeedsRebuild(current)).toBe(false)
   expect(instructionNeedsRebuild(reference)).toBe(false)
+  expect(instructionNeedsRebuild("Image placeholders can be recovered with recover_image_for_important_memory_only({ ids: [] }).")).toBe(true)
   // The format written before the current normal/reference split.
   expect(instructionNeedsRebuild(
     "## Important memories (curated by user)\nUser messages are verbatim. Agent replies are referenced by A<seq>;\nA truncated user message can be read with read_user_message_for_important_memory_only.\nImage placeholders can be recovered with recover_image_for_important_memory_only.",

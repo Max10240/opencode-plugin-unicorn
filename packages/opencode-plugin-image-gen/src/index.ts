@@ -16,7 +16,7 @@ export async function setupImageGen(context: Context) {
   const registration = await context.tool.transform((editor) => {
     editor.add({
       name: TOOL_NAME,
-      options: { codemode: false },
+      options: { codemode: true },
       description: "Generate or edit one image and save it to a file without overwriting existing files.",
       input: {
         type: "object",

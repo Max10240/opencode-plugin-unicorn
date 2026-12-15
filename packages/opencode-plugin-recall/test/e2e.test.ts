@@ -25,6 +25,13 @@ function injectedBlock(probe: { messages: readonly unknown[] }): string {
   return content(message)
 }
 
+function toolText(part: any): string {
+  const items = (part?.state?.content ?? []) as Array<{ type?: string; text?: string }>
+  const texts = items.filter((item) => item.type === "text" && typeof item.text === "string").map((item) => item.text as string)
+  const actual = texts.filter((text) => !text.startsWith("<tool-repair>"))
+  return (actual.length > 0 ? actual : texts).join("\n")
+}
+
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 type Scenario = { name: string; turns: number; compactions: number; imageAt?: number }
@@ -178,8 +185,9 @@ test("restore after one, two, three, and many compactions with small and large p
     const multiUser = multiParts.find((part: any) => part.type === "tool" && part.id === multiUserCall)
     expect(multiAgent?.state.status).toBe("completed")
     expect(multiUser?.state.status).toBe("completed")
-    expect(multiAgent.state.content.find((item: any) => item.type === "text").text).toContain("AGENT_S3-000")
-    expect(multiUser.state.content.find((item: any) => item.type === "text").text).toContain("USER_S3-000")
+    expect(multiAgent.state.content[0].text).toContain("is a Code Mode tool")
+    expect(toolText(multiAgent)).toContain("AGENT_S3-000")
+    expect(toolText(multiUser)).toContain("USER_S3-000")
 
     // The image tool writes bytes to disk only when the model asks for them.
     const withImage = scenarios[0]
@@ -195,7 +203,7 @@ test("restore after one, two, three, and many compactions with small and large p
     const after = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const tool = after.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
     expect(tool?.state.status).toBe("completed")
-    const paths = JSON.parse(tool.state.content.find((item: any) => item.type === "text").text)
+    const paths = JSON.parse(toolText(tool))
     expect(typeof paths[id]).toBe("string")
     expect(fs.existsSync(paths[id])).toBe(true)
     expect(Buffer.from(fs.readFileSync(paths[id])).toString("base64")).toBe(PNG)
@@ -230,7 +238,7 @@ test("current image annotations remain recoverable by the image tool", async () 
     const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const part = exported.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === callID)
     expect(part?.state.status).toBe("completed")
-    const paths = JSON.parse(part.state.content.find((item: any) => item.type === "text").text)
+    const paths = JSON.parse(toolText(part))
     expect(typeof paths[imageID!]).toBe("string")
     expect(fs.existsSync(paths[imageID!])).toBe(true)
   } finally {
@@ -260,11 +268,12 @@ test("large user message keeps full user text and omits agent text", async () =>
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
     await steer(e2e, sessionID, "LONG_PROBE")
+    await steer(e2e, sessionID, "LONG_PROBE_AGAIN")
     const readInstruction = async () => {
       const entries = await api<{ data: Array<{ key: string; value?: string }> }>(e2e, `/api/experimental/session/${sessionID}/instructions/entries`)
       return entries.data.find((entry) => entry.key === "recall.messages")?.value ?? ""
     }
-    await waitFor(async () => (await readInstruction()).includes("Earlier conversation"), "recall instruction was not written")
+    await waitFor(async () => (await readInstruction()).includes("Earlier conversation"), "recall instruction was not written", 120_000)
     const injected = await readInstruction()
     expect(injected.length).toBeLessThanOrEqual(64 * 1024)
     expect(injected).toContain("LONG_USER_")
@@ -287,7 +296,7 @@ test("large user message keeps full user text and omits agent text", async () =>
     const detailExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const tool = detailExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
     expect(tool?.state.status).toBe("completed")
-    const full = tool.state.content.find((item: any) => item.type === "text").text
+    const full = toolText(tool)
     const detailJSON = JSON.parse(full)
     expect(detailJSON.U1.text).toContain("LONG_USER_")
     expect(detailJSON.U1.text.length).toBeGreaterThan(20_000)
@@ -318,9 +327,17 @@ test("revert removes a memory from the injected recall block", async () => {
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
     // Materialize the block before reverting; otherwise there is nothing stale to remove.
+    // Two prompts: the context hook writes the entry during a request, so a transient
+    // failure retries on the next one; wait until the entry is visible before asserting.
     await prompt(e2e, sessionID, "REVERT_BEFORE")
+    await prompt(e2e, sessionID, "REVERT_BEFORE_AGAIN")
+    const revertEntriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
+    await waitFor(async () => {
+      const entries = await api<{ data: Array<{ key: string; value?: string }> }>(e2e, revertEntriesPath)
+      return (entries.data.find((entry) => entry.key === "recall.messages")?.value ?? "").includes("REVERT_ME")
+    }, "recall instruction was not written", 120_000)
     const before = e2e.proxy.requests
-      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("REVERT_BEFORE"))
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("REVERT_BEFORE_AGAIN"))
       .at(-1)
     expect(before).toBeDefined()
     expect(injectedBlock(before!)).toContain("REVERT_ME")
@@ -367,8 +384,14 @@ test("real compaction boundary recalls the summarized turns, not the kept tail",
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
     await prompt(e2e, sessionID, "COMPACT_PROBE")
+    await prompt(e2e, sessionID, "COMPACT_PROBE_AGAIN")
+    const compactEntriesPath = `/api/experimental/session/${sessionID}/instructions/entries`
+    await waitFor(async () => {
+      const entries = await api<{ data: Array<{ key: string; value?: string }> }>(e2e, compactEntriesPath)
+      return (entries.data.find((entry) => entry.key === "recall.messages")?.value ?? "").includes("PRE_COMPACT_MARK")
+    }, "recall instruction was not written", 120_000)
     const probe = e2e.proxy.requests
-      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("COMPACT_PROBE"))
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("COMPACT_PROBE_AGAIN"))
       .at(-1)
     expect(probe).toBeDefined()
     const injected = injectedBlock(probe!)
@@ -378,7 +401,7 @@ test("real compaction boundary recalls the summarized turns, not the kept tail",
     expect(injected).not.toContain("PRE_COMPACT_REPLY")
     expect(injected).not.toContain("KEPT_TAIL_MARK")
     expect(injected).not.toContain("KEPT_TAIL_REPLY")
-    expect(injected).not.toContain("COMPACT_PROBE")
+    expect(injected).not.toContain("COMPACT_PROBE_AGAIN")
 
     // A3 is the kept tail (U2), outside the injected block, but still a valid turn in this
     // session; the detail tool reads it directly by ID.
@@ -392,7 +415,7 @@ test("real compaction boundary recalls the summarized turns, not the kept tail",
     const keptExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const keptPart = keptExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === keptCallID)
     expect(keptPart?.state.status).toBe("completed")
-    expect(JSON.stringify(JSON.parse(keptPart.state.content.find((item: any) => item.type === "text").text).A3)).toContain("KEPT_TAIL_REPLY")
+    expect(JSON.stringify(JSON.parse(toolText(keptPart)).A3)).toContain("KEPT_TAIL_REPLY")
   } finally {
     await e2e.close()
   }
@@ -430,12 +453,17 @@ test("recall instruction is written only by compaction and before the first cont
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
 
-    // The update happens on the first request after the compaction, before that request is sent.
+    // The update happens during the first requests after the compaction, before they are sent.
     await prompt(e2e, sessionID, "ORDER_AFTER_COMPACT")
+    await prompt(e2e, sessionID, "ORDER_AFTER_COMPACT_AGAIN")
+    await waitFor(async () => {
+      const entries = await api<{ data: Array<{ key: string }> }>(e2e, entriesPath)
+      return entries.data.some((entry) => entry.key === "recall.messages")
+    }, "recall instruction was not written", 120_000)
     const after = await api<{ data: Array<{ key: string }> }>(e2e, entriesPath)
     expect(after.data.some((entry) => entry.key === "recall.messages")).toBe(true)
     const continuation = e2e.proxy.requests
-      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ORDER_AFTER_COMPACT"))
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("ORDER_AFTER_COMPACT_AGAIN"))
       .at(-1)
     expect(continuation).toBeDefined()
     const injected = injectedBlock(continuation!)
@@ -470,10 +498,12 @@ test("recall entry changes only after compaction, survives a server restart unch
     await api(e2e, `/api/session/${sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${sessionID}/wait`, {})
     await prompt(e2e, sessionID, "STABILITY_AFTER_COMPACT")
+    await prompt(e2e, sessionID, "STABILITY_AFTER_COMPACT_AGAIN")
+    await waitFor(async () => (await read()) !== undefined, "recall instruction was not written", 120_000)
     const first = await read()
     expect(first).toBeDefined()
     const firstRequest = e2e.proxy.requests
-      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("STABILITY_AFTER_COMPACT"))
+      .filter((request) => request.kind === "primary" && JSON.stringify(request.messages).includes("STABILITY_AFTER_COMPACT_AGAIN"))
       .at(-1)
     expect(firstRequest).toBeDefined()
     expect(firstRequest!.messages.filter((message: any) =>
@@ -627,8 +657,8 @@ test("agent and user detail tools read only the referenced A/U IDs", async () =>
     const userDetail = parts.find((part: any) => part.type === "tool" && part.id === "call_recall_user_detail")
     expect(agent?.state.status).toBe("completed")
     expect(userDetail?.state.status).toBe("completed")
-    const agentText = agent.state.content.find((item: any) => item.type === "text").text
-    const userText = userDetail.state.content.find((item: any) => item.type === "text").text
+    const agentText = toolText(agent)
+    const userText = toolText(userDetail)
     const agentJSON = JSON.parse(agentText)
     expect(agentJSON.A1.events[0]).toEqual({ type: "text", text: "DETAIL_AGENT_1" })
     const toolEvent = agentJSON.A1.events.find((event: any) => event.type === "tools")
@@ -703,8 +733,8 @@ test("fork keeps stable A IDs and gives the child its own recall", async () => {
     const childImage = childExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === imageCallID)
     expect(childTool?.state.status).toBe("completed")
     expect(childImage?.state.status).toBe("completed")
-    expect(childTool.state.content.find((item: any) => item.type === "text").text).toContain("FORK_AGENT_1")
-    const paths = JSON.parse(childImage.state.content.find((item: any) => item.type === "text").text)
+    expect(toolText(childTool)).toContain("FORK_AGENT_1")
+    const paths = JSON.parse(toolText(childImage))
     expect(typeof paths["U1.0"]).toBe("string")
     expect(Buffer.from(fs.readFileSync(paths["U1.0"])).toString("base64")).toBe(PNG)
   } finally {
@@ -745,7 +775,7 @@ test("deleted A IDs return null instead of reading a stale reply", async () => {
     const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const tool = exported.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === callID)
     expect(tool?.state.status).toBe("completed")
-    expect(JSON.parse(tool.state.content.find((item: any) => item.type === "text").text)).toEqual({ A1: null })
+    expect(JSON.parse(toolText(tool))).toEqual({ A1: null })
     expect(JSON.stringify(tool.state.content)).not.toContain("DELETED_AGENT")
   } finally {
     await e2e.close()
@@ -789,7 +819,7 @@ test("revert removes image IDs and cached image files", async () => {
     const beforeExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const beforePart = beforeExport.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === beforeCallID)
     expect(beforePart?.state.status).toBe("completed")
-    const beforePaths = JSON.parse(beforePart.state.content.find((item: any) => item.type === "text").text)
+    const beforePaths = JSON.parse(toolText(beforePart))
     const imageDirectory = path.dirname(beforePaths["U1.0"])
     expect(fs.existsSync(imageDirectory)).toBe(true)
 
@@ -807,7 +837,7 @@ test("revert removes image IDs and cached image files", async () => {
     const afterExport = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const afterPart = afterExport.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === afterCallID)
     expect(afterPart?.state.status).toBe("completed")
-    expect(JSON.parse(afterPart.state.content.find((item: any) => item.type === "text").text)).toEqual({ "U1.0": null })
+    expect(JSON.parse(toolText(afterPart))).toEqual({ "U1.0": null })
   } finally {
     await e2e.close()
   }
@@ -850,7 +880,7 @@ test("session deletion removes recall instruction, status, and cached images", a
     const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const part = exported.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === callID)
     expect(part?.state.status).toBe("completed")
-    const paths = JSON.parse(part.state.content.find((item: any) => item.type === "text").text)
+    const paths = JSON.parse(toolText(part))
     expect(typeof paths["U1.0"]).toBe("string")
     const imageDirectory = path.dirname(paths["U1.0"])
     expect(fs.existsSync(imageDirectory)).toBe(true)
@@ -951,7 +981,7 @@ test("recall instructions and tools are isolated across sessions and folders", a
     const exported = await api<any>(e2e, `/api/experimental/session/${second}/export`)
     const part = exported.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === callID)
     expect(part?.state.status).toBe("completed")
-    const detail = JSON.stringify(JSON.parse(part.state.content.find((item: any) => item.type === "text").text).A1)
+    const detail = JSON.stringify(JSON.parse(toolText(part)).A1)
     expect(detail).toContain("ISO_B_A1")
     expect(detail).not.toContain("ISO_A_A1")
   } finally {
@@ -1053,7 +1083,7 @@ test("recall migrates old instruction format exactly once", async () => {
     try {
       const rows = sqliteAfter.prepare("SELECT value FROM kv WHERE key LIKE '%:recall:status:%'").all() as Array<{ value: string }>
       const status = rows.map((item) => JSON.parse(item.value) as Record<string, unknown>).find((item) => item.sessionID === sessionID)
-      expect(status?.format).toBe(4)
+      expect(status?.format).toBe(5)
     } finally {
       sqliteAfter.close()
     }

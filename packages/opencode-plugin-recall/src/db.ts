@@ -35,6 +35,7 @@ export async function openDB(filePath: string): Promise<DB | undefined> {
       }
     }
     const db = new sqlite.Database(filePath, { readonly: true, strict: false })
+    db.query("PRAGMA busy_timeout = 5000").all()
     return { query: (sql, ...params) => db.query(sql).all(...params), close: () => db.close() }
   } catch {
     // Node runtimes use node:sqlite; fall through.
@@ -47,6 +48,7 @@ export async function openDB(filePath: string): Promise<DB | undefined> {
       }
     }
     const db = new sqlite.DatabaseSync(filePath, { readonly: true })
+    db.prepare("PRAGMA busy_timeout = 5000").all()
     return { query: (sql, ...params) => db.prepare(sql).all(...params), close: () => db.close() }
   } catch {
     return undefined

@@ -104,9 +104,9 @@ export async function setupMemories(context: Context) {
     "## Important memories (curated by user)",
     "",
     ...(mode === "reference"
-      ? [`Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`]
+      ? [`Agent replies are referenced by A<seq>; read one with tools.${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`]
       : []),
-    `Image placeholders can be recovered with ${IMAGE_TOOL}({ ids: ["U12.0"] }).`,
+    `Image placeholders can be recovered with tools.${IMAGE_TOOL}({ ids: ["U12.0"] }).`,
     "",
   ].join("\n") + "\n"
 
@@ -266,7 +266,7 @@ export async function setupMemories(context: Context) {
   const toolRegistration = await context.tool.transform((editor) => {
     if (!hasTool(IMAGE_TOOL)) editor.add({
       name: IMAGE_TOOL,
-      options: { codemode: false },
+      options: { codemode: true },
       description:
         "Recover images by ID from this session. Current session only; returns temporary file paths.",
       input: {
@@ -297,7 +297,7 @@ export async function setupMemories(context: Context) {
     })
     if (!hasTool(AGENT_REPLY_TOOL)) editor.add({
       name: AGENT_REPLY_TOOL,
-      options: { codemode: false },
+      options: { codemode: true },
       description:
         "Read agent replies by ID from this session. Current session only; returns full JSON details with assistant text and raw tool call input/output.",
       input: {
@@ -326,7 +326,7 @@ export async function setupMemories(context: Context) {
     })
     if (!hasTool(USER_MESSAGE_TOOL)) editor.add({
       name: USER_MESSAGE_TOOL,
-      options: { codemode: false },
+      options: { codemode: true },
       description:
         "Read full user messages by ID from this session. Current session only; returns full JSON text and file metadata.",
       input: {

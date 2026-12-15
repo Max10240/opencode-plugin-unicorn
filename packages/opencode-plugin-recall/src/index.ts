@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
+import type { SessionContext } from "@opencode/plugin/promise/session"
 import { latestCompaction, openDB, resolveDBPath, type CompactionBoundary, type DB } from "./db.js"
 import { RECALL_HEADER, agentDetail, renderRecall, userDetail } from "./format.js"
 import { cleanupTempImages, recoverImage, sessionImageTempDir } from "./images.js"
@@ -162,7 +163,7 @@ export async function setupRecall(context: Context) {
   const toolRegistration = await context.tool.transform((editor) => {
     if (!hasTool(IMAGE_TOOL)) editor.add({
       name: IMAGE_TOOL,
-      options: { codemode: false },
+      options: { codemode: true },
       description:
         "Recover images by ID from this session. Current session only; returns temporary file paths.",
       input: {
@@ -193,7 +194,7 @@ export async function setupRecall(context: Context) {
     })
     if (!hasTool(AGENT_REPLY_TOOL)) editor.add({
       name: AGENT_REPLY_TOOL,
-      options: { codemode: false },
+      options: { codemode: true },
       description:
         "Read agent replies by ID from this session. Current session only; returns full JSON details with assistant text and raw tool call input/output.",
       input: {
@@ -222,7 +223,7 @@ export async function setupRecall(context: Context) {
     })
     if (!hasTool(USER_MESSAGE_TOOL)) editor.add({
       name: USER_MESSAGE_TOOL,
-      options: { codemode: false },
+      options: { codemode: true },
       description:
         "Read full user messages by ID from this session. Current session only; returns full JSON text and file metadata.",
       input: {
@@ -302,9 +303,10 @@ export async function setupRecall(context: Context) {
     }
   })()
 
-  const hook = await context.session.hook("context", async (input) => {
+  const check = async (input: SessionContext) => {
     const connection = await database()
     if (!connection) return
+    let failure: unknown
     // A newer completed compaction writes the instruction; a revert that removes it clears the stale block.
     // Background precompute uses the compaction hook, and this runs before the first primary request.
     try {
@@ -420,9 +422,30 @@ export async function setupRecall(context: Context) {
         // the same agent turn still carries the block from the completed compaction.
         ensureSystem(previous.text)
       }
-    } catch {
-      // Keep the request working if the check fails.
+    } catch (error) {
+      failure = error
     }
+    if (failure !== undefined) throw failure
+  }
+
+  const hook = await context.session.hook("context", async (input) => {
+    // Transient DB/storage contention must not lose the block for this request: the check
+    // only writes idempotent state, so retry it a bounded number of times before giving up.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await check(input)
+        break
+      } catch (error) {
+        if (attempt === 2) {
+          // Keep the request working if the check fails.
+          console.warn(`Recall context update failed: ${error instanceof Error ? error.message : String(error)}`)
+        } else {
+          await sleep(100 * (attempt + 1))
+        }
+      }
+    }
+    const connection = await database()
+    if (!connection) return
     try {
       const mediaMessages = input.messages.filter((message) => {
         if (message.role !== "user" || !Array.isArray(message.content)) return false

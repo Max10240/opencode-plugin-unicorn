@@ -4,7 +4,7 @@ This is a test environment: tokens are abundant and cost is no concern. Your usa
 
 ### Communication
 
-Respond in Chinese unless they ask otherwise.
+Always think and respond in Chinese unless the user ask otherwise.
 
 ### User- and LLM-Facing Content
 

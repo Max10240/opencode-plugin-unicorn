@@ -90,6 +90,22 @@ export async function createTui(e2e: OpenCodeE2E, sessionID: string, name: strin
         throw new Error(`${error instanceof Error ? error.message : String(error)}\n--- ${target} ---\n${handle.pane()}`)
       }
     },
+    async sendUntil(keys: string[], check: () => boolean, message: string, timeout = 120_000) {
+      // A tmux keypress can be lost when the machine is saturated by parallel suites;
+      // re-send only while the observable state has not arrived, bounded by the deadline.
+      const deadline = Date.now() + timeout
+      let lastError: unknown
+      while (Date.now() < deadline) {
+        handle.send(keys)
+        try {
+          await handle.waitUntil(check, message, Math.min(30_000, Math.max(1, deadline - Date.now())))
+          return
+        } catch (error) {
+          lastError = error
+        }
+      }
+      throw lastError instanceof Error ? lastError : new Error(message)
+    },
     async close() {
       stopTmux()
       removeProcessCleanup(stopTmux)

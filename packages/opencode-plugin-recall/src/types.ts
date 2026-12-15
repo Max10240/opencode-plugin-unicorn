@@ -1,5 +1,5 @@
 export const INSTRUCTION_KEY = "recall.messages"
-export const RECALL_FORMAT = 4
+export const RECALL_FORMAT = 5
 export const DEFAULT_MAX_CHARS = 64 * 1024
 export const DEFAULT_TEMP_TTL_MS = 86_400_000
 export const MAX_IMAGE_IDS = 20

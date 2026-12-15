@@ -1,4 +1,6 @@
 import {
+  AGENT_REPLY_TOOL,
+  IMAGE_TOOL,
   MAX_IMAGE_IDS,
   agentID,
   userID,
@@ -50,6 +52,8 @@ export function countMemoryBlocks(text: string): number {
 export function instructionNeedsRebuild(value: unknown): boolean {
   if (typeof value !== "string") return true
   return !value.includes("Image placeholders can be recovered with") ||
+    value.includes(`with ${AGENT_REPLY_TOOL}({`) ||
+    value.includes(`with ${IMAGE_TOOL}({`) ||
     value.includes("User messages are verbatim.") ||
     value.includes("A truncated user message can be read with") ||
     value.includes("Read full details with") ||

@@ -159,6 +159,30 @@ test("records a full snapshot, a delta, a compaction reset and auxiliary request
   await expect(stat(started.path)).rejects.toBeDefined()
 })
 
+test("repeated non-prefix primaries after one compaction are context-rewrites, not new compactions", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "session-record-test-"))
+  const project = await mkdtemp(path.join(os.tmpdir(), "session-record-project-"))
+  roots.push(root, project)
+  const manager = new SessionRecordManager(fakeContext(project), resolveOptions({ enabled: true }), root)
+  const started = await manager.start({ sessionID: "ses_dedupe" })
+  const send = async (messages: unknown[]) => {
+    manager.onContext({ sessionID: "ses_dedupe", messages } as any)
+    await manager.onHttpRequest(event("ses_dedupe", "primary", JSON.stringify({ model: "test-model", messages })))
+  }
+  manager.onPrompt({ sessionID: "ses_dedupe", messageID: "msg_1", prompt: { text: "hello" } } as any)
+  await send([user("msg_1", "hello")])
+  await send([checkpoint("msg_9"), assistant("msg_2", "world")])
+  // Same checkpoint, but an earlier message changed: still the same compaction boundary.
+  await send([checkpoint("msg_9"), assistant("msg_2", "world changed")])
+  await send([checkpoint("msg_9"), assistant("msg_2", "world changed"), assistant("msg_11", "continued")])
+  // A new checkpoint is a new compaction.
+  await send([checkpoint("msg_20")])
+  const lines = (await readFile(path.join(started.path, "requests.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line))
+  expect(lines.map((line) => line.reason)).toEqual(["first", "compaction", "context-rewrite", undefined, "compaction"])
+  expect(lines.map((line) => line.mode)).toEqual(["full", "full", "full", "delta", "full"])
+  await manager.stop({ sessionID: "ses_dedupe" })
+})
+
 test("remembers a custom output root across manager restarts", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "session-record-test-"))
   const project = await mkdtemp(path.join(os.tmpdir(), "session-record-project-"))

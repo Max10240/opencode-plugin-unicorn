@@ -6,6 +6,7 @@ import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { applyByteDelta } from "../src/wire.js"
+import { openDB, readMessages } from "../../opencode-plugin-recall/src/db.js"
 
 setDefaultTimeout(300_000)
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..")
@@ -194,7 +195,14 @@ test.serial("records a multi-turn multi-compaction conversation over websocket",
     const resets = primary.filter((record) => record.mode === "full" && record.reason === "compaction")
     expect(resets.length).toBeGreaterThanOrEqual(2)
     expect(resets[0]).toMatchObject({ exchange: 3 })
-    expect(primary.filter((record) => record.mode === "full")).toHaveLength(resets.length + 1)
+    // Repeated non-prefix primaries after the same checkpoint are context-rewrites (still full).
+    const rewrites = primary.filter((record) => record.mode === "full" && record.reason === "context-rewrite")
+    expect(primary.filter((record) => record.mode === "full")).toHaveLength(resets.length + rewrites.length + 1)
+    // One recorder reset per completed DB compaction (per distinct checkpoint).
+    const db = await openDB(path.join(e2e.root, "opencode.db"))
+    expect(db).toBeDefined()
+    expect(readMessages(db!, sessionID).filter((message) => message.type === "compaction" && message.data?.status === "completed")).toHaveLength(resets.length)
+    db!.close()
     expect(primary.at(-1)?.exchange).toBe(5)
     expect(primary.filter((record) => record.mode === "delta").length).toBeGreaterThanOrEqual(4)
 

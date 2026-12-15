@@ -9,6 +9,13 @@ import { seedConversation } from "../../../test/fixtures/conversation.js"
 
 setDefaultTimeout(120_000)
 
+function toolText(part: any): string {
+  const items = (part?.state?.content ?? []) as Array<{ type?: string; text?: string }>
+  const texts = items.filter((item) => item.type === "text" && typeof item.text === "string").map((item) => item.text as string)
+  const actual = texts.filter((text) => !text.startsWith("<tool-repair>"))
+  return (actual.length > 0 ? actual : texts).join("\n")
+}
+
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 function rpcURL(directory: string, method: string) {
@@ -176,7 +183,8 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const detailExport = await api<any>(e2e, `/api/experimental/session/${first}/export`)
     const detailPart = detailExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === detailCallID)
     expect(detailPart?.state.status).toBe("completed")
-    const detailText = detailPart.state.content.find((item: any) => item.type === "text").text
+    expect(detailPart.state.content[0].text).toContain("is a Code Mode tool")
+    const detailText = toolText(detailPart)
     const detailJSON = JSON.parse(detailText)
     expect(detailJSON.A1.events[0]).toEqual({ type: "text", text: "MEM_A_AGENT_FIRST_0" })
     const toolEvent = detailJSON.A1.events.find((event: any) => event.type === "tools")
@@ -197,7 +205,7 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const foreignExport = await api<any>(e2e, `/api/experimental/session/${first}/export`)
     const foreignPart = foreignExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === foreignCallID)
     expect(foreignPart?.state.status).toBe("completed")
-    expect(JSON.stringify(JSON.parse(foreignPart.state.content.find((item: any) => item.type === "text").text)[`A${foreignSeq}`])).toContain("MEM_A_AGENT")
+    expect(JSON.stringify(JSON.parse(toolText(foreignPart))[`A${foreignSeq}`])).toContain("MEM_A_AGENT")
 
     // The same A1 in another session resolves to that session's turn, not the first session's.
     const otherSessionCallID = "call_memories_other_session_detail"
@@ -210,7 +218,7 @@ test("memories panel RPC, instruction injection, and isolation across sessions a
     const otherExport = await api<any>(e2e, `/api/experimental/session/${second}/export`)
     const otherPart = otherExport.data.messages.flatMap((message: any) => message.content ?? []).find((part: any) => part.type === "tool" && part.id === otherSessionCallID)
     expect(otherPart?.state.status).toBe("completed")
-    const otherDetail = JSON.stringify(JSON.parse(otherPart.state.content.find((item: any) => item.type === "text").text).A1)
+    const otherDetail = JSON.stringify(JSON.parse(toolText(otherPart)).A1)
     expect(otherDetail).toContain("MEM_B_AGENT_FIRST_0")
     expect(otherDetail).not.toContain("MEM_A_AGENT_FIRST_0")
 
@@ -321,7 +329,7 @@ test("session deletion removes curated state, instruction, and cached images", a
     const exported = await api<any>(e2e, `/api/experimental/session/${sessionID}/export`)
     const part = exported.data.messages.flatMap((message: any) => message.content ?? []).find((item: any) => item.type === "tool" && item.id === callID)
     expect(part?.state.status).toBe("completed")
-    const paths = JSON.parse(part.state.content.find((item: any) => item.type === "text").text)
+    const paths = JSON.parse(toolText(part))
     expect(typeof paths["U1.0"]).toBe("string")
     const imageDirectory = path.dirname(paths["U1.0"])
     expect(existsSync(imageDirectory)).toBe(true)

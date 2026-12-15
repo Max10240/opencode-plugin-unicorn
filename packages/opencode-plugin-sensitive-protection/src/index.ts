@@ -334,7 +334,7 @@ export async function setupSensitiveProtection(context: PluginContext) {
     disposals.push(await context.tool.transform((editor) => {
       editor.add({
         name: REGISTER_TOOL_NAME,
-        options: { codemode: false },
+        options: { codemode: true },
         description: "Register a file for local redaction. The file is parsed locally; values are never returned.",
         input: {
           type: "object",
@@ -382,7 +382,7 @@ export async function setupSensitiveProtection(context: PluginContext) {
       })
       editor.add({
         name: UNPROTECT_REQUEST_TOOL_NAME,
-        options: { codemode: false },
+        options: { codemode: true },
         description: "Request user approval to unprotect a file. Protection is removed only after the user approves in the TUI.",
         input: {
           type: "object",

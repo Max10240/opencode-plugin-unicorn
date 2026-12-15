@@ -5,6 +5,7 @@ import path from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { SessionCompaction, SessionContext, SessionHttpRequest, SessionPrompt } from "@opencode/plugin/promise/session"
 import {
+  compactionKey,
   detectCompaction,
   isPrefixExtension,
   lastUserMessage,
@@ -105,6 +106,8 @@ type Runtime = {
   wsHandshake?: { readonly url: string; readonly headers: Record<string, string> }
   pendingWs?: Capture
   landed: boolean
+  lastCompactionKey?: string
+  compactionResetAwaitingKey?: boolean
   finished: boolean
   inFlight: number
   idleWaiters: Array<() => void>
@@ -714,17 +717,37 @@ export class SessionRecordManager {
         mode = "full"
         reason = "first"
       } else if (pending !== undefined) {
+        // A landed reset recorded without pending context adopts this checkpoint as its own,
+        // so the same compaction is not counted again from the pending path.
+        const key = pending.compaction === undefined ? undefined : compactionKey(pending.messages)
+        const adopted = runtime.compactionResetAwaitingKey === true && key !== undefined
+        if (adopted) {
+          runtime.lastCompactionKey = key
+          runtime.compactionResetAwaitingKey = false
+        }
         if (isPrefixExtension(previous.fingerprints, pending.fingerprints)) {
           mode = "delta"
           reason = undefined
           base = previous.seq
         } else {
           mode = "full"
-          reason = pending.compaction === undefined ? "context-rewrite" : "compaction"
+          if (key !== undefined && !adopted && key !== runtime.lastCompactionKey) {
+            reason = "compaction"
+            runtime.lastCompactionKey = key
+          } else if (pending.compaction !== undefined && key === undefined) {
+            reason = "compaction"
+          } else {
+            reason = "context-rewrite"
+          }
         }
       } else if (runtime.landed) {
         mode = "full"
-        reason = "compaction"
+        if (runtime.compactionResetAwaitingKey === true) {
+          reason = "context-rewrite"
+        } else {
+          reason = "compaction"
+          runtime.compactionResetAwaitingKey = true
+        }
       } else {
         mode = "delta"
         reason = undefined

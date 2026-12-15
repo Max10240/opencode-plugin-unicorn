@@ -62,10 +62,10 @@ export function renderRecall(snapshot: Snapshot, options: RenderOptions = {}): s
   const buildHeader = (shown: number) => [
     `${RECALL_HEADER} (${shown} of ${snapshot.total} user turns)`,
     "User messages are authoritative.",
-    `Agent replies are referenced by A<seq>; read one with ${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`,
-    `Image placeholders look like Image-U<seq>.<index>; call ${IMAGE_TOOL}({ ids: [...] }) for temporary file paths.`,
+    `Agent replies are referenced by A<seq>; read one with tools.${AGENT_REPLY_TOOL}({ ids: ["A12"] }).`,
+    `Image placeholders look like Image-U<seq>.<index>; call tools.${IMAGE_TOOL}({ ids: [...] }) for temporary file paths.`,
     ...(kept.length > 0
-      ? [`Images in the retained context are available by ID: ${kept.map((image) => image.id).join(", ")}; call ${IMAGE_TOOL}({ ids: [...] }).`]
+      ? [`Images in the retained context are available by ID: ${kept.map((image) => image.id).join(", ")}; call tools.${IMAGE_TOOL}({ ids: [...] }).`]
       : []),
     "",
   ].join("\n")

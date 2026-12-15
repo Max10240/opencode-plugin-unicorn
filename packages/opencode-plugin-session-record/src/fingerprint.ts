@@ -103,3 +103,16 @@ export function detectCompaction(messages: readonly unknown[]): "summary" | "nat
   }
   return summary ? "summary" : undefined
 }
+
+/** Fingerprint of the message carrying the compaction checkpoint (summary text or native part). */
+export function compactionKey(messages: readonly unknown[]): string | undefined {
+  for (const message of messages) {
+    if (!isRecord(message)) continue
+    if (message.role === "user" && isCheckpointText(messageText(message))) return messageFingerprint(message)
+    if (!Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (isRecord(part) && part.type === "compaction") return messageFingerprint(message)
+    }
+  }
+  return undefined
+}

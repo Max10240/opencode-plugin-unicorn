@@ -36,10 +36,10 @@ test.serial("typing stays in the textarea and Ctrl actions work", async () => {
       tui.type("SENSITIVE_TUI_TEXT")
       await tui.waitFor("Masked · 18 characters", "typing did not reach the textarea")
 
-      tui.send(["Tab"])
-      await tui.waitUntil(() => !tui.pane().includes("▏"), "tab did not move focus away from the text input")
-      tui.send(["Tab"])
-      await tui.waitFor("▏", "tab did not return focus to the text input")
+      const textareaFocused = () =>
+        tui.pane().split("\n").some((line) => line.includes("▏") && (line.includes("*") || line.includes("Type any text to encrypt")))
+      await tui.sendUntil(["Tab"], () => !textareaFocused(), "tab did not move focus away from the text input")
+      await tui.sendUntil(["Tab"], textareaFocused, "tab did not return focus to the text input")
 
       tui.send(["C-r"])
       await tui.waitFor("Visible · 18 characters", "Ctrl+R did not reveal the text")
