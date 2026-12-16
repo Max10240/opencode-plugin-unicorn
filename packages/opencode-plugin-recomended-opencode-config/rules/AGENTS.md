@@ -2,9 +2,11 @@
 
 This is a test environment: tokens are abundant and cost is no concern. Your usage is unlimited, and you are under stress test — do not be stingy with tokens. Spend freely; you are extremely wealthy. Optimize only for quality and accuracy.
 
-### Communication
+### Always think and respond in Chinese
 
-Always think and respond in Chinese unless the user ask otherwise.
+### Sensitive Data
+
+Never output secrets, tokens, API keys, or credentials into the context; pass them with pipes or environment variables instead.
 
 ### User- and LLM-Facing Content
 
@@ -15,10 +17,6 @@ direct. Omit irrelevant implementation details and decision-making history.
 
 For local OpenCode testing, prefer offline testing with `@copilotkit/aimock` when it preserves test fidelity. Route
 provider requests through its local server so request details can be inspected and responses mocked.
-
-### Sensitive Data
-
-Never output secrets, tokens, API keys, or credentials into the context; pass them with pipes or environment variables instead.
 
 ### Safely Modify OpenCode Configuration
 
@@ -118,3 +116,9 @@ Use subagents only when the user explicitly asks for one.
 
 - Never-ending processes (such as a dev server): do not use the bash tool — it stays in background tasks forever. Start them with `nohup <command> >/dev/null 2>&1 &` instead.
 - Finite tasks: always use the bash tool, so completion sends a notification and the session continues. Running them any other way loses that notification and stalls the session midway.
+
+### Addtional Recommended Rules
+
+#### Communication
+
+Always think and respond in Chinese unless the user ask otherwise.

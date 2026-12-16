@@ -33,6 +33,23 @@ export type InfiniteLoopAbort =
   | { readonly type: "failed" }
   | { readonly type: "interrupted"; readonly reason: string }
 
+/**
+ * A task snapshot durable across a server restart. Only the fields that define
+ * the remaining work survive; transient timer/phase state is rebuilt on restore.
+ */
+export type PersistedInfiniteLoop = {
+  readonly version: 1
+  readonly sessionID: string
+  readonly startedAt: number
+  readonly deadline: number
+  readonly cooldownMs: number
+  readonly sentCount: number
+  readonly lastSentAt?: number
+  readonly lastInputAt?: number
+  /** A manual interruption paused the loop; restoration keeps that pause. */
+  readonly paused?: boolean
+}
+
 export type InfiniteLoopTimers = {
   setTimeout(run: () => void, delay: number): unknown
   clearTimeout(timer: unknown): void
@@ -116,6 +133,45 @@ export class InfiniteLoopController {
     if (alreadyIdle) this.armFire(task)
     else this.arm(task, "deadline", task.deadline)
     return this.emit(sessionID)
+  }
+
+  /**
+   * Re-arms a task persisted before a restart with its original deadline, cooldown, and
+   * counters. Returns false without touching a live task, so a location that loads later
+   * never overwrites the running copy. A deadline that passed during downtime records an
+   * expired outcome instead of resuming.
+   */
+  restore(stored: PersistedInfiniteLoop): boolean {
+    if (this.tasks.has(stored.sessionID)) return false
+    const now = this.options.now()
+    if (now >= stored.deadline) {
+      this.outcomes.set(stored.sessionID, {
+        reason: "expired",
+        at: now,
+        ...(stored.sentCount > 0 ? { sentCount: stored.sentCount } : {}),
+        ...(stored.lastSentAt === undefined ? {} : { lastSentAt: stored.lastSentAt }),
+      })
+      this.emit(stored.sessionID)
+      return false
+    }
+    const task: Task = {
+      sessionID: stored.sessionID,
+      startedAt: stored.startedAt,
+      deadline: stored.deadline,
+      cooldownMs: stored.cooldownMs,
+      sentCount: stored.sentCount,
+      ...(stored.lastSentAt === undefined ? {} : { lastSentAt: stored.lastSentAt }),
+      ...(stored.lastInputAt === undefined ? {} : { lastInputAt: stored.lastInputAt }),
+      generation: 1,
+      phase: stored.paused === true ? "paused" : "waiting",
+    }
+    this.tasks.set(stored.sessionID, task)
+    this.outcomes.delete(stored.sessionID)
+    this.backgrounds.delete(stored.sessionID)
+    if (task.phase === "paused") this.arm(task, "deadline", task.deadline)
+    else this.arm(task, "recheck", Math.min(now + this.options.recheckMs, task.deadline))
+    this.emit(stored.sessionID)
+    return true
   }
 
   stop(sessionID: string): InfiniteLoopStatus {

@@ -1,13 +1,19 @@
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
-import { InfiniteLoopController, isSessionBusy, type InfiniteLoopAbort } from "./controller.js"
+import {
+  InfiniteLoopController,
+  isSessionBusy,
+  type InfiniteLoopAbort,
+  type InfiniteLoopStatus,
+  type PersistedInfiniteLoop,
+} from "./controller.js"
 import { MAX_COOLDOWN_MS, infiniteLoopEnabled, parseInfiniteLoopOptions, type InfiniteLoopOptions } from "./options.js"
 import { QUESTION_TOOL, blocksQuestion } from "./question.js"
 import { InfiniteLoopRpc, toListItem, toStatusPayload } from "./rpc.js"
 import { SessionTracker } from "./tracker.js"
 
-type PluginContext = Pick<Context, "options" | "rpc" | "session" | "event" | "location" | "tool">
+type PluginContext = Pick<Context, "options" | "rpc" | "session" | "event" | "location" | "tool" | "storage">
 
 type Runtime = {
   readonly controller: InfiniteLoopController
@@ -16,7 +22,14 @@ type Runtime = {
   context: PluginContext
   contexts: PluginContext[]
   options: InfiniteLoopOptions
+  readonly persistChains: Map<string, Promise<void>>
+  storageWarned: boolean
 }
+
+const STORAGE_PREFIX = "task:"
+const MAX_SCAN_PAGES = 100
+const SESSION_PAGE_SIZE = 200
+const MAX_SESSION_PAGES = 100
 
 // OpenCode can load the same plugin module once per location. Keep the runtime on
 // globalThis so every location instance observes the same tasks and session tree.
@@ -72,6 +85,9 @@ function createRuntime(context: PluginContext, options: InfiniteLoopOptions): Ru
     onError: (error, sessionID) => {
       console.warn(`Infinite loop nudge failed for ${sessionID}: ${describe(error)}`)
     },
+    onState: (sessionID, status) => {
+      void persistStatus(runtime, sessionID, status)
+    },
   })
   Object.assign(runtime, {
     controller,
@@ -80,6 +96,8 @@ function createRuntime(context: PluginContext, options: InfiniteLoopOptions): Ru
     context,
     contexts: [],
     options,
+    persistChains: new Map<string, Promise<void>>(),
+    storageWarned: false,
   })
   shared = runtime
   registry[RUNTIME_KEY] = runtime
@@ -109,6 +127,14 @@ export async function setupInfiniteLoop(context: PluginContext) {
   runtime.refs += 1
   const tracker = runtime.tracker
   const controller = runtime.controller
+
+  // Restore tasks persisted before a restart. Each location setup only hydrates its own
+  // sessions; the shared controller already holds the rest.
+  const loaded = await loadStored(context, controller, tracker).catch((error) => {
+    console.warn(`Infinite loop could not restore persisted tasks: ${describe(error)}`)
+    return 0
+  })
+  if (loaded > 0) console.info(`Infinite loop restored ${loaded} task(s)`)
 
   const idleHook = await context.session.hook("experimental.idle", (event) => {
     try {
@@ -209,11 +235,16 @@ export async function setupInfiniteLoop(context: PluginContext) {
             alreadyIdle = false
           }
         }
-        return toStatusPayload(controller.start(input.sessionID, durationMs, alreadyIdle, cooldownMs))
+        const status = controller.start(input.sessionID, durationMs, alreadyIdle, cooldownMs)
+        // Await the durable write so a restart right after this reply cannot lose the task.
+        await persistStatus(runtime, input.sessionID, status)
+        return toStatusPayload(status)
       },
       stop: async (raw) => {
         const input = raw as { sessionID: string }
-        return toStatusPayload(controller.stop(input.sessionID))
+        const status = controller.stop(input.sessionID)
+        await persistStatus(runtime, input.sessionID, status)
+        return toStatusPayload(status)
       },
     })
   } catch (error) {
@@ -234,6 +265,204 @@ export async function setupInfiniteLoop(context: PluginContext) {
       if (shared === runtime) shared = undefined
       if (registry[RUNTIME_KEY] === runtime) delete registry[RUNTIME_KEY]
     }
+  }
+}
+
+function storageKey(sessionID: string): string {
+  return STORAGE_PREFIX + sessionID
+}
+
+function storageOf(context: PluginContext): PluginContext["storage"] | undefined {
+  const storage = context.storage
+  if (!storage) return undefined
+  if (
+    typeof storage.set !== "function" ||
+    typeof storage.remove !== "function" ||
+    typeof storage.scan !== "function"
+  ) {
+    return undefined
+  }
+  return storage
+}
+
+/**
+ * Persists the durable snapshot of one task after every state change. Writes for a session
+ * are chained so a slow older write cannot overwrite a newer snapshot. Inactive statuses
+ * (stopped, expired, deleted) remove the entry, so only live tasks survive a restart.
+ */
+function persistStatus(runtime: Runtime, sessionID: string, status: InfiniteLoopStatus): Promise<void> {
+  const storage = storageOf(runtime.context)
+  if (storage === undefined) {
+    if (!runtime.storageWarned) {
+      runtime.storageWarned = true
+      console.warn("Infinite loop persistence unavailable: storage is missing, tasks will not survive a restart")
+    }
+    return Promise.resolve()
+  }
+  const value =
+    status.active && status.startedAt !== undefined && status.deadline !== undefined
+      ? {
+          version: 1 as const,
+          sessionID,
+          startedAt: status.startedAt,
+          deadline: status.deadline,
+          cooldownMs: status.cooldownMs ?? runtime.options.cooldownMs,
+          sentCount: status.sentCount ?? 0,
+          ...(status.lastSentAt === undefined ? {} : { lastSentAt: status.lastSentAt }),
+          ...(status.lastInputAt === undefined ? {} : { lastInputAt: status.lastInputAt }),
+          ...(status.phase === "paused" ? { paused: true } : {}),
+          updatedAt: Date.now(),
+        }
+      : undefined
+  const chains = runtime.persistChains
+  const previous = chains.get(sessionID) ?? Promise.resolve()
+  const next = previous
+    .catch(() => undefined)
+    .then(async () => {
+      if (value === undefined) await storage.remove(storageKey(sessionID))
+      else await storage.set(storageKey(sessionID), value as never)
+    })
+    .catch((error) => {
+      console.warn(`Infinite loop could not persist ${sessionID}: ${describe(error)}`)
+    })
+  chains.set(sessionID, next)
+  void next.finally(() => {
+    if (chains.get(sessionID) === next) chains.delete(sessionID)
+  })
+  return next
+}
+
+/**
+ * Plugin storage is shared across folders, so a task entry found in storage may belong to a
+ * session owned by a different OpenCode instance. Only the instance loaded at that session's
+ * exact directory may hydrate it; other entries stay stored for their own location.
+ */
+export function ownsSession(
+  context: Pick<PluginContext, "location">,
+  info: { readonly location?: { readonly directory?: string; readonly workspaceID?: string } } | undefined | null,
+): boolean {
+  const own = context.location
+  if (own === undefined) return true
+  const directory = info?.location?.directory
+  if (directory === undefined) return false
+  if (directory !== own.directory) return false
+  const workspaceID = info?.location?.workspaceID
+  return workspaceID === undefined || own.workspaceID === undefined || workspaceID === own.workspaceID
+}
+
+export async function loadStored(
+  context: PluginContext,
+  controller: Pick<InfiniteLoopController, "restore">,
+  tracker: Pick<SessionTracker, "remember">,
+): Promise<number> {
+  const storage = storageOf(context)
+  if (storage === undefined) return 0
+  let after: string | undefined
+  const seen = new Set<string>()
+  const stored = new Map<string, PersistedInfiniteLoop>()
+  for (let pageIndex = 0; pageIndex < MAX_SCAN_PAGES; pageIndex++) {
+    const page = await storage.scan({
+      prefix: STORAGE_PREFIX,
+      limit: 100,
+      ...(after === undefined ? {} : { after }),
+    })
+    for (const entry of page.entries) {
+      const sessionID = entry.key.slice(STORAGE_PREFIX.length)
+      const state = decodePersisted(entry.value)
+      if (!sessionID || !state || state.sessionID !== sessionID) continue
+      stored.set(sessionID, state)
+    }
+    const next = page.next === undefined || page.next === "" ? undefined : page.next
+    if (!next || next === after || seen.has(next) || page.entries.length === 0) break
+    seen.add(next)
+    after = next
+  }
+
+  let live: Set<string> | undefined
+  let liveLoaded = false
+  let loaded = 0
+  for (const [sessionID, state] of stored) {
+    // A deadline that passed while the server was down ends the task for good.
+    if (state.deadline <= Date.now()) {
+      await storage.remove(storageKey(sessionID)).catch((error) => {
+        console.warn(`Infinite loop could not remove expired task ${sessionID}: ${describe(error)}`)
+      })
+      continue
+    }
+    let info: Awaited<ReturnType<PluginContext["session"]["get"]>> | undefined
+    try {
+      info = await withTimeout(context.session.get({ sessionID }), 5_000)
+    } catch (error) {
+      // Only a session missing from both the read and the authoritative list is deleted. A
+      // startup list can be briefly empty before the session service is ready.
+      if (!liveLoaded) {
+        liveLoaded = true
+        live = await liveSessionIDs(context).catch(() => undefined)
+      }
+      if (live !== undefined && live.size > 0 && !live.has(sessionID)) {
+        await storage.remove(storageKey(sessionID)).catch((removeError) => {
+          console.warn(`Infinite loop could not remove deleted session ${sessionID}: ${describe(removeError)}`)
+        })
+        continue
+      }
+      console.warn(`Infinite loop skipped a missing session ${sessionID}: ${describe(error)}`)
+      continue
+    }
+    if (info === undefined) {
+      console.warn(`Infinite loop skipped a session read that timed out: ${sessionID}`)
+      continue
+    }
+    if (!ownsSession(context, info)) continue
+    tracker.remember(info)
+    if (controller.restore(state)) loaded++
+  }
+  return loaded
+}
+
+async function liveSessionIDs(context: PluginContext): Promise<Set<string> | undefined> {
+  if (typeof context.session?.list !== "function") return undefined
+  const ids = new Set<string>()
+  let cursor: string | undefined
+  for (let pageIndex = 0; pageIndex < MAX_SESSION_PAGES; pageIndex++) {
+    const page = await context.session.list({
+      limit: SESSION_PAGE_SIZE,
+      order: "desc",
+      // Omit `archived` to include both active and archived sessions; this set is only used to
+      // prove that a stored task's session is really gone.
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+    if (!page || !Array.isArray(page.data)) return undefined
+    for (const info of page.data) if (typeof info.id === "string") ids.add(info.id)
+    const next = page.cursor?.next
+    if (typeof next !== "string" || !next) return ids
+    cursor = next
+  }
+  // A truncated set cannot prove a session is gone, so report unknown instead.
+  return undefined
+}
+
+export function decodePersisted(value: unknown): PersistedInfiniteLoop | undefined {
+  if (!isRecord(value) || value.version !== 1) return undefined
+  if (typeof value.sessionID !== "string" || !value.sessionID) return undefined
+  const { startedAt, deadline, cooldownMs, sentCount } = value
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return undefined
+  if (typeof deadline !== "number" || !Number.isFinite(deadline) || deadline <= startedAt) return undefined
+  if (typeof cooldownMs !== "number" || !Number.isFinite(cooldownMs) || cooldownMs < 0) return undefined
+  if (typeof sentCount !== "number" || !Number.isSafeInteger(sentCount) || sentCount < 0) return undefined
+  return {
+    version: 1,
+    sessionID: value.sessionID,
+    startedAt,
+    deadline,
+    cooldownMs,
+    sentCount,
+    ...(typeof value.lastSentAt === "number" && Number.isFinite(value.lastSentAt)
+      ? { lastSentAt: value.lastSentAt }
+      : {}),
+    ...(typeof value.lastInputAt === "number" && Number.isFinite(value.lastInputAt)
+      ? { lastInputAt: value.lastInputAt }
+      : {}),
+    ...(value.paused === true ? { paused: true } : {}),
   }
 }
 

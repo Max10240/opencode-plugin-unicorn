@@ -538,3 +538,105 @@ test("isSessionBusy reads session time transitions", () => {
   expect(isSessionBusy({ time: { busy: 300, idle: 200 } })).toBe(true)
   expect(isSessionBusy({ time: { busy: 100, idle: 200 } })).toBe(false)
 })
+
+test("restore re-arms a persisted task with its original deadline and counters", async () => {
+  const fx = fixture()
+  const restored = fx.controller.restore({
+    version: 1,
+    sessionID: "s1",
+    startedAt: START - 60_000,
+    deadline: START + 3_600_000,
+    cooldownMs: 0,
+    sentCount: 3,
+    lastSentAt: START - 10_000,
+  })
+  expect(restored).toBe(true)
+  expect(fx.controller.status("s1")).toMatchObject({
+    active: true,
+    startedAt: START - 60_000,
+    deadline: START + 3_600_000,
+    sentCount: 3,
+    lastSentAt: START - 10_000,
+  })
+  // The restore rechecks first, then the normal quiet window applies.
+  await fx.advance(RECHECK_MS)
+  await fx.advance(DELAY_MS)
+  expect(fx.sent.map((entry) => entry.sessionID)).toEqual(["s1"])
+  expect(fx.controller.status("s1")).toMatchObject({ sentCount: 4 })
+})
+
+test("restore preserves the remaining cooldown from the last nudge", async () => {
+  const fx = fixture({ cooldownMs: 10_000 })
+  fx.controller.restore({
+    version: 1,
+    sessionID: "s1",
+    startedAt: START - 60_000,
+    deadline: START + 3_600_000,
+    cooldownMs: 10_000,
+    sentCount: 1,
+    lastSentAt: START - 4_000,
+  })
+  // Recheck lands at +2s and arms the fire at lastSentAt + cooldown (+6s), not now + delay only.
+  await fx.advance(RECHECK_MS + 3_999)
+  expect(fx.sent).toEqual([])
+  await fx.advance(1)
+  expect(fx.sent).toEqual([{ sessionID: "s1", at: START + 6_000 }])
+})
+
+test("restore records an expired outcome instead of resuming a lapsed deadline", async () => {
+  const fx = fixture()
+  const restored = fx.controller.restore({
+    version: 1,
+    sessionID: "s1",
+    startedAt: START - 120_000,
+    deadline: START - 1_000,
+    cooldownMs: 0,
+    sentCount: 2,
+    lastSentAt: START - 30_000,
+  })
+  expect(restored).toBe(false)
+  expect(fx.controller.status("s1")).toMatchObject({
+    active: false,
+    sentCount: 2,
+    outcome: { reason: "expired", sentCount: 2 },
+  })
+  await fx.advance(DAY_MS)
+  expect(fx.sent).toEqual([])
+})
+
+test("restore keeps a manual pause paused until the next idle turn", async () => {
+  const fx = fixture()
+  fx.controller.restore({
+    version: 1,
+    sessionID: "s1",
+    startedAt: START - 60_000,
+    deadline: START + 3_600_000,
+    cooldownMs: 0,
+    sentCount: 1,
+    paused: true,
+  })
+  expect(fx.controller.status("s1")).toMatchObject({ active: true, phase: "paused" })
+  await fx.advance(RECHECK_MS * 3)
+  expect(fx.sent).toEqual([])
+  fx.controller.onIdle("s1", [])
+  await fx.advance(DELAY_MS)
+  expect(fx.sent.map((entry) => entry.sessionID)).toEqual(["s1"])
+})
+
+test("restore never overwrites a live task", async () => {
+  const fx = fixture()
+  fx.controller.start("s1", 60 * 60_000, true)
+  const restored = fx.controller.restore({
+    version: 1,
+    sessionID: "s1",
+    startedAt: START - 60_000,
+    deadline: START + 7_200_000,
+    cooldownMs: 0,
+    sentCount: 9,
+  })
+  expect(restored).toBe(false)
+  expect(fx.controller.status("s1")).toMatchObject({ active: true, sentCount: 0, deadline: START + 60 * 60_000 })
+  await fx.advance(DELAY_MS)
+  expect(fx.sent.map((entry) => entry.sessionID)).toEqual(["s1"])
+})
+

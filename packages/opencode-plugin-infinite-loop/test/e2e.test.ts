@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
@@ -48,6 +49,36 @@ async function waitForExportText(e2e: E2E, sessionID: string, text: string) {
     const exported = await api<{ data: unknown }>(e2e, `/api/experimental/session/${sessionID}/export`)
     return JSON.stringify(exported.data).includes(text)
   }, `the exported session never contained ${text}`)
+}
+
+/** Reads the plugin's persisted task for a session straight from the E2E database. */
+function storedTask(e2e: E2E, sessionID: string) {
+  const db = new Database(path.join(e2e.root, "opencode.db"), { readonly: true })
+  try {
+    db.exec("PRAGMA busy_timeout=5000")
+    const suffix = `task:${sessionID}`
+    const row = db
+      .query("SELECT key, value FROM kv WHERE substr(key, -length(?)) = ? ORDER BY time_updated DESC LIMIT 1")
+      .get(suffix, suffix) as { key: string; value: string } | null
+    return row === null ? undefined : { key: row.key, value: JSON.parse(row.value) as Record<string, any> }
+  } finally {
+    db.close()
+  }
+}
+
+/** Replaces the plugin's persisted task in the E2E database, as older state might have left it. */
+function storeTask(e2e: E2E, key: string, value: Record<string, unknown>) {
+  const db = new Database(path.join(e2e.root, "opencode.db"))
+  try {
+    db.exec("PRAGMA busy_timeout=5000")
+    const now = Date.now()
+    db.query(
+      "INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, time_updated = excluded.time_updated",
+    ).run(key, JSON.stringify(value), now, now)
+  } finally {
+    db.close()
+  }
 }
 
 async function waitForSessionIdle(e2e: E2E, sessionID: string) {
@@ -463,3 +494,134 @@ test("deleting a session stops its active loop", async () => {
     await e2e.close()
   }
 })
+
+async function runRestartScenario(mode: "standalone" | "unicorn") {
+  const e2e = await createOpenCodeE2E(
+    mode === "standalone"
+      ? {
+          plugin: "unicorn",
+          pluginPackage: PACKAGE_ROOT,
+          pluginOptions: { ...LOOP_OPTIONS },
+        }
+      : {
+          plugin: "unicorn",
+          pluginPackage: UNICORN_ROOT,
+          pluginOptions: {
+            features: {
+              recommendedOpencodeConfig: false,
+              sendMessageAcrossSessions: false,
+              imageGen: false,
+              notepad: false,
+              showImg: false,
+              promptSearch: false,
+              sessionSearch: false,
+              sensitiveEncrypt: false,
+              sensitiveProtection: false,
+              nonBlocking: false,
+              opencodeGoUsage: false,
+              infiniteLoop: true,
+            },
+            infiniteLoop: { ...LOOP_OPTIONS },
+          },
+        },
+  )
+  try {
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_RESTART_BEGIN", sequenceIndex: 0 },
+      response: { content: "E2E_RESTART_OK" },
+    })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: DEFAULT_MESSAGE },
+      response: { content: "NUDGE_ACK" },
+    })
+
+    const sessionID = await createSession(e2e, `Infinite-Loop-E2E-Restart-${mode}`)
+    await prompt(e2e, sessionID, "E2E_RESTART_BEGIN")
+    const siblingID = await createSession(e2e, `Infinite-Loop-E2E-Restart-Sibling-${mode}`)
+    await prompt(e2e, siblingID, "E2E_RESTART_BEGIN")
+
+    const started = await rpcCall<Status>(e2e, "start", { sessionID, durationMs: 60_000 })
+    expect(started.active).toBe(true)
+    await waitFor(
+      async () => ((await rpcCall<Status>(e2e, "status", { sessionID })).sentCount ?? 0) >= 1,
+      "the first nudge never arrived",
+      20_000,
+    )
+    await waitFor(async () => (await ackCount(e2e, sessionID)) >= 1, "the first nudge turn never completed", 15_000)
+    // Restart only proves something if the snapshot reached durable storage first.
+    await waitFor(
+      async () => (storedTask(e2e, sessionID)?.value.sentCount ?? 0) >= 1,
+      "the task was never persisted",
+      15_000,
+    )
+    const before = await rpcCall<Status>(e2e, "status", { sessionID })
+    const acksBefore = await ackCount(e2e, sessionID)
+
+    await e2e.restart()
+
+    await waitFor(
+      async () => {
+        const status = await rpcCall<Status>(e2e, "status", { sessionID })
+        return (
+          status.active &&
+          status.startedAt === before.startedAt &&
+          status.deadline === before.deadline &&
+          (status.sentCount ?? 0) >= (before.sentCount ?? 0)
+        )
+      },
+      "the loop was not restored after the restart",
+      20_000,
+    )
+    // A sibling session that never started a loop stays untouched by the restore.
+    expect((await rpcCall<Status>(e2e, "status", { sessionID: siblingID })).active).toBe(false)
+    expect(storedTask(e2e, siblingID)).toBeUndefined()
+
+    await waitFor(
+      async () => (await ackCount(e2e, sessionID)) > acksBefore,
+      "the restored loop never nudged again",
+      30_000,
+    )
+
+    const stopped = await rpcCall<Status>(e2e, "stop", { sessionID })
+    expect(stopped.outcome?.reason).toBe("stopped")
+    await waitFor(
+      async () => storedTask(e2e, sessionID) === undefined,
+      "the stopped task stayed persisted and would resurrect after a restart",
+      15_000,
+    )
+
+    // A stopped task must stay stopped across another restart.
+    await e2e.restart()
+    await waitFor(
+      async () => (await rpcCall<Status>(e2e, "status", { sessionID })).active === false,
+      "the stopped task resurrected after a restart",
+      20_000,
+    )
+
+    // A deadline that passes while the server is down ends the task instead of resuming it.
+    await rpcCall<Status>(e2e, "start", { sessionID, durationMs: 60_000 })
+    await waitFor(async () => storedTask(e2e, sessionID) !== undefined, "the new task was never persisted", 15_000)
+    const stored = storedTask(e2e, sessionID)
+    if (stored === undefined) throw new Error("the new task was never persisted")
+    const now = Date.now()
+    await e2e.restart(async () => {
+      storeTask(e2e, stored.key, { ...stored.value, startedAt: now - 120_000, deadline: now - 1_000 })
+    })
+    await waitFor(
+      async () =>
+        (await rpcCall<Status>(e2e, "status", { sessionID })).active === false &&
+        storedTask(e2e, sessionID) === undefined,
+      "a task whose deadline passed during downtime resumed or stayed persisted",
+      20_000,
+    )
+  } finally {
+    await e2e.close()
+  }
+}
+
+for (const mode of ["standalone", "unicorn"] as const) {
+  test(`restores a running loop after a server restart and keeps nudging (${mode})`, async () => {
+    await runRestartScenario(mode)
+  })
+}
+
