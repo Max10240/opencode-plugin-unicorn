@@ -78,6 +78,13 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   const formFocusedText = theme.text?.formfield?.focused ?? theme.text.formfield.base
 
   let lengthTimer: ReturnType<typeof setInterval> | undefined
+  let initialFocusTimer: ReturnType<typeof setTimeout> | undefined
+
+  const cancelInitialFocus = () => {
+    if (initialFocusTimer === undefined) return
+    clearTimeout(initialFocusTimer)
+    initialFocusTimer = undefined
+  }
 
   const syncFocus = () => setPrimaryFocused(primary()?.focused === true)
 
@@ -104,7 +111,8 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
 
   onMount(() => {
     props.context.ui.dialog.set({ size: "large", centered: true })
-    setTimeout(() => {
+    initialFocusTimer = setTimeout(() => {
+      initialFocusTimer = undefined
       primary()?.focus()
       syncFocus()
     }, 50)
@@ -115,6 +123,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   })
 
   onCleanup(() => {
+    cancelInitialFocus()
     if (lengthTimer !== undefined) clearInterval(lengthTimer)
   })
 
@@ -129,6 +138,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   }
 
   const focusPrimary = () => {
+    cancelInitialFocus()
     setKeyFocused(false)
     setTimeout(() => {
       primary()?.focus()
@@ -137,6 +147,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   }
 
   const focusKey = () => {
+    cancelInitialFocus()
     setPrimaryFocused(false)
     if (props.keys.length > 1) {
       setKeyFocused(true)
@@ -147,6 +158,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   }
 
   const focusOutput = () => {
+    cancelInitialFocus()
     setKeyFocused(false)
     setPrimaryFocused(false)
     outInput()?.focus()
@@ -159,6 +171,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
   }
 
   const toggleMode = () => {
+    cancelInitialFocus()
     if (mode() === "text") syncText()
     const next: EncryptMode = mode() === "text" ? "file" : "text"
     setMode(next)
@@ -379,6 +392,7 @@ function EncryptPanel(props: { context: Context; keys: KeyInfo[]; defaultKey: Ke
         backgroundColor={keyFocused() ? theme.background.raised.high : undefined}
         onMouseUp={() => {
           if (props.keys.length > 1) {
+            cancelInitialFocus()
             setPrimaryFocused(false)
             setKeyFocused(true)
             keyTarget()?.focus()

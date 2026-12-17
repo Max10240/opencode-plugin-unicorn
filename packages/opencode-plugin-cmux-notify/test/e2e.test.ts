@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, fullCodeMode, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 
 setDefaultTimeout(180_000)
 
@@ -260,24 +260,32 @@ test.serial("notifies once when a queued prompt follows a running turn", async (
   }
 })
 
-test.serial("waits for a background shell before reporting success", async () => {
+test.serial("waits for background work before reporting success", async () => {
   const harness = lease(shared)
   try {
     await clearNotifications(harness.log)
+    const fullMode = await fullCodeMode(harness.e2e)
     const sessionID = await createSession(harness.e2e, "Cmux-Background-E2E")
     const marker = path.join(harness.e2e.workspace, `cmux-bg-${crypto.randomUUID()}.marker`)
+    const command = `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo CMUX_BG_DONE`
     harness.e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_CMUX_BG", sequenceIndex: 0 },
       response: {
         toolCalls: [
-          {
-            id: "call_cmux_bg",
-            name: "shell",
-            arguments: JSON.stringify({
-              command: `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo CMUX_BG_DONE`,
-              background: true,
-            }),
-          },
+          fullMode
+            ? {
+                id: "call_cmux_bg",
+                name: "execute",
+                arguments: JSON.stringify({
+                  code: `await tools.shell({ command: ${JSON.stringify(command)} }); return "CMUX_BG_DONE"`,
+                  background: true,
+                }),
+              }
+            : {
+                id: "call_cmux_bg",
+                name: "shell",
+                arguments: JSON.stringify({ command, background: true }),
+              },
         ],
       },
     })
@@ -290,9 +298,9 @@ test.serial("waits for a background shell before reporting success", async () =>
         harness.e2e,
         `/api/experimental/job${locationQuery(harness.e2e)}&sessionID=${sessionID}`,
       )
-      return jobs.data.some((job) => job.kind === "shell" && job.status === "running")
-    }, "background shell was not registered", 15_000)
-    await waitFor(() => settled(harness.e2e, sessionID), "turn did not settle with the background shell running")
+      return jobs.data.some((job) => job.kind === (fullMode ? "codemode" : "shell") && job.status === "running")
+    }, "background work was not registered", 15_000)
+    await waitFor(() => settled(harness.e2e, sessionID), "turn did not settle with the background work running")
 
     // The turn's model work is finished, but the background shell is not. The notification
     // must not be posted yet.
@@ -381,19 +389,27 @@ test.serial("drops a pending notification when the session is deleted", async ()
   const harness = lease(shared)
   try {
     await clearNotifications(harness.log)
+    const fullMode = await fullCodeMode(harness.e2e)
     const sessionID = await createSession(harness.e2e, "Cmux-Delete-E2E")
+    const command = `i=0; while [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; echo DELETE_DONE`
     harness.e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_CMUX_DELETE", sequenceIndex: 0 },
       response: {
         toolCalls: [
-          {
-            id: "call_cmux_delete",
-            name: "shell",
-            arguments: JSON.stringify({
-              command: `i=0; while [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; echo DELETE_DONE`,
-              background: true,
-            }),
-          },
+          fullMode
+            ? {
+                id: "call_cmux_delete",
+                name: "execute",
+                arguments: JSON.stringify({
+                  code: `await tools.shell({ command: ${JSON.stringify(command)} }); return "DELETE_DONE"`,
+                  background: true,
+                }),
+              }
+            : {
+                id: "call_cmux_delete",
+                name: "shell",
+                arguments: JSON.stringify({ command, background: true }),
+              },
         ],
       },
     })
@@ -405,8 +421,8 @@ test.serial("drops a pending notification when the session is deleted", async ()
         harness.e2e,
         `/api/experimental/job${locationQuery(harness.e2e)}&sessionID=${sessionID}`,
       )
-      return jobs.data.some((job) => job.kind === "shell" && job.status === "running")
-    }, "background shell was not registered", 15_000)
+      return jobs.data.some((job) => job.kind === (fullMode ? "codemode" : "shell") && job.status === "running")
+    }, "background work was not registered", 15_000)
     await waitFor(() => settled(harness.e2e, sessionID), "turn did not settle before deletion")
 
     const response = await fetch(`${harness.e2e.baseURL}/api/session/${sessionID}`, {
@@ -420,11 +436,11 @@ test.serial("drops a pending notification when the session is deleted", async ()
           harness.e2e,
           `/api/experimental/job${locationQuery(harness.e2e)}&sessionID=${sessionID}`,
         )
-        return !jobs.data.some((job) => job.kind === "shell" && job.status === "running")
+        return !jobs.data.some((job) => job.kind === (fullMode ? "codemode" : "shell") && job.status === "running")
       } catch {
         return true
       }
-    }, "deleted session's background shell did not end")
+    }, "deleted session's background work did not end")
     expect(await notificationsFor(harness.log, "Cmux-Delete-E2E")).toHaveLength(0)
   } finally {
     await harness.close()
@@ -636,20 +652,28 @@ test.serial("can post success before background work drains when configured", as
   })
   try {
     await clearNotifications(harness.log)
+    const fullMode = await fullCodeMode(harness.e2e)
     const sessionID = await createSession(harness.e2e, "Cmux-NoWait-E2E")
     const marker = path.join(harness.e2e.workspace, `cmux-nowait-${crypto.randomUUID()}.marker`)
+    const command = `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo NOWAIT_DONE`
     harness.e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_CMUX_NOWAIT", sequenceIndex: 0 },
       response: {
         toolCalls: [
-          {
-            id: "call_cmux_nowait",
-            name: "shell",
-            arguments: JSON.stringify({
-              command: `i=0; while [ $i -lt 600 ]; do [ -f "${marker}" ] && break; sleep 0.05; i=$((i+1)); done; echo NOWAIT_DONE`,
-              background: true,
-            }),
-          },
+          fullMode
+            ? {
+                id: "call_cmux_nowait",
+                name: "execute",
+                arguments: JSON.stringify({
+                  code: `await tools.shell({ command: ${JSON.stringify(command)} }); return "NOWAIT_DONE"`,
+                  background: true,
+                }),
+              }
+            : {
+                id: "call_cmux_nowait",
+                name: "shell",
+                arguments: JSON.stringify({ command, background: true }),
+              },
         ],
       },
     })
@@ -660,8 +684,8 @@ test.serial("can post success before background work drains when configured", as
         harness.e2e,
         `/api/experimental/job${locationQuery(harness.e2e)}&sessionID=${sessionID}`,
       )
-      return jobs.data.some((job) => job.kind === "shell" && job.status === "running")
-    }, "background shell was not registered", 15_000)
+      return jobs.data.some((job) => job.kind === (fullMode ? "codemode" : "shell") && job.status === "running")
+    }, "background work was not registered", 15_000)
     await waitForNotification(
       harness.log,
       "Cmux-NoWait-E2E",

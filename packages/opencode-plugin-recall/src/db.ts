@@ -154,7 +154,12 @@ export function imageBytes(db: DB, ref: ImageRef): { bytes: Uint8Array; mime: st
   if (ref.data) return { bytes: Buffer.from(ref.data, "base64"), mime: ref.mime }
   if (typeof ref.uri === "string" && ref.uri.startsWith("media:")) {
     const hash = ref.uri.slice("media:".length)
-    const row = db.query("SELECT data, mime FROM blob WHERE hash = ?", hash)[0]
+    let row: Row | undefined
+    try {
+      row = db.query("SELECT data, mime FROM blob WHERE hash = ?", hash)[0]
+    } catch {
+      // Newer databases may only carry blob_v2; the async fallback reads it.
+    }
     const data = row?.data
     if (data instanceof Uint8Array || Buffer.isBuffer(data)) {
       return { bytes: new Uint8Array(data), mime: String(row?.mime ?? ref.mime) }
@@ -162,6 +167,42 @@ export function imageBytes(db: DB, ref: ImageRef): { bytes: Uint8Array; mime: st
     if (typeof data === "string") return { bytes: Buffer.from(data, "base64"), mime: String(row?.mime ?? ref.mime) }
   }
   return undefined
+}
+
+/** Directory holding the content-addressed files of the newer blob_v2 store. */
+export function blobDirectory(options: RecallOptions = {}): string {
+  if (typeof options.blobDir === "string" && options.blobDir.length > 0) return path.resolve(options.blobDir)
+  const data = process.env.XDG_DATA_HOME
+    ? path.join(process.env.XDG_DATA_HOME, "opencode")
+    : path.join(os.homedir(), ".local", "share", "opencode")
+  return path.join(data, "blobs")
+}
+
+/**
+ * Reads a media:<sha256> reference stored by the newer blob_v2 table, whose bytes live in
+ * <data>/blobs/<hash>. Returns undefined on older databases without that table or file.
+ */
+export async function blobImageBytes(
+  db: DB,
+  ref: ImageRef,
+  options: RecallOptions = {},
+): Promise<{ bytes: Uint8Array; mime: string } | undefined> {
+  if (typeof ref.uri !== "string" || !ref.uri.startsWith("media:")) return undefined
+  const hash = ref.uri.slice("media:".length)
+  if (!/^[0-9a-f]{64}$/i.test(hash)) return undefined
+  let row: Row | undefined
+  try {
+    row = db.query("SELECT hash, mime FROM blob_v2 WHERE hash = ? LIMIT 1", hash)[0]
+  } catch {
+    return undefined
+  }
+  if (!row || String(row.hash) !== hash) return undefined
+  try {
+    const bytes = await fs.promises.readFile(path.join(blobDirectory(options), hash))
+    return { bytes: new Uint8Array(bytes), mime: typeof row.mime === "string" ? row.mime : ref.mime }
+  } catch {
+    return undefined
+  }
 }
 
 export type CompactionBoundary = {

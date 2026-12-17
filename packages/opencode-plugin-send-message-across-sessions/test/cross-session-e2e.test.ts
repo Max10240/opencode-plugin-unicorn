@@ -319,6 +319,8 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
     collapseTranscript: string
     cmuxNotify: string
     ttft: string
+    nonBlocking: string
+    retry: string
   }
 }
 
@@ -377,7 +379,7 @@ async function createSession(serverURL: string, password: string, directory: str
 }
 
 async function startProxy() {
-  const mock = new LLMock({ port: 0 })
+  const mock = new LLMock({ port: 0, journalBodyCapBytes: 4 * 1024 * 1024 })
   await mock.start()
   return {
     baseURL: `${mock.url}/v1`,

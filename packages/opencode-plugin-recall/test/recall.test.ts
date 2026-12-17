@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { imageBytes, latestCompaction, openDB, readMessages, resolveDBPath } from "../src/db.js"
+import { blobImageBytes, imageBytes, latestCompaction, openDB, readMessages, resolveDBPath } from "../src/db.js"
 import { agentDetail, renderRecall, renderTurn, userDetail } from "../src/format.js"
 import { parseImageID, recoverImage } from "../src/images.js"
 import { buildSnapshot, readAgentReply, readUserMessage, userSeqByMessageID } from "../src/reader.js"
@@ -133,6 +133,40 @@ test("image IDs map to the right image and recover bytes from the database", asy
     expect(Buffer.from(fs.readFileSync(first!.path)).toString("base64")).toBe(PNG)
     const ref = snapshot.turns.find((item) => item.images.length > 0)!.images[0]
     expect(Buffer.from(imageBytes(db!, ref)!.bytes).toString("base64")).toBe(PNG)
+    db!.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("recovers media: references stored in blob_v2 content-addressed files", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "recall-blob-v2-"))
+  const file = path.join(root, "opencode.db")
+  const blobDir = path.join(root, "data", "blobs")
+  const hash = "a".repeat(64)
+  fs.mkdirSync(blobDir, { recursive: true })
+  fs.writeFileSync(path.join(blobDir, hash), Buffer.from(PNG, "base64"))
+  const sqlite = new Database(file)
+  sqlite.exec(`
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL);
+    CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));
+    CREATE TABLE blob_v2 (id TEXT PRIMARY KEY, session_id TEXT, hash TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL);
+  `)
+  sqlite.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run(
+    "u1", "ses_test", "user", 1, 1000,
+    JSON.stringify({ text: "with image", files: [{ mime: "image/png", name: "blob.png", source: { type: "inline" }, uri: `media:${hash}` }] }),
+  )
+  sqlite.prepare("INSERT INTO blob_v2 VALUES (?,?,?,?,?)").run("blob_1", "ses_test", hash, "image/png", 68)
+  sqlite.close()
+  try {
+    const db = await openDB(file)
+    const tempDir = path.join(root, "images")
+    const recovered = await recoverImage(db!, "ses_test", "U1.0", { tempDir, blobDir })
+    expect(recovered?.mime).toBe("image/png")
+    expect(recovered?.name).toBe("blob.png")
+    expect(Buffer.from(fs.readFileSync(recovered!.path)).toString("base64")).toBe(PNG)
+    expect(await blobImageBytes(db!, { id: "U1.0", seq: 1, index: 0, mime: "image/png", uri: `media:${"b".repeat(64)}` }, { blobDir })).toBeUndefined()
+    expect(await blobImageBytes(db!, { id: "U1.0", seq: 1, index: 0, mime: "image/png", uri: "media:../outside" }, { blobDir })).toBeUndefined()
     db!.close()
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

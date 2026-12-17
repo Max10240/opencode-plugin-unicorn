@@ -9,7 +9,7 @@ import { LLMock } from "@copilotkit/aimock"
 // exchange here proves the mock stays usable by real websocket-transport models. Fixed in
 // aimock 1.43.0 (WS_GUID 258EAFA5-E914-47DA-95CA-C5AB0DC85B11).
 test("aimock completes a standards-compliant websocket exchange on /v1/responses", async () => {
-  const mock = new LLMock({ port: 0 })
+  const mock = new LLMock({ port: 0, journalBodyCapBytes: 4 * 1024 * 1024 })
   mock.prependFixture({ match: { userMessage: "WS_HANDSHAKE_PROMPT" }, response: { content: "WS_HANDSHAKE_OK" } })
   await mock.start()
   try {

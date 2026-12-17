@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, checkGeneratedImagePreview, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { catalogsTool } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 
 setDefaultTimeout(180_000)
 
@@ -55,7 +56,7 @@ for (const mode of ["image-gen-only", "image-gen-first", "show-img-first", "unic
       }
       await checkGeneratedImagePreview(e2e, enabled, mode === "show-img-first" ? "gpt-image-2.5-flare" : "gpt-image-2.5-sunburst")
       expect(e2e.proxy.requests.some((request) => request.tools.includes("show_img_to_user"))).toBe(mode === "broken-preview")
-      expect(e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body).includes("- show_img_to_user (1 tool, none shown)"))).toBe(enabled)
+      expect(e2e.proxy.mock.getRequests().some((request) => catalogsTool(request.body, "show_img_to_user"))).toBe(enabled)
       if (mode === "broken-preview") {
         const calls = (await readFile(previewCalls, "utf8")).trim().split("\n")
         expect(calls).toHaveLength(3)

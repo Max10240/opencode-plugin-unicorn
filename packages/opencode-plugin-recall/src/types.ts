@@ -78,6 +78,8 @@ export type RecallOptions = {
   readonly dbPath?: string
   readonly maxChars?: number
   readonly tempDir?: string
+  /** Overrides the content-addressed blob directory used for media:<hash> references. */
+  readonly blobDir?: string
 }
 
 export type RecallStatus = {

@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { crc32 } from "node:zlib"
-import type { OpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
+import { catalogsTool, type OpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { rasterFixtures } from "./fixtures.js"
 
 export type E2E = OpenCodeE2E
@@ -47,13 +47,13 @@ export async function checkShowImg(e2e: E2E, enabled = true) {
   const sessionID = created.data.id
   await prompt(e2e, sessionID, "E2E_SHOW_IMG")
   const requests = e2e.proxy.requests
-  if (enabled && !e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body).includes("- show_img_to_user (1 tool, none shown)"))) {
+  if (enabled && !e2e.proxy.mock.getRequests().some((request) => catalogsTool(request.body, "show_img_to_user"))) {
     const plugins = await api(e2e, `/api/plugin?${new URLSearchParams({ "location[directory]": e2e.workspace })}`)
     const log = await readFile(path.join(e2e.root, "xdg-data/opencode/log/opencode.log"), "utf8").catch(() => "")
     throw new Error(`show_img_to_user was not advertised: ${JSON.stringify(plugins)}\n${JSON.stringify(requests)}\n${log.split("\n").filter((line) => /plugin|rpc/.test(line)).slice(-15).join("\n")}`)
   }
   expect(requests.some((request) => request.tools.includes("show_img_to_user"))).toBe(false)
-  expect(e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body).includes("- show_img_to_user (1 tool, none shown)"))).toBe(enabled)
+  expect(e2e.proxy.mock.getRequests().some((request) => catalogsTool(request.body, "show_img_to_user"))).toBe(enabled)
   expect(requests.some((request) => request.tools.includes("show_img"))).toBe(false)
   if (!enabled) {
     const rpc = await fetch(`${e2e.baseURL}${previewEndpoint(e2e)}`, {
@@ -147,6 +147,15 @@ async function retryTransient(run: () => Promise<unknown>) {
 
 export function headers() {
   return { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" }
+}
+
+/** Whether the server resolves full Code Mode on for the default agent at this build/config. */
+export async function fullCodeMode(e2e: E2E): Promise<boolean> {
+  const response = await api<{ data?: Record<string, boolean> }>(
+    e2e,
+    `/api/experimental/flag?location[directory]=${encodeURIComponent(e2e.workspace)}`,
+  )
+  return response.data?.full_codemode === true
 }
 
 export async function waitFor(check: () => Promise<boolean>, message: string, timeout = 30_000) {

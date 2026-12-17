@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, fullCodeMode, headers, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 
 setDefaultTimeout(180_000)
 
@@ -13,9 +13,11 @@ const PACKAGE_ROOT = path.resolve(import.meta.dir, "..")
 // These scenarios use the same plugin options and unique fixture messages, so one server and
 // mock provider can serve them with per-test sessions instead of paying startup for each test.
 let shared: Awaited<ReturnType<typeof createOpenCodeE2E>>
+let fullMode = false
 
 beforeAll(async () => {
   shared = await createE2E()
+  fullMode = await fullCodeMode(shared)
 })
 
 afterAll(async () => {
@@ -166,35 +168,42 @@ test("delivers a queued message when the session is idle", async () => {
   }
 })
 
-test("waits for a background shell before delivering", async () => {
+test("waits for background work before delivering", async () => {
   const e2e = sharedLease()
   try {
     const sessionID = await createSession(e2e, "Delayed-Queue-Background")
     const bgMarker = path.join(e2e.workspace, `dq-bg-${crypto.randomUUID()}.marker`)
+    const command = `i=0; while [ $i -lt 600 ]; do [ -f "${bgMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo DQ_BG_DONE`
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_DQ_BG", sequenceIndex: 0 },
       response: {
         toolCalls: [
-          {
-            id: "call_dq_bg",
-            name: "shell",
-            arguments: JSON.stringify({
-              command: `i=0; while [ $i -lt 600 ]; do [ -f "${bgMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo DQ_BG_DONE`,
-              background: true,
-            }),
-          },
+          fullMode
+            ? {
+                id: "call_dq_bg",
+                name: "execute",
+                arguments: JSON.stringify({
+                  code: `await tools.shell({ command: ${JSON.stringify(command)} }); return "DQ_BG_DONE"`,
+                  background: true,
+                }),
+              }
+            : {
+                id: "call_dq_bg",
+                name: "shell",
+                arguments: JSON.stringify({ command, background: true }),
+              },
         ],
       },
     })
-    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_dq_bg" }, response: { content: "BG_STARTED" } })
+    e2e.proxy.mock.prependFixture({ match: { predicate: (request: unknown) => JSON.stringify(request).includes("call_dq_bg") }, response: { content: "BG_STARTED" } })
     e2e.proxy.mock.prependFixture({ match: { userMessage: /DQ_BG_DONE/ }, response: { content: "BG_NOTICE_OK" } })
     e2e.proxy.mock.prependFixture({ match: { userMessage: "E2E_DQ_BG_DELIVERED" }, response: { content: "BG_DELIVERED_OK" } })
 
     await prompt(e2e, sessionID, "E2E_DQ_BG")
     await waitFor(async () => {
       const jobs = await api<{ data: Array<Record<string, any>> }>(e2e, `/api/experimental/job${locationQuery(e2e)}&sessionID=${sessionID}`)
-      return jobs.data.some((job) => job.kind === "shell" && job.status === "running")
-    }, "background shell was not registered", 15_000)
+      return jobs.data.some((job) => job.kind === (fullMode ? "codemode" : "shell") && job.status === "running")
+    }, "background work was not registered", 15_000)
 
     await rpc<Status>(e2e, "enqueue", { sessionID, text: "E2E_DQ_BG_DELIVERED" })
     // The shell is still held by its marker, so the queued message cannot have been delivered.

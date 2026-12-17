@@ -13,6 +13,12 @@ export const DEFAULT_LOW_LIMIT = {
   output: 30_000,
 }
 
+/** True when a model request's tool catalog advertises "name", in either the classic or tools.* rendering. */
+export function catalogsTool(body: unknown, name: string): boolean {
+  const text = typeof body === "string" ? body : JSON.stringify(body ?? "")
+  return text.includes(`- ${name} (1 tool, none shown)`) || text.includes(`- tools.${name} // `)
+}
+
 export type ProxyRequest = {
   readonly kind: "compaction" | "primary"
   readonly model: string | undefined
@@ -389,7 +395,9 @@ export async function createOpenCodeE2E(
 }
 
 async function startMockProvider(): Promise<MockProvider> {
-  const mock = new LLMock({ port: 0 })
+  // Dev builds send larger system prompts and tool catalogs; keep request bodies whole so
+  // tests can inspect messages beyond aimock's 64 KB journal cap, with a bound for long loops.
+  const mock = new LLMock({ port: 0, journalBodyCapBytes: 4 * 1024 * 1024 })
   const compactSummary = (request: { messages?: unknown }) => {
     const serialized = JSON.stringify(request.messages ?? [])
     // The first compaction asks for a summary; later ones ask to update the existing checkpoint.

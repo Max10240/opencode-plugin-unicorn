@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { access, readFile, writeFile } from "node:fs/promises"
-import { createOpenCodeE2E, DEFAULT_LOW_LIMIT } from "./e2e-utils.js"
+import { catalogsTool, createOpenCodeE2E, DEFAULT_LOW_LIMIT } from "./e2e-utils.js"
 import { toolDescriptions } from "./tool-descriptions.js"
 
 test("Unicorn does not change global config or Luna context by default", async () => {
@@ -48,7 +48,7 @@ test("integrates image generation as an independently switchable Unicorn feature
     const result = await enabled.runImagePrompt()
     expect(result.messages.some((message) => message.type === "user" && message.text === "E2E_IMAGE_GEN")).toBe(true)
     expect(enabled.proxy.requests.some((request) => request.tools.includes("image_gen"))).toBe(false)
-    expect(enabled.proxy.mock.getRequests().some((request) => JSON.stringify(request.body).includes("- image_gen (1 tool, none shown)"))).toBe(true)
+    expect(enabled.proxy.mock.getRequests().some((request) => catalogsTool(request.body, "image_gen"))).toBe(true)
     expect(enabled.proxy.imageRequests).toBe(1)
     expect(await readFile(`${enabled.workspace}/e2e-image.png`)).toEqual(originalImage)
     await access(`${enabled.workspace}/e2e-image-v2.png`)
@@ -86,9 +86,9 @@ test("advertises packaged tools natively and in the Code Mode catalog", async ()
       }
     }
     expect([...seen].sort()).toEqual(Object.keys(toolDescriptions).filter((name) => !codeModeTools.has(name)).sort())
-    const bodies = e2e.proxy.mock.getRequests().map((request) => JSON.stringify(request.body))
+    const bodies = e2e.proxy.mock.getRequests().map((request) => request.body)
     for (const name of codeModeTools) {
-      expect(bodies.some((body) => body.includes(`- ${name} (1 tool, none shown)`))).toBe(true)
+      expect(bodies.some((body) => catalogsTool(body, name))).toBe(true)
     }
   } finally { await e2e.close() }
 })

@@ -176,7 +176,7 @@ test.serial("show_img_to_user in a later step of a multi-step turn still preview
 
       // The expanded first-turn group pushes the second turn below the fold; scroll to
       // the latest output before asserting on pane text.
-      tui.send(["-l", "\x1b[<65;80;30M".repeat(8)])
+      tui.send(["-l", "\x1b[<65;80;30M".repeat(30)])
       await tui.waitFor("SECOND_TURN_DONE", "the second turn did not finish")
       await tui.waitFor("Reading the file first.", "the second turn first step did not render")
       await tui.waitFor("Image preview: multi-step.png", "the second turn preview did not render")

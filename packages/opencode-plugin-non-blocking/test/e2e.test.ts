@@ -2,12 +2,12 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, fullCodeMode, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { createTui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(180_000)
 
-test("backgrounds a shell that exceeds the configured threshold", async () => {
+test("backgrounds long foreground work that exceeds the configured threshold", async () => {
   const pluginPackage = path.resolve(import.meta.dir, "../../opencode-plugin-unicorn")
   const e2e = await createOpenCodeE2E({
     plugin: "unicorn",
@@ -25,9 +25,11 @@ test("backgrounds a shell that exceeds the configured threshold", async () => {
         sensitiveProtection: false,
         nonBlocking: true,
       },
+      nonBlocking: { thresholdMs: 1_500 },
     },
   })
   try {
+    const fullMode = await fullCodeMode(e2e)
     const sessionID = await createSession(e2e, "Non-Blocking-E2E")
     await writeFile(path.join(e2e.configDirectory, "cli.json"), `${JSON.stringify({
       plugins: [{
@@ -56,20 +58,29 @@ test("backgrounds a shell that exceeds the configured threshold", async () => {
       e2e.proxy.mock.prependFixture({
         match: { userMessage: "E2E_NON_BLOCKING_SHELL", sequenceIndex: 0 },
         response: {
-          toolCalls: [{
-            id: "call_non_blocking_shell",
-            name: "shell",
-            arguments: JSON.stringify({ command: "sleep 3" }),
-          }],
+          toolCalls: [fullMode
+            ? {
+                id: "call_non_blocking_shell",
+                name: "execute",
+                arguments: JSON.stringify({ code: 'await tools.shell({ command: "sleep 3" }); return "SHELL_DONE"' }),
+              }
+            : {
+                id: "call_non_blocking_shell",
+                name: "shell",
+                arguments: JSON.stringify({ command: "sleep 3" }),
+              }],
         },
       })
       e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_non_blocking_shell" }, response: { content: "SHELL_BACKGROUNDED" } })
       await prompt(e2e, sessionID, "E2E_NON_BLOCKING_SHELL")
       await waitFor(async () => {
         const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, `/api/experimental/session/${sessionID}/export`)
-        const tool = exported.data.messages.flatMap((message) => message.content ?? []).find((part) => part.type === "tool" && part.name === "shell")
-        return tool?.state.status === "completed" && tool.state.metadata?.status === "running"
-      }, "long shell was not moved to the background", 10_000)
+        const tool = exported.data.messages.flatMap((message) => message.content ?? []).find((part) => part.type === "tool" && part.id === "call_non_blocking_shell")
+        return fullMode
+          ? tool?.state.status === "completed" && typeof tool.state.metadata?.jobID === "string" &&
+              tool.state.content?.some((item: any) => item.type === "text" && item.text.includes("moved to the background"))
+          : tool?.state.status === "completed" && tool.state.metadata?.status === "running"
+      }, "long foreground work was not moved to the background", 10_000)
     } finally {
       await tui.close()
     }

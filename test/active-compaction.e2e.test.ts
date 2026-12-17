@@ -208,13 +208,17 @@ test("mid-turn compaction updates Recall and keeps Memories, without losing pre-
     const reset = resets[0]!
     expect(primary.indexOf(reset)).toBeGreaterThan(0)
     expect(primary.indexOf(reset)).toBeLessThan(primary.length - 1)
-    // The fifth prompt is the long read chain; the reset must happen inside that active turn.
-    expect(reset.exchange).toBe(5)
 
     const recallInstruction = await instruction(e2e, sessionID, "recall.messages")
     expect(recallInstruction).toContain("## Earlier conversation")
     const bodies = await replayPrimary(recording.path, records)
     const resetText = bodyText(JSON.parse(bodies.get(reset.seq)!.toString()))
+    // The fifth prompt is the long read chain; the reset must happen inside that active turn.
+    // Newer builds can append a synthetic user-role notice after compaction, which opens an
+    // extra recorder exchange even though the reset still belongs to the fifth prompt.
+    expect(resetText).toContain("TURN_05 read notes/05.md through notes/16.md one at a time")
+    expect(resetText).not.toContain("TURN_17 read notes/17.md")
+    expect(resetText).not.toContain("TURN_18 read notes/18.md")
     expect(resetText).toContain(recallInstruction)
     expect(resetText).toContain(memoryInstruction)
 

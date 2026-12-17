@@ -254,10 +254,16 @@ test("records a mid-conversation compaction with full and byte-exact delta forma
     // is asserted here (see the recorder unit test for per-checkpoint dedupe).
     expect(resets.length).toBeGreaterThanOrEqual(1)
     const reset = resets[0]!
-    expect(reset.exchange).toBe(3)
+    expect(reset.exchange).toBeGreaterThan(1)
     expect(primary.indexOf(reset)).toBeGreaterThan(0)
     expect(primary.indexOf(reset)).toBeLessThan(primary.length - 1)
-    expect(primary.at(-1)?.exchange).toBe(5)
+    // Newer builds can append a synthetic user-role notice after compaction, which opens a new
+    // recorder exchange for the continuation of the same active turn.
+    expect(primary.at(-1)?.exchange).toBeGreaterThanOrEqual(5)
+    const resetBody = (await readBody(recording.path, reset)).toString()
+    expect(resetBody).toContain("TURN_03 read notes/03.md through notes/14.md one at a time")
+    expect(resetBody).not.toContain("TURN_15 read notes/15.md")
+    expect(resetBody).not.toContain("TURN_16 read notes/16.md")
     expect(primary.filter((record) => record.mode === "delta").length).toBeGreaterThanOrEqual(4)
     // Exactly one completed compaction in the DB backs the recorder reset label.
     const db = await openDB(path.join(e2e.root, "opencode.db"))

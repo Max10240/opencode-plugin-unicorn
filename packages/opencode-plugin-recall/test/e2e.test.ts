@@ -9,6 +9,12 @@ import { latestCompaction, openDB, readMessages } from "../src/db.js"
 
 setDefaultTimeout(120_000)
 
+function userMessageMatch(text: string) {
+  // Newer OpenCode builds can append a synthetic user-role notice after compaction
+  // (for example the Code Mode REPL reset), so match any user message in the request.
+  return { predicate: (request: unknown) => JSON.stringify(request).includes(text) }
+}
+
 function injectedBlock(probe: { messages: readonly unknown[] }): string {
   const content = (message: { content?: unknown } | undefined) => {
     if (typeof message?.content === "string") return message.content
@@ -549,8 +555,9 @@ test("automatic compaction between tool steps carries recall into the continuati
   const e2e = await createOpenCodeE2E({
     pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn/dist"),
     configure: (config) => {
-      // The seeded history fits; the tool result pushes the next step over the ceiling.
-      config.providers.openai.models["gpt-5.6-luna"].limit = { context: 12_000, input: 12_000, output: 4_000 }
+      // The seeded history fits for both classic and full Code Mode prompt catalogs; the tool
+      // result pushes the next step over the ceiling.
+      config.providers.openai.models["gpt-5.6-luna"].limit = { context: 20_000, input: 20_000, output: 4_000 }
       config.compaction = { auto: true, buffer: 4_000, keep: 2_000 }
     },
   })
@@ -559,7 +566,7 @@ test("automatic compaction between tool steps carries recall into the continuati
     const file = path.join(e2e.workspace, "mid-context.txt")
     await fs.promises.writeFile(file, Array.from({ length: 1_900 }, (_, index) => `line-${index}`.padEnd(30, "x")).join("\n"))
     e2e.proxy.mock.prependFixture({
-      match: { userMessage: "MID_PROBE", sequenceIndex: 0 },
+      match: { ...userMessageMatch("MID_PROBE"), sequenceIndex: 0 },
       response: { toolCalls: [{ id: "call_mid_read", name: "read", arguments: JSON.stringify({ path: file }) }] },
     })
     e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_mid_read" }, response: { content: "MID_AFTER_TOOL" } })
@@ -579,19 +586,28 @@ test("automatic compaction between tool steps carries recall into the continuati
     const block = injectedBlock(requests[continuation]!)
     expect(block).toContain("## Earlier conversation")
     expect(block).toContain("MID_USER_")
-    // The in-flight turn is kept beside the summary, so recall must not repeat it.
-    expect(block).not.toContain("MID_PROBE")
     expect(requests[continuation]!.messages.filter((message: any) =>
       message.role === "system" && typeof message.content === "string" &&
       message.content.includes("## Earlier conversation")).length).toBe(1)
 
-    const exported = await api<{ data: { messages: Array<{ type: string; reason?: string; status?: string }> } }>(
+    const exported = await api<{ data: { messages: Array<{ type: string; id?: string; text?: string; metadata?: Record<string, unknown>; reason?: string; status?: string }> } }>(
       e2e,
       `/api/experimental/session/${fixture.sessionID}/export`,
     )
-    expect(exported.data.messages.filter((message) => message.type === "compaction")).toMatchObject([
-      { status: "completed", reason: "auto" },
-    ])
+    const compactions = exported.data.messages.filter((message) => message.type === "compaction")
+    expect(compactions.length).toBeGreaterThanOrEqual(1)
+    for (const compaction of compactions) expect(compaction).toMatchObject({ status: "completed", reason: "auto" })
+
+    // A larger prompt/tool budget can fit an extra compaction before the first step, and the
+    // mid-turn one then summarizes this user turn too. Recall must repeat it only when the
+    // newest summary covers it; a turn kept verbatim beside the summary must not be repeated.
+    const messages = exported.data.messages
+    const probeIndex = messages.findIndex((message) => message.type === "user" && message.text === "MID_PROBE")
+    const keepID = typeof compactions.at(-1)?.metadata?.keepID === "string" ? String(compactions.at(-1)?.metadata?.keepID) : undefined
+    const keepIndex = keepID === undefined ? -1 : messages.findIndex((message) => message.id === keepID)
+    const keptVerbatim = keepIndex >= 0 && keepIndex <= probeIndex
+    expect(probeIndex).toBeGreaterThanOrEqual(0)
+    expect(block.includes("MID_PROBE")).toBe(!keptVerbatim)
   } finally {
     await e2e.close()
   }
@@ -632,7 +648,7 @@ test("agent and user detail tools read only the referenced A/U IDs", async () =>
     await compact(e2e, sessionID)
     const callID = "call_recall_detail"
     e2e.proxy.mock.prependFixture({
-      match: { userMessage: "DETAIL_PROBE", sequenceIndex: 0 },
+      match: { ...userMessageMatch("DETAIL_PROBE"), sequenceIndex: 0 },
       response: { toolCalls: [
         { id: "call_recall_agent_detail", name: "read_agent_reply_for_recall_message_only", arguments: JSON.stringify({ ids: ["A1"] }) },
         { id: "call_recall_user_detail", name: "read_user_message_for_recall_message_only", arguments: JSON.stringify({ ids: ["U1"] }) },

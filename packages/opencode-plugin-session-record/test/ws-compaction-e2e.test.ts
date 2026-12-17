@@ -161,7 +161,7 @@ test.serial("records a multi-turn multi-compaction conversation over websocket",
 
     const stopped = await rpc<{ recording: Recording }>(e2e, "stop", { recordingID: recording.recordingID })
     expect(stopped.recording.status).toBe("stopped")
-    expect(stopped.recording.exchanges).toBe(5)
+    expect(stopped.recording.exchanges).toBeGreaterThanOrEqual(5)
 
     const records = await readIndex(recording.path)
     const primary = records.filter((record) => record.chain === "primary")
@@ -194,7 +194,9 @@ test.serial("records a multi-turn multi-compaction conversation over websocket",
     expect(primary[0]).toMatchObject({ mode: "full", reason: "first", exchange: 1, transport: "websocket" })
     const resets = primary.filter((record) => record.mode === "full" && record.reason === "compaction")
     expect(resets.length).toBeGreaterThanOrEqual(2)
-    expect(resets[0]).toMatchObject({ exchange: 3 })
+    // Newer builds can append a synthetic user-role notice after compaction, which opens a new
+    // recorder exchange for the continuation of the same active turn.
+    expect(resets[0]!.exchange).toBeGreaterThan(1)
     // Repeated non-prefix primaries after the same checkpoint are context-rewrites (still full).
     const rewrites = primary.filter((record) => record.mode === "full" && record.reason === "context-rewrite")
     expect(primary.filter((record) => record.mode === "full")).toHaveLength(resets.length + rewrites.length + 1)
@@ -203,7 +205,10 @@ test.serial("records a multi-turn multi-compaction conversation over websocket",
     expect(db).toBeDefined()
     expect(readMessages(db!, sessionID).filter((message) => message.type === "compaction" && message.data?.status === "completed")).toHaveLength(resets.length)
     db!.close()
-    expect(primary.at(-1)?.exchange).toBe(5)
+    expect(primary.at(-1)?.exchange).toBeGreaterThanOrEqual(5)
+    const firstResetBody = await readFile(path.join(recording.path, resets[0]!.machine), "utf8")
+    expect(firstResetBody).toContain("TURN_03 read notes/03.md through notes/14.md one at a time")
+    expect(firstResetBody).not.toContain("TURN_15 read notes/15.md through notes/22.md one at a time")
     expect(primary.filter((record) => record.mode === "delta").length).toBeGreaterThanOrEqual(4)
 
     // Every delta chains onto the immediately previous primary record, across transports and resets.

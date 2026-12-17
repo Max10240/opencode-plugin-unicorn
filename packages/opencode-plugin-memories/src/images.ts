@@ -2,7 +2,7 @@ import { mkdir, readdir, stat, unlink } from "node:fs/promises"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { imageBytes, imageRefs, readMessages } from "./db.js"
+import { blobImageBytes, imageBytes, imageRefs, readMessages } from "./db.js"
 import type { DB } from "./db.js"
 import { DEFAULT_TEMP_TTL_MS, type DBMessage, type RecallOptions } from "./types.js"
 
@@ -60,7 +60,7 @@ export async function recoverImage(
   if (!message) return undefined
   const ref = imageRefs(message)[parsed.index]
   if (!ref) return undefined
-  const found = imageBytes(db, ref)
+  const found = imageBytes(db, ref) ?? await blobImageBytes(db, ref, options)
   if (!found) return undefined
   const target = imageTempPath(sessionID, id, found.mime, options)
   await mkdir(path.dirname(target), { recursive: true })

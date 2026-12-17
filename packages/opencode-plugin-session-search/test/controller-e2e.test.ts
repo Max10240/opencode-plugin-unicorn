@@ -6,6 +6,12 @@ import { SessionSearchController } from "../src/controller.js"
 
 setDefaultTimeout(120_000)
 
+function userMessageMatch(text: string) {
+  // Newer OpenCode builds can append a synthetic user-role notice after compaction,
+  // so match the real prompt anywhere in the request rather than only as the last user message.
+  return { predicate: (request: unknown) => JSON.stringify(request).includes(text) }
+}
+
 function controller(e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>) {
   return new SessionSearchController({
     info: async (sessionID) => (await api<any>(e2e, `/api/session/${sessionID}`)).data,
@@ -167,7 +173,7 @@ test("revert across compaction keeps earlier results and marks only the boundary
   const search = controller(e2e)
   try {
     const session = await importedSession(e2e, { turns: 120, title: "Session-Search-Revert-Compaction", compact: true })
-    e2e.proxy.mock.prependFixture({ match: { userMessage: "AFTER_COMPACTION_SEARCH", sequenceIndex: 0 }, response: { content: "AFTER_COMPACTION_SEARCH_ANSWER" } })
+    e2e.proxy.mock.prependFixture({ match: { ...userMessageMatch("AFTER_COMPACTION_SEARCH"), sequenceIndex: 0 }, response: { content: "AFTER_COMPACTION_SEARCH_ANSWER" } })
     await prompt(e2e, session.sessionID, "AFTER_COMPACTION_SEARCH")
     const exported = (await api<any>(e2e, `/api/experimental/session/${session.sessionID}/export`)).data
     const boundary = exported.messages.find((message: any) => message.type === "user" && message.text === "AFTER_COMPACTION_SEARCH").id
@@ -195,11 +201,11 @@ test("keeps every message searchable across repeated compactions", async () => {
   const search = controller(e2e)
   try {
     const session = await importedSession(e2e, { turns: 120, title: "Session-Search-Repeated-Compaction", compact: true })
-    e2e.proxy.mock.prependFixture({ match: { userMessage: "SECOND_COMPACTION_TURN", sequenceIndex: 0 }, response: { content: "SECOND_COMPACTION_ANSWER" } })
+    e2e.proxy.mock.prependFixture({ match: { ...userMessageMatch("SECOND_COMPACTION_TURN"), sequenceIndex: 0 }, response: { content: "SECOND_COMPACTION_ANSWER" } })
     await prompt(e2e, session.sessionID, "SECOND_COMPACTION_TURN")
     await api(e2e, `/api/session/${session.sessionID}/compact`, {})
     await api(e2e, `/api/experimental/session/${session.sessionID}/wait`, {})
-    e2e.proxy.mock.prependFixture({ match: { userMessage: "AFTER_SECOND_COMPACTION", sequenceIndex: 0 }, response: { content: "AFTER_SECOND_COMPACTION_ANSWER" } })
+    e2e.proxy.mock.prependFixture({ match: { ...userMessageMatch("AFTER_SECOND_COMPACTION"), sequenceIndex: 0 }, response: { content: "AFTER_SECOND_COMPACTION_ANSWER" } })
     await prompt(e2e, session.sessionID, "AFTER_SECOND_COMPACTION")
 
     await search.open(session.sessionID)

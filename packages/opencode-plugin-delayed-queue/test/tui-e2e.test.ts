@@ -2,13 +2,14 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
-import { api, createSession, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
+import { api, createSession, fullCodeMode, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
 import { createTui, type Tui } from "../../../test/tui-support.js"
 
 setDefaultTimeout(180_000)
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..")
 let e2e: Awaited<ReturnType<typeof createOpenCodeE2E>>
+let fullMode = false
 
 function cliConfig(paletteKeybind: string) {
   return `${JSON.stringify({
@@ -26,6 +27,7 @@ beforeAll(async () => {
   // Model/agent hydration is shared with other concurrent E2E suites on a loaded machine;
   // wait for it so TUI readiness waits cannot time out.
   await e2e.waitForModelContext(200_000)
+  fullMode = await fullCodeMode(e2e)
   await writeFile(path.join(e2e.configDirectory, "cli.json"), cliConfig("f10"))
 })
 
@@ -305,28 +307,35 @@ test("deleting the last pending message closes the panel", async () => {
   }
 })
 
-test("waits for a background shell before delivering in the TUI", async () => {
+test("waits for background work before delivering in the TUI", async () => {
   const sessionID = await createSession(e2e, "Delayed-Queue-Background-TUI")
   const tui = await createTui(e2e, sessionID, "delayed-queue-background", { width: 180, height: 48 })
   try {
     await readyTui(tui, "Delayed-Queue-Background-TUI")
     const bgMarker = path.join(e2e.workspace, `dq-tui-bg-${crypto.randomUUID()}.marker`)
+    const command = `i=0; while [ $i -lt 600 ]; do [ -f "${bgMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo TUI_BG_DONE`
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_DQ_TUI_BG", sequenceIndex: 0 },
       response: {
         toolCalls: [
-          {
-            id: "call_tui_bg",
-            name: "shell",
-            arguments: JSON.stringify({
-              command: `i=0; while [ $i -lt 600 ]; do [ -f "${bgMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo TUI_BG_DONE`,
-              background: true,
-            }),
-          },
+          fullMode
+            ? {
+                id: "call_tui_bg",
+                name: "execute",
+                arguments: JSON.stringify({
+                  code: `await tools.shell({ command: ${JSON.stringify(command)} }); return "TUI_BG_DONE"`,
+                  background: true,
+                }),
+              }
+            : {
+                id: "call_tui_bg",
+                name: "shell",
+                arguments: JSON.stringify({ command, background: true }),
+              },
         ],
       },
     })
-    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_tui_bg" }, response: { content: "TUI_BG_STARTED" } })
+    e2e.proxy.mock.prependFixture({ match: { predicate: (request: unknown) => JSON.stringify(request).includes("call_tui_bg") }, response: { content: "TUI_BG_STARTED" } })
     e2e.proxy.mock.prependFixture({ match: { userMessage: /TUI_BG_DONE/ }, response: { content: "TUI_BG_NOTICE" } })
     fixture(e2e, "E2E_DQ_TUI_BG_DELAYED", "TUI_BG_DELIVERED")
 
