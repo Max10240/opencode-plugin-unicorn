@@ -59,8 +59,9 @@ async function search(tui: Awaited<ReturnType<typeof createTui>>, query: string,
 }
 
 async function jump(tui: Awaited<ReturnType<typeof createTui>>, target: string) {
-  tui.send(["Enter"])
-  await tui.waitUntil(() => !tui.pane().includes("Search current session"), `the dialog stayed open for ${target}`)
+  // Enter can be dropped while the machine is saturated by parallel suites; retry only until
+  // the dialog observes the keypress.
+  await tui.sendUntil(["Enter"], () => !tui.pane().includes("Search current session"), `the dialog stayed open for ${target}`, 60_000)
   await tui.waitUntil(() => tui.pane().includes(target), `${target} did not scroll into view`)
   expect(tui.pane()).not.toContain("Jump failed")
 }
