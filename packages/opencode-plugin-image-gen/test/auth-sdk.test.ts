@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, setDefaultTimeout, test } from "bun:test"
 import { createHmac } from "node:crypto"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
@@ -6,6 +6,9 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { e2eEnvironment } from "../../opencode-plugin-unicorn/test/e2e-environment.js"
 import { prepareImageModel } from "../src/deployment.js"
+
+// The isolated child imports built modules and may start slowly while typecheck/render run in parallel.
+setDefaultTimeout(60_000)
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 const signingKey = "synthetic-research-signing-key"
