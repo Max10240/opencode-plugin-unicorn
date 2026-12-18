@@ -184,6 +184,23 @@ test("seeds groups opened by high verbosity and handles detail icons", async () 
   }
 })
 
+test("counts expanded groups that mount after the startup timers", async () => {
+  const harness = await renderTranscript()
+  const { app, frame, waitFor } = harness
+  try {
+    // Both startup seed timers (250ms and 1000ms) fire before any group exists.
+    await new Promise<void>((resolve) => setTimeout(resolve, 1_200))
+    harness.setGroups([
+      { id: "late", label: "Explored: 1 read", body: "LATE_BODY", initial: true, expandedIcon: "→", collapsedIcon: "→" },
+    ])
+    await waitFor(() => frame().includes("Collapse all (1)"), "a group mounted after startup was not counted")
+    expect(frame()).toContain("LATE_BODY")
+  } finally {
+    harness.cleanup()
+    app.renderer.destroy()
+  }
+})
+
 test("drops groups destroyed by a revert or session deletion", async () => {
   const harness = await renderTranscript()
   const { app, frame, waitFor, click } = harness

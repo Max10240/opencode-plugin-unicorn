@@ -14,6 +14,7 @@ import {
 import { collapseTranscriptEnabled } from "./options.js"
 
 const MAX_COLLAPSE = 200
+const SEED_INTERVAL_MS = 250
 
 export default Plugin.define({
   id: "max10240.collapse-transcript.tui",
@@ -73,6 +74,8 @@ export function setupCollapseTranscript(context: Context) {
   let activeSessionID: string | undefined
   let disposed = false
   let pendingFrame: FrameHandle | undefined
+  let trailingSeed: ReturnType<typeof setTimeout> | undefined
+  let lastSeedAt = 0
   const seedTimers: ReturnType<typeof setTimeout>[] = []
 
   function watch(node: RenderNode) {
@@ -127,10 +130,29 @@ export function setupCollapseTranscript(context: Context) {
   /** Seed the mounted expanded groups and drop the ones that collapsed or unmounted. */
   function seed() {
     if (disposed) return
+    lastSeedAt = Date.now()
     for (const header of collectHeaders(renderer.root)) {
       if (header.expanded) track(header.node)
     }
     updateCount()
+  }
+
+  /**
+   * Re-seed on frames without walking the render tree on every frame. High verbosity mounts
+   * groups and settles their layout asynchronously, possibly after the startup timers fired.
+   */
+  function requestSeed() {
+    if (disposed || busy() || activeSessionID === undefined) return
+    const elapsed = Date.now() - lastSeedAt
+    if (elapsed >= SEED_INTERVAL_MS) {
+      seed()
+      return
+    }
+    if (trailingSeed !== undefined) return
+    trailingSeed = setTimeout(() => {
+      trailingSeed = undefined
+      if (!disposed && !busy()) seed()
+    }, SEED_INTERVAL_MS - elapsed)
   }
 
   function reconcile(node: RenderNode) {
@@ -158,6 +180,11 @@ export function setupCollapseTranscript(context: Context) {
       activeSessionID = sessionID
       clearTracked()
       setCount(0)
+      lastSeedAt = 0
+      if (trailingSeed !== undefined) {
+        clearTimeout(trailingSeed)
+        trailingSeed = undefined
+      }
     }
     // A remount re-enters the same session after its mounted rows may have been destroyed.
     schedule()
@@ -249,8 +276,10 @@ export function setupCollapseTranscript(context: Context) {
     render: (input) => <Hint sessionID={input.sessionID} />,
   })
 
-  // High verbosity opens groups after the first layout pass. Two one-shot settles seed the
-  // initial count; this is not a recurring poll.
+  // High verbosity opens groups after the first layout pass. Startup timers seed early rows;
+  // the frame listener catches groups that mount or finish layout later while the session renders.
+  const onFrame = () => requestSeed()
+  renderer.on?.("frame", onFrame)
   seedTimers.push(setTimeout(schedule, 250))
   seedTimers.push(setTimeout(schedule, 1000))
 
@@ -258,6 +287,8 @@ export function setupCollapseTranscript(context: Context) {
     disposed = true
     for (const timer of seedTimers) clearTimeout(timer)
     if (pendingFrame !== undefined) pendingFrame.cancel()
+    if (trailingSeed !== undefined) clearTimeout(trailingSeed)
+    renderer.off?.("frame", onFrame)
     if (patched && renderer.sendMouseEvent === patched) renderer.sendMouseEvent = originalSend
     clearTracked()
     stop()
