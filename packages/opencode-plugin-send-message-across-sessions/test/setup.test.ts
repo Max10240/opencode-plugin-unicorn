@@ -23,9 +23,12 @@ async function setup(
   prompt: (input: Record<string, unknown>) => Promise<void>,
   scan?: () => Promise<any>,
   list?: () => Promise<any>,
+  options?: Readonly<Record<string, unknown>>,
 ) {
   const registered = new Map<string, Info>()
+  const removed: string[] = []
   const context = {
+    options: options ?? {},
     event: { subscribe: async function* () {} },
     session: { prompt, ...(list === undefined ? {} : { list }) },
     storage: {
@@ -35,19 +38,49 @@ async function setup(
     },
     tool: {
       transform: async (callback: (editor: ToolEditor) => void) => {
-        callback({ add: (tool: Info) => registered.set(tool.name, tool) } as unknown as ToolEditor)
+        callback({
+          add: (tool: Info) => registered.set(tool.name, tool),
+          remove: (id: string) => removed.push(id),
+        } as unknown as ToolEditor)
         return { dispose: async () => {} }
       },
     },
   } as unknown as Parameters<typeof setupSendMessageAcrossSessions>[0]
   const cleanup = await setupSendMessageAcrossSessions(context)
-  return { registered, cleanup }
+  return { registered, removed, cleanup }
 }
 
 function send(registered: Map<string, Info>, input: Record<string, unknown>) {
   const tool = registered.get("send_message_across_sessions")!
   return tool.execute(input, { sessionID: SENDER_ID, progress: async () => {} } as unknown as ToolContext) as Promise<any>
 }
+
+test("removes overlapping official cross-session tools by default", async () => {
+  const { registered, removed, cleanup } = await setup(async () => {})
+  try {
+    expect(removed).toEqual(["opencode_session_create", "opencode_session_prompt"])
+    expect([...registered.keys()]).toEqual(["send_message_across_sessions", "list_online_sessions"])
+  } finally { await cleanup() }
+})
+
+test("official cross-session removal can be disabled and additional tools can be targeted safely", async () => {
+  const kept = await setup(async () => {}, undefined, undefined, { disableOfficialCrossSessionTools: false })
+  try {
+    expect(kept.removed).toEqual([])
+  } finally { await kept.cleanup() }
+
+  const custom = await setup(async () => {}, undefined, undefined, {
+    disabledTools: ["mcp_session_search", "other.plugin.tool", "send_message_across_sessions", "list_online_sessions", "  ", 42],
+  })
+  try {
+    expect(custom.removed).toEqual([
+      "opencode_session_create",
+      "opencode_session_prompt",
+      "mcp_session_search",
+      "other_plugin_tool",
+    ])
+  } finally { await custom.cleanup() }
+})
 
 test("uses steer delivery by default and supports an explicit queue", async () => {
   const prompts: Array<Record<string, unknown>> = []
@@ -112,6 +145,33 @@ test("rejects sending to the current session", async () => {
   } finally {
     await cleanup()
   }
+})
+
+test("lists only root peer sessions without changing explicit send delivery", async () => {
+  const prompts: Array<Record<string, unknown>> = []
+  const entries = [
+    { key: `online-sessions/${TARGET_ID}`, value: { ...targetRecord, updatedAt: 2 } },
+    { key: "online-sessions/ses_child", value: { ...targetRecord, id: "ses_child", parentID: TARGET_ID, title: "child agent", updatedAt: 3 } },
+  ]
+  const { registered, cleanup } = await setup(async (input) => { prompts.push(input) }, async () => ({ entries }))
+  try {
+    const list = registered.get("list_online_sessions")!
+    const listed = await list.execute({}, { sessionID: SENDER_ID } as ToolContext) as any
+    expect(listed.metadata.sessions.map((session: any) => session.id)).toEqual([TARGET_ID])
+    expect(listed.metadata.total).toBe(1)
+    expect(listed.content).not.toContain("child agent")
+
+    // Explicit target delivery keeps its original contract: the root-only directory only changes listings.
+    const child = await send(registered, { target_session_id: "ses_child", message: "hello child", need_reply: false })
+    expect(child.metadata.sent).toBe(true)
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]?.sessionID).toBe("ses_child")
+
+    const root = await send(registered, { target_session_id: TARGET_ID, message: "hello peer", need_reply: false })
+    expect(root.metadata.sent).toBe(true)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]?.sessionID).toBe(TARGET_ID)
+  } finally { await cleanup() }
 })
 
 test("paginates the listed sessions and reports the total", async () => {

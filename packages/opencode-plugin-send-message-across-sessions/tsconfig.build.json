@@ -3,9 +3,18 @@
   "compilerOptions": {
     "noEmit": false,
     "declaration": true,
+    "jsx": "preserve",
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["index.ts", "src/**/*.ts"],
-  "exclude": ["test", "dist"]
+  "include": [
+    "index.ts",
+    "tui.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx"
+  ],
+  "exclude": [
+    "test",
+    "dist"
+  ]
 }

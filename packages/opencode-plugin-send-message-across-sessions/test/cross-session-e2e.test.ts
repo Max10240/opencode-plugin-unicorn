@@ -149,6 +149,14 @@ async function runScenario(mode: Mode, localPackages: LocalPackages) {
     const queueSender = await createSession(serverURL, password, workspaceA)
 
     await promptSession(sender.id, "E2E_LIST_SESSIONS")
+    const advertised = await waitFor(async () => {
+      const request = proxy.mock.getRequests().find((entry) => JSON.stringify(entry.body).includes("E2E_LIST_SESSIONS"))
+      return request ? JSON.stringify(request.body) : false
+    }, "first model request was not captured")
+    expect(advertised).not.toContain("opencode_session_create")
+    expect(advertised).not.toContain("opencode_session_prompt")
+    expect(advertised).toContain("list_online_sessions")
+    expect(advertised).toContain("send_message_across_sessions")
 
     const listedSessionsCall = await waitFor(async () => {
       const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(

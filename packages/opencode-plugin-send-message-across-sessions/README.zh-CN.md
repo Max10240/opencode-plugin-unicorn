@@ -47,6 +47,30 @@
 }
 ```
 
+### 工具可见性
+
+本插件启用期间会移除功能重叠的官方跨会话工具 `opencode_session_create` 和
+`opencode_session_prompt`，让 Agent 使用本插件提供的替代工具。其他官方 `opencode.session.*` 工具（search、read、rename、move、interrupt）保持可用。
+
+```jsonc
+// 独立使用
+{ "plugins": [{ "package": "@max10240/opencode-plugin-send-message-across-sessions", "options": {
+  "disableOfficialCrossSessionTools": false,
+  "disabledTools": ["another_tool_id"]
+} }] }
+
+// 使用 Unicorn
+{ "plugins": [{ "package": "@max10240/opencode-plugin-unicorn", "options": {
+  "features": { "sendMessageAcrossSessions": true },
+  "sendMessageAcrossSessions": {
+    "disableOfficialCrossSessionTools": false,
+    "disabledTools": ["another_tool_id"]
+  }
+} }] }
+```
+
+`disableOfficialCrossSessionTools` 默认为 `true`。`disabledTools` 可追加要关闭的内置、其他插件或 MCP 工具的最终工具 ID；点号会规范化为下划线，不存在的 ID 会忽略，本插件自己的两个工具永远不会被移除。本插件加载之后才由其他插件注册的同名工具不受这次 transform 的顺序约束。
+
 ## 使用
 
 直接用自然语言告诉 Agent：
@@ -56,7 +80,16 @@
 Agent 会用 `list_online_sessions` 找到目标，再用 `send_message_across_sessions` 发送。如果它不知道你指哪个 session，会先把
 列表返回给你选择。
 
-`list_online_sessions` 每页最多返回 20 个 session；列表更大时传 `offset` 翻页，结果 metadata 包含 `total` 和下一页 offset。列表由事件维护的内存目录提供，工具执行期间不会查询会话数据库。
+`list_online_sessions` 每页最多返回 20 个根 peer session，不包含子 agent 会话；列表更大时传 `offset` 翻页，结果 metadata 包含 `total` 和下一页 offset。列表由事件维护的内存目录提供，工具执行期间不会查询会话数据库。
+
+### TUI 发消息弹层
+
+在会话里输入 `/send-msg-across-to-session` 打开跨会话消息弹层。TUI 入口由本插件自己提供；接入 Unicorn 时与 `features.sendMessageAcrossSessions` 同开关。
+
+- 顶部输入多行消息，下方按最后更新时间倒序显示其他根会话，可筛选、多选。`Ctrl+Enter` 逐个通过现有 `send_message_across_sessions` 工具发送（`steer`，不请求回复）。全部成功才关闭；部分失败保留弹层和已选失败项，只重试失败目标。
+- `Ctrl+N` 新建真实会话：标题必填；工作目录和模型是可搜索单选，默认当前目录与当前模型。目录优先展示最近 10 个不同目录，输入时搜索全部历史目录路径和会话标题；模型列表、排序与模糊搜索对齐官方 `/models`。
+- 本次创建的新会话置顶在 `NEW` 区、标记 `new` 并自动勾选。`Ctrl+R` 行内重命名，`Ctrl+D` 连续两次确认后真实删除。发送成功后离开 NEW 区并成为普通会话，不能再重命名或删除。`new` 与删除/改名权只存在于本次弹层。
+- 所有视图都在同一个弹层内切换：`Tab/Shift+Tab` 移动焦点，`Enter` 确认或勾选，`Esc` 逐级返回。不绑定可打印字符快捷键。
 
 ### 投递方式
 
@@ -75,6 +108,6 @@ Agent 会用 `list_online_sessions` 找到目标，再用 `send_message_across_s
 - **列表以 server 为准。** 直接读取 `session.list`，所以插件启动前已存在的 session 也会出现；归档 session 会被排除。
   running 状态来自 session 的 busy/idle 时间。
 - **短期 storage 缓存会自动清理。** 读取权威列表时会删除失效的 `online-sessions/` 记录，已删除的 session 不会长期残留。
-- **这是给对等 session 用的，不是给主 Agent 和子 Agent 用的。** 父子任务请用 OpenCode 内置的 subagent。
+- **这是给对等 session 用的，不是给主 Agent 和子 Agent 用的。** `list_online_sessions` 只列出根会话；父子任务请用 OpenCode 内置的 subagent。
 - **目标收到的是普通用户消息。** 没有隐藏通道；这条消息会成为对方对话的一部分。
 - **不需要配置。** 加载后直接让 Agent 去问。

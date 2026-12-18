@@ -50,6 +50,33 @@ With Unicorn, it is enabled by default:
 }
 ```
 
+### Tool visibility
+
+While this plugin is enabled it removes the overlapping official cross-session tools `opencode_session_create` and
+`opencode_session_prompt`, so the agent is offered this plugin's equivalents instead. Other official
+`opencode.session.*` utilities such as search, read, rename, move, and interrupt stay available.
+
+```jsonc
+// Standalone
+{ "plugins": [{ "package": "@max10240/opencode-plugin-send-message-across-sessions", "options": {
+  "disableOfficialCrossSessionTools": false,
+  "disabledTools": ["another_tool_id"]
+} }] }
+
+// With Unicorn
+{ "plugins": [{ "package": "@max10240/opencode-plugin-unicorn", "options": {
+  "features": { "sendMessageAcrossSessions": true },
+  "sendMessageAcrossSessions": {
+    "disableOfficialCrossSessionTools": false,
+    "disabledTools": ["another_tool_id"]
+  }
+} }] }
+```
+
+`disableOfficialCrossSessionTools` defaults to `true`. `disabledTools` accepts additional effective tool IDs from
+built-ins, other plugins, or MCP; dots are normalized to underscores and missing IDs are ignored. This plugin's own
+two tools are never removed. Tools registered later by another plugin are outside this transform's ordering.
+
 ## Using it
 
 Just ask the agent in plain language:
@@ -59,9 +86,18 @@ Just ask the agent in plain language:
 The agent uses `list_online_sessions` to find the target and `send_message_across_sessions` to deliver the message. If
 it does not know which session you mean, it returns the list and asks you to choose.
 
-`list_online_sessions` returns up to 20 sessions per page. Pass `offset` to page through larger lists; the result
-metadata includes `total` and the next offset. The list is served from an event-maintained directory, so the
-tool never queries the session database while a turn is running.
+`list_online_sessions` returns up to 20 root peer sessions per page; subagent children are omitted. Pass `offset` to
+page through larger lists; the result metadata includes `total` and the next offset. The list is served from an
+event-maintained directory, so the tool never queries the session database while a turn is running.
+
+### TUI composer
+
+Run `/send-msg-across-to-session` in a session to open the Send Message Across Sessions composer. The TUI entry is provided by this same plugin; with Unicorn it follows `features.sendMessageAcrossSessions`.
+
+- Type a multiline message, filter root sessions across working directories, and press `Ctrl+Enter` to send to every checked session. Each target goes through the `send_message_across_sessions` tool with `steer` and no reply request.
+- Press `Ctrl+N` to create a real session. Title is required; directory and model are searchable single-select fields defaulting to the current session's choices. Recent directories are listed first, and typing searches every historical directory path and session title. Model options follow the official `/models` catalog and search.
+- Newly created sessions are pinned under `NEW` and checked automatically. `Ctrl+R` renames the highlighted NEW session inline. Press `Ctrl+D` twice to delete it. A session that has received a message successfully becomes an ordinary session and can no longer be renamed or deleted from the composer.
+- The composer is one dialog: creation, directory, model, and rename views switch inside it. `Tab` moves focus, `Enter` confirms/toggles, and `Esc` goes back. Printable shortcuts are never bound.
 
 ### Delivery modes
 
@@ -83,7 +119,7 @@ request at the end of the message that names the tool and arguments needed to re
   included. Archived sessions are omitted. Running status comes from the session's busy/idle timestamps.
 - **A short-lived storage cache is pruned.** Stale `online-sessions/` records are removed when the authoritative list is
   read, so deleted sessions do not remain visible indefinitely.
-- **This is for peer sessions, not parent and subagent.** Use OpenCode's built-in subagent tool for parent-child work.
+- **This is for peer sessions, not parent and subagent.** `list_online_sessions` lists only root sessions; parent-child work should use OpenCode's built-in subagent tool.
 - **The receiving session sees a normal user message.** There is no hidden side channel; the message becomes part of
   that session's conversation.
 - **No configuration is required.** Load it and ask.

@@ -9,6 +9,8 @@ export interface OnlineSession {
   readonly status: SessionStatus
   readonly createdAt: number
   readonly updatedAt: number
+  readonly parentID?: string
+  readonly workspaceID?: string
 }
 
 type EventContext = Pick<Context, "event" | "storage"> & {
@@ -26,6 +28,8 @@ type SessionRecord = {
   status: SessionStatus
   createdAt: number
   updatedAt: number
+  parentID?: string
+  workspaceID?: string
 }
 
 type Watcher = {
@@ -99,6 +103,91 @@ function onlineFrom(sessions: ReadonlyMap<string, SessionRecord>, excludeSession
   return [...sessions.values()]
     .filter((session) => session.id !== excludeSessionID)
     .sort((left, right) => right.updatedAt - left.updatedAt)
+}
+
+export interface RootSessionSnapshot {
+  readonly id: string
+  readonly title?: string
+  readonly directory?: string
+  readonly status: SessionStatus
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly workspaceID?: string
+}
+
+export function listRootOnlineSessions(excludeSessionID?: string): OnlineSession[] {
+  return [...registry().sessions.values()]
+    .filter((session) => session.id !== excludeSessionID && session.parentID === undefined)
+    .sort((left, right) => right.updatedAt - left.updatedAt)
+}
+
+/** Root, non-archived peer sessions, excluding subagent children. */
+export async function listRootOnlineSessionsAcrossContexts(
+  context: StorageContext,
+  excludeSessionID?: string,
+  timeoutMs = TOOL_WAIT_MS,
+): Promise<OnlineSession[]> {
+  await listOnlineSessionsAcrossContexts(context, excludeSessionID, timeoutMs)
+  return listRootOnlineSessions(excludeSessionID)
+}
+
+/** Root, non-archived sessions currently known to the server directory, newest update first. */
+export async function listRootSessionsSnapshot(
+  context: StorageContext,
+  excludeSessionID?: string,
+): Promise<RootSessionSnapshot[]> {
+  const all = await listRootOnlineSessionsAcrossContexts(context, excludeSessionID)
+  return all.map((session) => ({
+    id: session.id,
+    ...(session.title === undefined ? {} : { title: session.title }),
+    ...(session.directory === undefined ? {} : { directory: session.directory }),
+    status: session.status,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    ...(session.workspaceID === undefined ? {} : { workspaceID: session.workspaceID }),
+  }))
+}
+
+/** Record a session immediately after this plugin created it, before the event watcher catches up. */
+export function rememberCreatedSession(session: {
+  readonly id: string
+  readonly title?: string
+  readonly directory?: string
+  readonly status: SessionStatus
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly workspaceID?: string
+}): RootSessionSnapshot {
+  const state = registry()
+  state.deleted.delete(session.id)
+  state.live.add(session.id)
+  const record: SessionRecord = {
+    id: session.id,
+    ...(session.title === undefined ? {} : { title: session.title }),
+    ...(session.directory === undefined ? {} : { directory: session.directory }),
+    status: session.status,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    ...(session.workspaceID === undefined ? {} : { workspaceID: session.workspaceID }),
+  }
+  state.sessions.set(record.id, record)
+  return session
+}
+
+/** Remove a deleted session from the live directory without waiting for the deletion event. */
+export function forgetSessionRecord(sessionID: string): void {
+  const state = registry()
+  state.sessions.delete(sessionID)
+  state.deleted.add(sessionID)
+  state.live.delete(sessionID)
+}
+
+/** Apply a successful rename to the live directory before the event watcher catches up. */
+export function renameSessionRecord(sessionID: string, title: string, updatedAt = Date.now()): void {
+  const state = registry()
+  const current = state.sessions.get(sessionID)
+  if (!current) return
+  state.sessions.set(sessionID, { ...current, title, updatedAt })
 }
 
 /**
@@ -221,7 +310,8 @@ async function listFromSessionApi(context: StorageContext): Promise<SessionRecor
 function recordFromInfo(info: {
   readonly id: string
   readonly title?: string
-  readonly location?: { readonly directory?: string }
+  readonly parentID?: string
+  readonly location?: { readonly directory?: string; readonly workspaceID?: string }
   readonly time?: { readonly created?: number; readonly updated?: number; readonly busy?: number; readonly idle?: number }
 }): SessionRecord | undefined {
   if (!info || typeof info.id !== "string" || !info.time) return undefined
@@ -237,6 +327,8 @@ function recordFromInfo(info: {
     status: busy !== undefined && (idle === undefined || busy > idle) ? "running" : "idle",
     createdAt: created,
     updatedAt: updated,
+    ...(typeof info.parentID === "string" ? { parentID: info.parentID } : {}),
+    ...(typeof info.location?.workspaceID === "string" ? { workspaceID: info.location.workspaceID } : {}),
   }
 }
 
@@ -370,6 +462,8 @@ function updateFromEvent(event: {
       status: "idle",
       createdAt: now,
       updatedAt: now,
+      ...(typeof data.parentID === "string" ? { parentID: data.parentID } : {}),
+      ...(typeof location?.workspaceID === "string" ? { workspaceID: location.workspaceID } : {}),
     }
     state.sessions.set(sessionID, record)
     return record
@@ -382,6 +476,8 @@ function updateFromEvent(event: {
     status: current?.status ?? "idle",
     createdAt: current?.createdAt ?? now,
     updatedAt: now,
+    ...(current?.parentID === undefined ? (typeof data.parentID === "string" ? { parentID: data.parentID } : {}) : { parentID: current.parentID }),
+    ...(current?.workspaceID === undefined ? {} : { workspaceID: current.workspaceID }),
   }
 
   if (event.type === "session.execution.started") next.status = "running"
@@ -395,6 +491,7 @@ function updateFromEvent(event: {
   if (event.type === "session.moved") {
     const location = isRecord(data.location) ? data.location : undefined
     if (typeof location?.directory === "string") next.directory = location.directory
+    if (typeof location?.workspaceID === "string") next.workspaceID = location.workspaceID
   }
 
   state.sessions.set(sessionID, next)
@@ -432,7 +529,9 @@ function isSessionRecord(value: unknown): value is SessionRecord {
     typeof value.createdAt === "number" &&
     typeof value.updatedAt === "number" &&
     (value.title === undefined || typeof value.title === "string") &&
-    (value.directory === undefined || typeof value.directory === "string")
+    (value.directory === undefined || typeof value.directory === "string") &&
+    (value.parentID === undefined || typeof value.parentID === "string") &&
+    (value.workspaceID === undefined || typeof value.workspaceID === "string")
   )
 }
 

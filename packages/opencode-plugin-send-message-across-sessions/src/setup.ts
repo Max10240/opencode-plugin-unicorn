@@ -1,6 +1,8 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result as ToolResult } from "@opencode/plugin/promise/tool"
-import { acquireSessionDirectory, listOnlineSessions, listOnlineSessionsAcrossContexts } from "./session-directory.js"
+import { registerSendMessageControl } from "./control.js"
+import { acquireSessionDirectory, listOnlineSessions, listRootOnlineSessionsAcrossContexts } from "./session-directory.js"
+import { resolveDisabledTools } from "./tool-policy.js"
 
 const SEND_TOOL = "send_message_across_sessions"
 const LIST_TOOL = "list_online_sessions"
@@ -25,13 +27,19 @@ type SendMessageInput = {
 export const REPLY_REQUEST =
   "\n\n---\nThe above session needs your reply. (Use the `send_message_across_sessions` tool with `target_session_id` set to the sender session ID from the `Message from` line. Put the reply in the tool call, not your normal output. Set `need_reply` to `false` unless you need another reply.)"
 
-type PluginContext = Pick<Context, "event" | "session" | "storage" | "tool">
+type PluginContext = Pick<Context, "event" | "session" | "storage" | "tool" | "options"> & {
+  readonly rpc?: Context["rpc"]
+}
 type SessionPromptInput = Parameters<Context["session"]["prompt"]>[0]
 
 export async function setupSendMessageAcrossSessions(context: PluginContext) {
   const releaseDirectory = acquireSessionDirectory(context)
+  const disabledTools = resolveDisabledTools(context.options)
   try {
     const registration = await context.tool.transform((editor) => {
+      if (typeof editor.remove === "function") {
+        for (const id of disabledTools) editor.remove(id)
+      }
       editor.add({
         name: SEND_TOOL,
         options: { codemode: false },
@@ -64,7 +72,7 @@ export async function setupSendMessageAcrossSessions(context: PluginContext) {
         },
         execute: async (rawInput, tool) => {
           const input = rawInput as SendMessageInput
-          const available = await listOnlineSessionsAcrossContexts(context, tool.sessionID)
+          const available = await listRootOnlineSessionsAcrossContexts(context, tool.sessionID)
           if (!input.target_session_id) return selectionResult(available)
 
           if (input.target_session_id === tool.sessionID)
@@ -118,7 +126,7 @@ export async function setupSendMessageAcrossSessions(context: PluginContext) {
         execute: async (rawInput, tool) => {
           try {
             return selectionResult(
-              await listOnlineSessionsAcrossContexts(context, tool.sessionID),
+              await listRootOnlineSessionsAcrossContexts(context, tool.sessionID),
               listPage(rawInput),
             )
           } catch (error) {
@@ -131,7 +139,10 @@ export async function setupSendMessageAcrossSessions(context: PluginContext) {
       })
     })
 
+    const control = await registerSendMessageControl(context as Parameters<typeof registerSendMessageControl>[0])
+
     return async () => {
+      await control?.dispose()
       releaseDirectory()
       await registration.dispose()
     }
