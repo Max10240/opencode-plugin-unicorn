@@ -22,7 +22,7 @@
     "description": "Research and verify first; implement only after explicit approval"
   },
   "summary-for-me": {
-    "template": "Summarize all changes you made(uncommitted): simple, direct, and accurate. For each key flow, show before vs after, and include the structured data that changed where available. Also list anything I need to pay attention to or confirm."
+    "template": "Summarize all changes you made(uncommitted): simple, direct, and accurate. For each key flow, show before vs after, and include the structured data that changed where available. End with all the points I need to confirm or pay attention to; if there are none, say so."
   },
   "plan-your-summary-for-me": {
     "template": "Summarize all changes you will make: simple, direct, and accurate. For each key flow, show before vs after, and include the structured data that changed where available."
@@ -50,7 +50,7 @@
     "template": "$ARGUMENTS\n\n---\n\nAnswer my question first. Take no action until I confirm."
   },
   "implement-and-verify": {
-    "template": "Start all changes and verification now."
+    "template": "Implement all the changes and verify them thoroughly."
   },
   "check-my-original-request": {
     "template": "What was my original request? Then check whether your implementation went beyond it — anything you added or extended on your own."
