@@ -1402,14 +1402,12 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
             <input
               ref={(value: InputRenderable) => {
                 setRenameTarget(value)
-                if (value && renameID() === session.id) {
-                  setTimeout(() => {
-                    if (!disposed && renameID() === session.id && value && !value.isDestroyed) {
-                      try {
-                        value.focus()
-                      } catch {}
-                    }
-                  }, 1)
+                // The footer advertises the rename editor as soon as it mounts. Focus in the same
+                // commit so keys typed right after Ctrl+R cannot land on the list during load.
+                if (value && renameID() === session.id && !value.isDestroyed) {
+                  try {
+                    value.focus()
+                  } catch {}
                 }
               }}
               flexGrow={1}
