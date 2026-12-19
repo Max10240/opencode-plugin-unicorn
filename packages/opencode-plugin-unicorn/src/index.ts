@@ -31,6 +31,8 @@ import {
   sensitiveProtectionFeatureEnabled,
   showImgFeatureEnabled,
   opencodeGoUsageFeatureEnabled,
+  opencodeGoUsageChildContext,
+  sessionCostFeatureEnabled,
   infiniteLoopFeatureEnabled,
   delayedQueueFeatureEnabled,
   recallFeatureEnabled,
@@ -63,8 +65,8 @@ export default Plugin.define({
       if (imageGenFeatureEnabled(ctx.options)) cleanups.push(await setupImageGen(childContext(ctx, "imageGen")))
       if (notepadFeatureEnabled(ctx.options)) cleanups.push(await setupNotepad(childContext(ctx, "notepad")))
       if (showImgFeatureEnabled(ctx.options)) cleanups.push(await setupShowImg(childContext(ctx, "showImg")))
-      if (opencodeGoUsageFeatureEnabled(ctx.options))
-        cleanups.push(await setupOpencodeGoUsage(childContext(ctx, "opencodeGoUsage")))
+      if (opencodeGoUsageFeatureEnabled(ctx.options) || sessionCostFeatureEnabled(ctx.options))
+        cleanups.push(await setupOpencodeGoUsage(opencodeGoUsageChildContext(ctx)))
       if (sensitiveProtectionFeatureEnabled(ctx.options))
         cleanups.push(await setupSensitiveProtection(childContext(ctx, "sensitiveProtection")))
       if (sensitiveEncryptFeatureEnabled(ctx.options))
@@ -107,6 +109,8 @@ export {
   nonBlockingFeatureEnabled,
   showImgFeatureEnabled,
   opencodeGoUsageFeatureEnabled,
+  opencodeGoUsageChildContext,
+  sessionCostFeatureEnabled,
   infiniteLoopFeatureEnabled,
   delayedQueueFeatureEnabled,
   retryFeatureEnabled,

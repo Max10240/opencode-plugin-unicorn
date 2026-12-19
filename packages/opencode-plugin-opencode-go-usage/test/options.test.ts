@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { DEFAULT_KEYBIND, resolveEnabled, resolveKeybind, usageEnabled } from "../src/options.js"
+import { DEFAULT_KEYBIND, resolveEnabled, resolveKeybind, sessionCostEnabled, usageEnabled } from "../src/options.js"
 
 test("the plugin is auto by default and honors explicit switches", () => {
   expect(resolveEnabled(undefined)).toBe("auto")
@@ -11,6 +11,15 @@ test("the plugin is auto by default and honors explicit switches", () => {
   expect(usageEnabled({ enabled: false })).toBe(false)
   expect(usageEnabled({ features: { opencodeGoUsage: false } })).toBe(false)
   expect(usageEnabled({ features: { opencodeGoUsage: true } })).toBe(true)
+})
+
+test("session cost is independent of the usage dialog switches", () => {
+  expect(sessionCostEnabled({})).toBe(true)
+  expect(sessionCostEnabled({ enabled: false })).toBe(false)
+  expect(sessionCostEnabled({ sessionCost: false })).toBe(false)
+  expect(sessionCostEnabled({ features: { sessionCost: false } })).toBe(false)
+  expect(sessionCostEnabled({ features: { opencodeGoUsage: false } })).toBe(true)
+  expect(usageEnabled({ features: { sessionCost: false } })).toBe(true)
 })
 
 test("there is no default keybind, and blank binds are ignored", () => {

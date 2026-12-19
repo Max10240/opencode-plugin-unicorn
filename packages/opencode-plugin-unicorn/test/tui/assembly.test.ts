@@ -17,8 +17,8 @@ test("TUI assembly honors both the Unicorn feature gate and show-img's own neste
         keymap: { layer: () => {} },
       } as unknown as Context
       const cleanup = await unicorn.setup(context)
-      // Notepad and memories claim footer slots by default; show-img adds one when enabled.
-      expect(slots).toBe(Number(feature && nested) + 2)
+      // Notepad, memories, and session cost claim footer slots by default; show-img adds one when enabled.
+      expect(slots).toBe(Number(feature && nested) + 3)
       if (cleanup) await cleanup()
       expect(slots).toBe(0)
     }
@@ -63,7 +63,7 @@ test("collapse transcript is wired through Unicorn's independent TUI feature gat
       keymap: { layer: () => {} },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(slots).toBe(enabled ? 1 : 0)
+    expect(slots).toBe(1 + Number(enabled))
     if (cleanup) await cleanup()
     expect(slots).toBe(0)
   }
@@ -100,7 +100,7 @@ test("ttft is wired through Unicorn's independent TUI feature gate", async () =>
       keymap: { layer: () => {} },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(slots).toBe(enabled ? 1 : 0)
+    expect(slots).toBe(1 + Number(enabled))
     if (cleanup) await cleanup()
     expect(slots).toBe(0)
   }
@@ -136,7 +136,7 @@ test("memories TUI honors its independent feature gate", async () => {
       keymap: { layer: () => {} },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(slots).toBe(enabled ? 1 : 0)
+    expect(slots).toBe(1 + Number(enabled))
     if (cleanup) await cleanup()
     expect(slots).toBe(0)
   }
@@ -172,7 +172,7 @@ test("recall TUI honors its independent feature gate", async () => {
       keymap: { layer: () => {} },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(slots).toBe(enabled ? 1 : 0)
+    expect(slots).toBe(1 + Number(enabled))
     if (cleanup) await cleanup()
     expect(slots).toBe(0)
   }
@@ -367,7 +367,7 @@ test("delayed queue is wired through Unicorn's independent TUI feature gate", as
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
     expect(layers).toBe(enabled ? 4 : 3)
-    expect(slots).toBe(enabled ? 2 : 1)
+    expect(slots).toBe(enabled ? 3 : 2)
     if (cleanup) await cleanup()
   }
 })

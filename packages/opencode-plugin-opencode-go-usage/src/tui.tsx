@@ -1,10 +1,12 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context } from "@opencode/plugin/tui/context"
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { formatPercent, formatReset, meterBar } from "./format.js"
-import { resolveEnabled, resolveKeybind, usageEnabled } from "./options.js"
+import { resolveEnabled, resolveKeybind, sessionCostEnabled, usageEnabled } from "./options.js"
+import { ZERO_TOTALS, type SessionCostTotals } from "./cost-store.js"
 import { OpencodeGoUsageRpc } from "./rpc.js"
+import { estimateSessionCost, livePriceMap, loadFallbackPrices, mapPriceResolver, type CostMessage, type PriceResolver } from "./session-cost.js"
 import type { AccountRef, AccountUsage, Meter } from "./usage.js"
 
 export const COMMAND_ID = "max10240.opencode-go-usage.open"
@@ -17,7 +19,31 @@ export default Plugin.define({
 })
 
 export function setupOpencodeGoUsageTui(context: Context) {
-  if (!usageEnabled(context.options) || !context.keymap || !context.client?.rpc) return () => {}
+  const cleanups: Array<() => void> = []
+  if (usageEnabled(context.options) && context.keymap) {
+    try {
+      cleanups.push(setupUsageCommand(context))
+    } catch {
+      // A host without RPC keeps the session-cost slot only.
+    }
+  }
+  if (sessionCostEnabled(context.options)) {
+    const cleanup = setupSessionCostTui(context)
+    if (cleanup) cleanups.push(cleanup)
+  }
+  return () => {
+    for (const cleanup of cleanups) {
+      try {
+        cleanup()
+      } catch {
+        // One slot must not prevent disposing the others.
+      }
+    }
+  }
+}
+
+function setupUsageCommand(context: Context) {
+  if (!context.keymap) return () => {}
 
   const mode = resolveEnabled(context.options.enabled)
   const keybind = resolveKeybind(context.options.keybind)
@@ -294,4 +320,153 @@ function description(account: AccountUsage) {
   if (account.state === "needs_auth") return "Sign in again with /connect."
   if (account.state === "unsupported") return account.error ?? "This account cannot be queried."
   return account.error ?? "OpenCode Go usage is unavailable."
+}
+
+const sessionMoney = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+})
+
+/** Registers the per-session cost footer slot. Returns the slot disposal, if any. */
+export function setupSessionCostTui(context: Context) {
+  try {
+    const dispose = context.ui.slot({
+      append: "prompt.footer.status",
+      render: (input) => <SessionCostFooter context={context} sessionID={input.sessionID} />,
+    })
+    return typeof dispose === "function" ? dispose : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function SessionCostFooter(props: { context: Context; sessionID?: string }) {
+  const context = props.context
+  const sessionID = createMemo(() => {
+    if (props.sessionID) return props.sessionID
+    const route = context.ui.router?.current?.() as { type?: string; sessionID?: string } | undefined
+    return route?.type === "session" ? route.sessionID : undefined
+  })
+  const session = createMemo(() => {
+    const id = sessionID()
+    return id ? context.data.session.get(id) : undefined
+  })
+  const official = createMemo(() => {
+    const id = sessionID()
+    return id ? context.data.session.cost(id) : 0
+  })
+  const messages = createMemo<readonly CostMessage[]>(() => {
+    const id = sessionID()
+    if (!id) return []
+    return (context.data.session.message.list(id) ?? []) as unknown as CostMessage[]
+  })
+  const [captured, setCaptured] = createSignal<SessionCostTotals>({ ...ZERO_TOTALS })
+
+  createEffect(() => {
+    const id = sessionID()
+    void messages().length
+    if (!id) {
+      setCaptured({ ...ZERO_TOTALS })
+      return
+    }
+    const info = session()
+    const ids =
+      !info?.parentID && !info?.fork
+        ? (context.data.session.family?.(id) ?? [id])
+        : [id]
+    const rpc = (context.client?.rpc as ((definition: unknown) => Record<string, unknown> | undefined) | undefined)?.(
+      OpencodeGoUsageRpc,
+    ) as
+      | { sessionCost?: (input: { sessionID: string }) => Promise<Partial<SessionCostTotals> | undefined> }
+      | undefined
+    if (!rpc?.sessionCost) {
+      setCaptured({ ...ZERO_TOTALS })
+      return
+    }
+    let alive = true
+    onCleanup(() => {
+      alive = false
+    })
+    void Promise.all(
+      ids.map((sid) =>
+        rpc.sessionCost!({ sessionID: sid }).catch(() => undefined),
+      ),
+    ).then((results) => {
+      if (!alive) return
+      let allowance = 0
+      let listCost = 0
+      let cost = 0
+      let count = 0
+      let firstCapturedAt = 0
+      for (const result of results) {
+        if (!result) continue
+        allowance += result.allowance ?? 0
+        listCost += result.listCost ?? 0
+        cost += result.cost ?? 0
+        count += result.count ?? 0
+        const first = result.firstCapturedAt ?? 0
+        if (first > 0 && (firstCapturedAt === 0 || first < firstCapturedAt)) firstCapturedAt = first
+      }
+      setCaptured({ allowance, listCost, cost, count, firstCapturedAt })
+    })
+  })
+
+  const models = createMemo(() => {
+    try {
+      return context.data.location.model.list(session()?.location) ?? []
+    } catch {
+      return []
+    }
+  })
+  const liveMap = createMemo(() => livePriceMap(models() as unknown[]))
+  const [fallback, setFallback] = createSignal<Map<string, readonly import("./session-cost.js").PriceTier[]> | undefined>(undefined)
+  let fallbackLoading = false
+  createEffect(() => {
+    void messages()
+    if (fallback() || fallbackLoading) return
+    const live = mapPriceResolver(liveMap())
+    const needs = messages().some((message) => {
+      const eligible = message.type === "assistant" || (message.type === "compaction" && message.status === "completed")
+      return (
+        eligible &&
+        !(message.cost && message.cost > 0) &&
+        !!message.model?.providerID &&
+        !!message.model?.id &&
+        !live(message.model.providerID, message.model.id)
+      )
+    })
+    if (!needs) return
+    fallbackLoading = true
+    void loadFallbackPrices().then((map) => {
+      fallbackLoading = false
+      if (map) setFallback(map)
+    })
+  })
+
+  const resolvePrice: PriceResolver = (providerID, modelID) =>
+    liveMap().get(`${providerID}/${modelID}`) ?? fallback()?.get(`${providerID}/${modelID}`)
+
+  const accurate = createMemo(() => captured().allowance)
+  const estimated = createMemo(() =>
+    estimateSessionCost(messages(), {
+      revertMessageID: session()?.revert?.messageID,
+      forkBoundary: session()?.fork?.boundary,
+      capturedCount: captured().count,
+      resolvePrice,
+    }),
+  )
+  const total = createMemo(() => accurate() + estimated())
+  const label = createMemo(() => {
+    if (accurate() > 0 && estimated() > 0) return `≈ ${sessionMoney.format(total())} (${sessionMoney.format(accurate())} exact + ${sessionMoney.format(estimated())} est)`
+    if (estimated() > 0) return `≈ ${sessionMoney.format(estimated())} est`
+    return sessionMoney.format(accurate())
+  })
+
+  return (
+    <Show when={official() === 0 && total() > 0}>
+      <text fg={context.theme.surface("dialog").text.muted}>{label()}</text>
+    </Show>
+  )
 }

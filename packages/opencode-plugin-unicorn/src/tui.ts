@@ -19,7 +19,7 @@ import { setupCmuxNotifyTui } from "@max10240/opencode-plugin-cmux-notify/tui"
 import { setupTtftTui } from "@max10240/opencode-plugin-ttft/tui"
 import { setupSendMessageTui } from "@max10240/opencode-plugin-send-message-across-sessions/tui"
 import { unicornStatusCommand } from "./status-dialog.js"
-import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled } from "./options.js"
+import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageChildContext, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sessionCostFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled } from "./options.js"
 import { disposeAllSync } from "./cleanup.js"
 
 export default Plugin.define({
@@ -32,8 +32,8 @@ export default Plugin.define({
     if (sessionSearchFeatureEnabled(context.options)) cleanups.push(setupSessionSearch(childContext(context, "sessionSearch")))
     if (nonBlockingFeatureEnabled(context.options)) cleanups.push(setupNonBlocking(childContext(context, "nonBlocking")))
     if (showImgFeatureEnabled(context.options)) cleanups.push(setupImagePreview(childContext(context, "showImg")))
-    if (opencodeGoUsageFeatureEnabled(context.options))
-      cleanups.push(setupOpencodeGoUsageTui(childContext(context, "opencodeGoUsage")))
+    if (opencodeGoUsageFeatureEnabled(context.options) || sessionCostFeatureEnabled(context.options))
+      cleanups.push(setupOpencodeGoUsageTui(opencodeGoUsageChildContext(context)))
     if (notepadFeatureEnabled(context.options)) {
       const cleanup = setupNotepadTui(childContext(context, "notepad"))
       if (cleanup) cleanups.push(cleanup)

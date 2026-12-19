@@ -72,6 +72,7 @@ TUI 连接远程 server 时，两端都要安装 Unicorn：server 配置控制 s
 | 图片生成 | `features.imageGen` | 生成或编辑图片并保存成文件 |
 | 图片预览 | `features.showImg` | 在对话里显示图片，不把图片字节加入模型上下文 |
 | OpenCode Go 用量 | `features.opencodeGoUsage` | 展示所有已登录账号的 OpenCode Go 5 小时、每周和每月用量（默认关闭） |
+| 会话花费 | `features.sessionCost` | 在页脚展示当前会话消耗的 allowance，估算部分单独标注（默认开启） |
 | 无限循环 | `features.infiniteLoop` | 让激活的会话在时间窗内持续工作：空闲时按冷却节奏发送提醒 |
 | Retry | `features.retry` | 打断正在运行的回合并发送可配置的 Continue；空闲时直接发送 |
 | Recall | `features.recall` | 压缩后恢复被摘要的回合；保留用户原文，Agent 回复用 ID 引用，并提供只读面板 |

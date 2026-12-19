@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, type ChildPlugin } from "../src/options.js"
+import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageChildContext, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sessionCostFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, type ChildPlugin } from "../src/options.js"
 
 test("prompt search is enabled by default and can be disabled independently", () => {
   expect(promptSearchFeatureEnabled({})).toBe(true)
@@ -184,6 +184,17 @@ test("OpenCode Go usage is opt-in and does not affect sibling features", () => {
   expect(opencodeGoUsageFeatureEnabled({ opencodeGoUsage: "bad" })).toBe(false)
   expect(opencodeGoUsageFeatureEnabled({ features: { showImg: false, notepad: false } })).toBe(false)
   expect(showImgFeatureEnabled({ features: { opencodeGoUsage: true } })).toBe(true)
+})
+
+test("session cost is on by default and independent of the Go usage dialog", () => {
+  expect(sessionCostFeatureEnabled({})).toBe(true)
+  expect(sessionCostFeatureEnabled({ features: { sessionCost: false } })).toBe(false)
+  expect(sessionCostFeatureEnabled({ features: { opencodeGoUsage: false } })).toBe(true)
+  expect(sessionCostFeatureEnabled({ opencodeGoUsage: { sessionCost: false } })).toBe(false)
+  const context = { options: { features: { opencodeGoUsage: false, sessionCost: true }, opencodeGoUsage: { keybind: "f12" } } }
+  const child = opencodeGoUsageChildContext(context)
+  expect(child.options.features).toMatchObject({ opencodeGoUsage: false, sessionCost: true })
+  expect(child.options.keybind).toBe("f12")
 })
 
 test("cmux notify is enabled by default and disables independently", () => {

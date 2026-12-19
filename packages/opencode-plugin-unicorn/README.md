@@ -75,6 +75,7 @@ the same name:
 | Image generation | `features.imageGen` | Generates or edits images and saves them as files |
 | Image preview | `features.showImg` | Shows images inline without adding image bytes to model context |
 | OpenCode Go usage | `features.opencodeGoUsage` | Shows 5-hour, weekly, and monthly usage for every signed-in OpenCode Go account (disabled by default) |
+| Session cost | `features.sessionCost` | Shows per-session consumed allowance in the footer, with estimated parts labeled (enabled by default) |
 | Infinite loop | `features.infiniteLoop` | Keeps an activated session working with idle nudges until its time window ends |
 | Retry | `features.retry` | Interrupts a running turn and sends a configurable Continue prompt, or sends it immediately when idle |
 | Recall | `features.recall` | Restores summarized turns after compaction; keeps user text, references agent replies by ID, and adds a read-only panel |

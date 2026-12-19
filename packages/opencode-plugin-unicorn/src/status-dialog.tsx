@@ -16,7 +16,7 @@ import { COMMAND_ID as MEMORIES_COMMAND } from "@max10240/opencode-plugin-memori
 import { COMMAND_ID as SESSION_RECORD_COMMAND } from "@max10240/opencode-plugin-session-record/tui"
 import type { UnicornRuntimeStatus } from "./status.js"
 import { UnicornStatusRpc } from "./status-rpc.js"
-import { godFeatureEnabled, opencodeGoUsageFeatureEnabled, recommendedConfigFeatureOption } from "./options.js"
+import { godFeatureEnabled, opencodeGoUsageFeatureEnabled, recommendedConfigFeatureOption, sessionCostFeatureEnabled } from "./options.js"
 
 export const UNICORN_STATUS_COMMAND_ID = "max10240.unicorn.status.open"
 export const UNICORN_STATUS_SLASH = "unicorn"
@@ -59,6 +59,7 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Sensitive protection", !isFalse(options.features, "sensitiveProtection"), "redacts protected files", "features.sensitiveProtection=false"),
     feature("Sensitive encrypt", !isFalse(options.features, "sensitiveEncrypt"), "encrypt text or files", "features.sensitiveEncrypt=false"),
     feature("OpenCode Go usage", opencodeGoUsageFeatureEnabled(options), "account limits", "enable features.opencodeGoUsage=true"),
+    feature("Session cost", sessionCostFeatureEnabled(options), "per-session allowance in footer", "features.sessionCost=false"),
     feature("Non-blocking", !isFalse(options.features, "nonBlocking"), "background long tasks", "features.nonBlocking=false"),
     feature("Image gen", !isFalse(options.features, "imageGen"), "agent image generation", "features.imageGen=false"),
     feature("Send message", !isFalse(options.features, "sendMessageAcrossSessions"), "cross-session messaging", "features.sendMessageAcrossSessions=false"),

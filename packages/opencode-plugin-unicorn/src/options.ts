@@ -33,6 +33,7 @@ export interface UnicornOptions {
     readonly sessionSearch?: boolean
     readonly nonBlocking?: boolean
     readonly opencodeGoUsage?: boolean
+    readonly sessionCost?: boolean
     readonly infiniteLoop?: boolean
     readonly delayedQueue?: boolean
     readonly retry?: boolean
@@ -122,6 +123,30 @@ export function opencodeGoUsageFeatureEnabled(options: Readonly<Record<string, u
   if (isRecord(features) && features.opencodeGoUsage === false) return false
   if (isRecord(features) && features.opencodeGoUsage === true) return true
   return isRecord(options.opencodeGoUsage)
+}
+
+// Session-cost footer lives inside the Go usage package but is independent of
+// the account dialog: on by default, features.sessionCost: false always wins,
+// and the nested opencodeGoUsage.sessionCost: false disables only this feature.
+export function sessionCostFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
+  const features = options.features
+  if (isRecord(features) && features.sessionCost === false) return false
+  if (isRecord(features) && features.sessionCost === true) return true
+  const nested = options.opencodeGoUsage
+  return !(isRecord(nested) && nested.sessionCost === false)
+}
+
+/** Child context for the Go usage package carrying both independent feature gates. */
+export function opencodeGoUsageChildContext<T extends { readonly options: Readonly<Record<string, unknown>> }>(context: T) {
+  const nested = isRecord(context.options.opencodeGoUsage) ? context.options.opencodeGoUsage : {}
+  const features = {
+    ...(isRecord(nested.features) ? nested.features : {}),
+    opencodeGoUsage: opencodeGoUsageFeatureEnabled(context.options),
+    sessionCost: sessionCostFeatureEnabled(context.options),
+  }
+  return Object.create(context, { options: { value: { ...nested, features }, enumerable: true } }) as Omit<T, "options"> & {
+    readonly options: Readonly<Record<string, unknown>>
+  }
 }
 
 export function infiniteLoopFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {

@@ -72,6 +72,27 @@ export const OpencodeGoUsageRpc = Rpc.define({
       },
       errors: { unavailable },
     },
+    sessionCost: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          allowance: { type: "number" },
+          listCost: { type: "number" },
+          cost: { type: "number" },
+          count: { type: "number" },
+          firstCapturedAt: { type: "number" },
+        },
+        required: ["allowance", "listCost", "cost", "count", "firstCapturedAt"],
+        additionalProperties: false,
+      },
+      errors: { unavailable },
+    },
     list: {
       input: {
         type: "object",

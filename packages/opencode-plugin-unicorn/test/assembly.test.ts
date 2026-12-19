@@ -24,7 +24,8 @@ test("Unicorn honors both its feature gate and show-img's own nested options on 
       } as unknown as Context
       const cleanup = await unicorn.setup(context)
       expect(tools).toBe(Number(feature && nested))
-      expect(rpc).toBe(2 + Number(feature && nested))
+      // Base registrations include the session-cost RPC, which is on by default.
+      expect(rpc).toBe(3 + Number(feature && nested))
       if (cleanup) await cleanup()
       expect(tools).toBe(0)
       expect(rpc).toBe(0)
@@ -68,7 +69,7 @@ test("Unicorn rolls back earlier registrations when a child setup throws", async
   expect(disposals).toBe(2)
 })
 
-test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
+test("Unicorn wires OpenCode Go usage and session cost through their feature gates", async () => {
   for (const enabled of [false, true, undefined]) {
     let rpc = 0
     const context = {
@@ -98,7 +99,8 @@ test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(rpc).toBe(2 + Number(enabled === true))
+    // Session cost stays registered even when the usage dialog feature is off.
+    expect(rpc).toBe(3)
     if (cleanup) await cleanup()
     expect(rpc).toBe(0)
   }
@@ -138,8 +140,8 @@ test("Unicorn wires the dead loop through its feature gate", async () => {
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(hooks).toBe(enabled ? 2 : 0)
-    expect(rpc).toBe(2 + Number(enabled))
+    expect(hooks).toBe(2 + (enabled ? 2 : 0))
+    expect(rpc).toBe(3 + Number(enabled))
     if (cleanup) await cleanup()
     expect(hooks).toBe(0)
     expect(rpc).toBe(0)
@@ -183,7 +185,7 @@ test("Unicorn wires cmux notify through its independent feature gate", async () 
         rpc: { register: async () => ({ dispose: async () => {} }) },
       } as unknown as Context
       const cleanup = await unicorn.setup(context)
-      expect(hooks).toBe(enabled ? 2 : 0)
+      expect(hooks).toBe(2 + (enabled ? 2 : 0))
       if (cleanup) await cleanup()
       expect(hooks).toBe(0)
     }
@@ -360,8 +362,8 @@ test("Unicorn wires the delayed queue through its independent feature gate", asy
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(hooks).toBe(enabled ? 2 : 0)
-    expect(rpc).toBe(2 + Number(enabled))
+    expect(hooks).toBe(2 + (enabled ? 2 : 0))
+    expect(rpc).toBe(3 + Number(enabled))
     if (cleanup) await cleanup()
     expect(hooks).toBe(0)
     expect(rpc).toBe(0)
