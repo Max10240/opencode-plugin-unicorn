@@ -164,8 +164,8 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
   )
   const total = createMemo(() => accurate() + estimated())
   const label = createMemo(() => {
-    if (accurate() > 0 && estimated() > 0) return `≈ ${sessionMoney.format(total())} (${sessionMoney.format(accurate())} exact + ${sessionMoney.format(estimated())} est)`
-    if (estimated() > 0) return `≈ ${sessionMoney.format(estimated())} est`
+    if (accurate() > 0 && estimated() > 0) return `≈${sessionMoney.format(total())} (+${sessionMoney.format(estimated())} est)`
+    if (estimated() > 0) return `≈${sessionMoney.format(estimated())} est`
     return sessionMoney.format(accurate())
   })
 
