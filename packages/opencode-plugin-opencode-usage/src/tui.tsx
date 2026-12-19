@@ -51,32 +51,37 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
     const id = sessionID()
     return id ? context.data.session.cost(id) : 0
   })
+  // Root sessions include their subagent children; child and fork sessions show only themselves.
+  const viewIDs = createMemo<string[]>(() => {
+    const id = sessionID()
+    if (!id) return []
+    const info = session()
+    if (info?.parentID || info?.fork) return [id]
+    return context.data.session.family?.(id) ?? [id]
+  })
+  const messagesFor = (id: string): readonly CostMessage[] =>
+    (context.data.session.message.list(id) ?? []) as unknown as CostMessage[]
   const messages = createMemo<readonly CostMessage[]>(() => {
     const id = sessionID()
     if (!id) return []
     return (context.data.session.message.list(id) ?? []) as unknown as CostMessage[]
   })
-  const [captured, setCaptured] = createSignal<SessionCostTotals>({ ...ZERO_TOTALS })
+  const [capturedById, setCapturedById] = createSignal<Record<string, SessionCostTotals>>({})
 
   createEffect(() => {
-    const id = sessionID()
-    void messages().length
-    if (!id) {
-      setCaptured({ ...ZERO_TOTALS })
+    const ids = viewIDs()
+    void ids.reduce((total, id) => total + messagesFor(id).length, 0)
+    if (ids.length === 0) {
+      setCapturedById({})
       return
     }
-    const info = session()
-    const ids =
-      !info?.parentID && !info?.fork
-        ? (context.data.session.family?.(id) ?? [id])
-        : [id]
     const rpc = (context.client?.rpc as ((definition: unknown) => Record<string, unknown> | undefined) | undefined)?.(
       OpencodeUsageRpc,
     ) as
       | { sessionCost?: (input: { sessionID: string }) => Promise<Partial<SessionCostTotals> | undefined> }
       | undefined
     if (!rpc?.sessionCost) {
-      setCaptured({ ...ZERO_TOTALS })
+      setCapturedById({})
       return
     }
     let alive = true
@@ -89,21 +94,20 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
       ),
     ).then((results) => {
       if (!alive) return
-      let allowance = 0
-      let listCost = 0
-      let cost = 0
-      let count = 0
-      let firstCapturedAt = 0
-      for (const result of results) {
-        if (!result) continue
-        allowance += result.allowance ?? 0
-        listCost += result.listCost ?? 0
-        cost += result.cost ?? 0
-        count += result.count ?? 0
-        const first = result.firstCapturedAt ?? 0
-        if (first > 0 && (firstCapturedAt === 0 || first < firstCapturedAt)) firstCapturedAt = first
-      }
-      setCaptured({ allowance, listCost, cost, count, firstCapturedAt })
+      const byId: Record<string, SessionCostTotals> = {}
+      ids.forEach((sid, index) => {
+        const result = results[index]
+        byId[sid] = result
+          ? {
+              allowance: result.allowance ?? 0,
+              listCost: result.listCost ?? 0,
+              cost: result.cost ?? 0,
+              count: result.count ?? 0,
+              firstCapturedAt: result.firstCapturedAt ?? 0,
+            }
+          : { ...ZERO_TOTALS }
+      })
+      setCapturedById(byId)
     })
   })
 
@@ -119,9 +123,10 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
   let fallbackLoading = false
   createEffect(() => {
     void messages()
+    void viewIDs()
     if (fallback() || fallbackLoading) return
     const live = mapPriceResolver(liveMap())
-    const needs = messages().some((message) => {
+    const needs = viewIDs().some((id) => messagesFor(id).some((message) => {
       const eligible = message.type === "assistant" || (message.type === "compaction" && message.status === "completed")
       return (
         eligible &&
@@ -130,7 +135,7 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
         !!message.model?.id &&
         !live(message.model.providerID, message.model.id)
       )
-    })
+    }))
     if (!needs) return
     fallbackLoading = true
     void loadFallbackPrices().then((map) => {
@@ -142,14 +147,20 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
   const resolvePrice: PriceResolver = (providerID, modelID) =>
     liveMap().get(`${providerID}/${modelID}`) ?? fallback()?.get(`${providerID}/${modelID}`)
 
-  const accurate = createMemo(() => captured().allowance)
+  const accurate = createMemo(() => viewIDs().reduce((sum, id) => sum + (capturedById()[id]?.allowance ?? 0), 0))
   const estimated = createMemo(() =>
-    estimateSessionCost(messages(), {
-      revertMessageID: session()?.revert?.messageID,
-      forkBoundary: session()?.fork?.boundary,
-      capturedCount: captured().count,
-      resolvePrice,
-    }),
+    viewIDs().reduce((sum, id) => {
+      const info = context.data.session.get(id)
+      return (
+        sum +
+        estimateSessionCost(messagesFor(id), {
+          revertMessageID: info?.revert?.messageID,
+          forkBoundary: info?.fork?.boundary,
+          capturedCount: capturedById()[id]?.count ?? 0,
+          resolvePrice,
+        })
+      )
+    }, 0),
   )
   const total = createMemo(() => accurate() + estimated())
   const label = createMemo(() => {

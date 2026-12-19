@@ -10,8 +10,20 @@ type ServerContext = Pick<Context, "options" | "rpc" | "session" | "event" | "st
 // The Console gateway (Zen balance and Go subscription) reports per-request
 // list_cost/allowance in its usage payload; capturing those server-reported
 // fields at request time is the only source that stays exact when prices,
-// peak windows, or per-model limits change later.
-const CAPTURE_PROVIDERS = ["opencode-go", "opencode"] as const
+// peak windows, or per-model limits change later. The hook is unscoped
+// because the resolved model ref may carry the canonical maker provider
+// (e.g. deepseek) rather than opencode-go; gateway requests are recognized
+// by URL instead, before any response cloning happens.
+function isGatewayRequest(request: Request): boolean {
+  try {
+    const url = new URL(request.url)
+    return url.hostname.endsWith("opencode.ai") && (url.pathname.startsWith("/inference/") || url.pathname.startsWith("/zen/"))
+  } catch {
+    return false
+  }
+}
+
+const CAPTURE_PROVIDERS = new Set(["opencode-go", "opencode"])
 
 export default Plugin.define({
   id: "max10240.opencode-usage",
@@ -39,32 +51,27 @@ export async function setupOpencodeUsage(context: ServerContext) {
   })
 
   if (typeof context.session?.hook === "function") {
-    for (const providerID of CAPTURE_PROVIDERS) {
-      try {
-        const hook = await context.session.hook(
-          "http.response",
-          (event) => {
-            try {
-              const clone = event.response.clone()
-              void captureFromResponse(clone)
-                .then(async (captured) => {
-                  if (!captured) return
-                  if (captured.allowance === undefined && captured.listCost === undefined && captured.cost === undefined) return
-                  await store.add(event.sessionID, captured, Date.now(), event.kind)
-                })
-                .catch(() => undefined)
-            } catch {
-              // Capture is best-effort and must never disturb the provider response.
-            }
-          },
-          { providerID },
-        )
-        cleanups.push(async () => {
-          await hook.dispose()
-        })
-      } catch {
-        // A host without scoped http.response hooks simply has no captured totals.
-      }
+    try {
+      const hook = await context.session.hook("http.response", (event) => {
+        try {
+          if (!isGatewayRequest(event.request) && !CAPTURE_PROVIDERS.has(event.model.providerID)) return
+          const clone = event.response.clone()
+          void captureFromResponse(clone)
+            .then(async (captured) => {
+              if (!captured) return
+              if (captured.allowance === undefined && captured.listCost === undefined && captured.cost === undefined) return
+              await store.add(event.sessionID, captured, Date.now(), event.kind)
+            })
+            .catch(() => undefined)
+        } catch {
+          // Capture is best-effort and must never disturb the provider response.
+        }
+      })
+      cleanups.push(async () => {
+        await hook.dispose()
+      })
+    } catch {
+      // A host without http.response hooks simply has no captured totals.
     }
   }
 
