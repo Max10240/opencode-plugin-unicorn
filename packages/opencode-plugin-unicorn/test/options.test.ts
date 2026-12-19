@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test"
-import { childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, type ChildPlugin } from "../src/options.js"
+import { brainBodyFeatureEnabled, childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, type ChildPlugin } from "../src/options.js"
+
+test("brain body is enabled by default and can be disabled independently", () => {
+  expect(brainBodyFeatureEnabled({})).toBe(true)
+  expect(brainBodyFeatureEnabled({ features: { brainBody: true } })).toBe(true)
+  expect(brainBodyFeatureEnabled({ features: { brainBody: false } })).toBe(false)
+  expect(brainBodyFeatureEnabled({ features: { sendMessageAcrossSessions: false } })).toBe(true)
+  expect(sendMessageAcrossSessionsFeatureEnabled({ features: { brainBody: false } })).toBe(true)
+  expect(brainBodyFeatureEnabled({ brainBody: { enabled: false } })).toBe(true)
+})
 
 test("prompt search is enabled by default and can be disabled independently", () => {
   expect(promptSearchFeatureEnabled({})).toBe(true)
@@ -87,7 +96,7 @@ test("ttft is enabled by default and disables independently", () => {
 })
 
 test("every child receives exactly its own options, including unknown nested fields", () => {
-  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeGoUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry", "recall", "memories", "collapseTranscript", "sessionRecord", "cmuxNotify", "ttft"]
+  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "brainBody", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeGoUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry", "recall", "memories", "collapseTranscript", "sessionRecord", "cmuxNotify", "ttft"]
   const options = Object.freeze({
     features: Object.freeze({ imageGen: false }), model: "legacy-model", keybind: "legacy-key", maxPrompts: 99, sessionSearchKeybind: "legacy-search-key",
     ...Object.fromEntries(names.map((name) => [name, Object.freeze({ marker: name, future: { values: [1, 2] } })])),

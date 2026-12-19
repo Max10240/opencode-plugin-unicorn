@@ -52,6 +52,7 @@ prompt、在很长的对话里找不到某个决定、密钥不小心进了上�
 | --- | --- | --- |
 | [Unicorn](./packages/opencode-plugin-unicorn/README.zh-CN.md) | 把下面所有插件打成一个包，并可独立开关 | 想一次装好整套工具，不想逐个管理插件 |
 | [God agent](./packages/opencode-plugin-god/README.zh-CN.md) | 注册 `god` agent，按 model ID 选择 system prompt，内置常用模型提示词，也可用本地文件或 HTTP 覆盖 | 想要一个按模型切换提示词、又不想影响其他 agent 的独立 agent |
+| [Brain / Body](./packages/opencode-plugin-brain-body/README.zh-CN.md) | 注册只负责决策的 `brain` agent，指挥专属默认 Agent 的 Body 会话，并且只能读取共享审阅目录 | 想用少量上下文的 Brain 做决策，让独立 Body 负责所有感知和执行 |
 | [自动后台](./packages/opencode-plugin-non-blocking/README.zh-CN.md) | 长时间运行的 Bash 和 subagent 自动转入后台 | 构建、测试、安装或研究型 subagent 卡住了当前 session |
 | [Prompt 检索](./packages/opencode-plugin-prompt-search/README.zh-CN.md) | 搜索所有历史 session 的 prompt，并插入而不发送 | 记得写过某段 prompt，但想不起在哪个 session |
 | [当前对话检索](./packages/opencode-plugin-session-search/README.zh-CN.md) | 搜索当前对话并跳到对应消息 | 长对话把某个决定、命令或报错埋得太深 |
@@ -75,6 +76,7 @@ prompt、在很长的对话里找不到某个决定、密钥不小心进了上�
 每个插件也都可以独立使用。具体配置、快捷键和参数见各自的 README：
 
 - [God agent](./packages/opencode-plugin-god/README.zh-CN.md)
+- [Brain / Body](./packages/opencode-plugin-brain-body/README.zh-CN.md)
 - [自动后台](./packages/opencode-plugin-non-blocking/README.zh-CN.md)
 - [Prompt 检索](./packages/opencode-plugin-prompt-search/README.zh-CN.md)
 - [当前对话检索](./packages/opencode-plugin-session-search/README.zh-CN.md)

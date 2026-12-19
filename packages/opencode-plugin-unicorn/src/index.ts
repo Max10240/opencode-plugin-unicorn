@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { setupGodAgent } from "@max10240/opencode-plugin-god"
+import { setupBrainBody } from "@max10240/opencode-plugin-brain-body"
 import { setupSendMessageAcrossSessions } from "@max10240/opencode-plugin-send-message-across-sessions/setup"
 import { setupImageGen } from "@max10240/opencode-plugin-image-gen"
 import { setupNotepad } from "@max10240/opencode-plugin-notepad"
@@ -24,6 +25,7 @@ import {
   childContext,
   recommendedConfigFeatureOption,
   godFeatureEnabled,
+  brainBodyFeatureEnabled,
   imageGenFeatureEnabled,
   notepadFeatureEnabled,
   sendMessageAcrossSessionsFeatureEnabled,
@@ -85,6 +87,7 @@ export default Plugin.define({
         cleanups.push(await setupTtft(childContext(ctx, "ttft")))
       if (nonBlockingFeatureEnabled(ctx.options))
         cleanups.push(await setupNonBlockingServer(childContext(ctx, "nonBlocking")))
+      if (brainBodyFeatureEnabled(ctx.options)) cleanups.push(await setupBrainBody(childContext(ctx, "brainBody")))
     } catch (error) {
       await disposeAll(cleanups).catch(() => undefined)
       throw error
@@ -98,6 +101,7 @@ export default Plugin.define({
 export {
   recommendedConfigFeatureOption,
   godFeatureEnabled,
+  brainBodyFeatureEnabled,
   imageGenFeatureEnabled,
   notepadFeatureEnabled,
   sendMessageAcrossSessionsFeatureEnabled,

@@ -1,11 +1,6 @@
-/**
- * Official OpenCode cross-session tools that overlap this plugin's send/list tools.
- * Other official session utilities (rename, move, search, read, interrupt) stay enabled.
- */
-export const OFFICIAL_CROSS_SESSION_TOOL_IDS = [
-  "opencode_session_create",
-  "opencode_session_prompt",
-] as const
+import { OFFICIAL_CROSS_SESSION_TOOL_IDS } from "./protocol.js"
+
+export { OFFICIAL_CROSS_SESSION_TOOL_IDS } from "./protocol.js"
 
 const OWN_TOOL_IDS = new Set(["send_message_across_sessions", "list_online_sessions"])
 

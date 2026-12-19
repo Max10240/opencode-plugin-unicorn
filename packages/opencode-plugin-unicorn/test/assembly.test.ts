@@ -15,7 +15,7 @@ test("Unicorn honors both its feature gate and show-img's own nested options on 
       let rpc = 0
       const context = {
         options: {
-          features: { recommendedOpencodeConfig: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: feature, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false },
+          features: { recommendedOpencodeConfig: false, brainBody: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: feature, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false },
           showImg: { features: { showImg: nested } },
         },
         storage: {},
@@ -38,7 +38,7 @@ test("Unicorn rolls back earlier registrations when a child setup throws", async
   const context = {
     options: {
       features: {
-        recommendedOpencodeConfig: false,
+        recommendedOpencodeConfig: false, brainBody: false,
         sessionRecord: false,
         sendMessageAcrossSessions: false,
         imageGen: false,
@@ -74,7 +74,7 @@ test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
     const context = {
       options: {
         features: {
-          recommendedOpencodeConfig: false,
+          recommendedOpencodeConfig: false, brainBody: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
@@ -111,7 +111,7 @@ test("Unicorn wires the dead loop through its feature gate", async () => {
     const context = {
       options: {
         features: {
-          recommendedOpencodeConfig: false,
+          recommendedOpencodeConfig: false, brainBody: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
@@ -155,7 +155,7 @@ test("Unicorn wires cmux notify through its independent feature gate", async () 
       const context = {
         options: {
           features: {
-            recommendedOpencodeConfig: false,
+            recommendedOpencodeConfig: false, brainBody: false,
             sessionRecord: false,
             sendMessageAcrossSessions: false,
             imageGen: false,
@@ -207,7 +207,7 @@ test("Unicorn exposes sensitive encryption by default and passes through nested 
   const registered = new Map<string, Info>()
   const context = {
     options: {
-      features: { recommendedOpencodeConfig: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false },
+      features: { recommendedOpencodeConfig: false, brainBody: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false },
       sensitiveEncrypt: { publicKeyFileForEncrypt: publicFile, decrypt: false },
     },
     tool: {
@@ -241,7 +241,7 @@ test("features.sensitiveEncrypt false disables the tool without creating keys", 
   const context = {
     options: {
       features: {
-        recommendedOpencodeConfig: false,
+        recommendedOpencodeConfig: false, brainBody: false,
         sessionRecord: false,
         sendMessageAcrossSessions: false,
         imageGen: false,
@@ -286,7 +286,7 @@ test("the assembled image tool uses nested model, URL and credentials without le
   const imageGen = Object.freeze({ model: "nested-provider/nested-model", baseURL: `${server.url.origin}/nested`, integrationID: "nested-auth" })
   const context = Object.freeze({
     options: {
-      features: { recommendedOpencodeConfig: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: true, notepad: false, showImg: false, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false }, imageGen,
+      features: { recommendedOpencodeConfig: false, brainBody: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: true, notepad: false, showImg: false, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false }, imageGen,
       model: "flat/model", baseURL: `${server.url.origin}/flat`, integrationID: "flat-auth", promptSearch: { model: "sibling/model" },
     },
     session: { get: async () => ({ model: { providerID: "chat-provider", id: "chat-model" }, location: { directory } }) },
@@ -331,7 +331,7 @@ test("Unicorn wires the delayed queue through its independent feature gate", asy
     const context = {
       options: {
         features: {
-          recommendedOpencodeConfig: false,
+          recommendedOpencodeConfig: false, brainBody: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
           imageGen: false,
