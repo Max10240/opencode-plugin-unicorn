@@ -2,8 +2,8 @@ import { Plugin } from "@opencode/plugin/tui"
 import type { Context } from "@opencode/plugin/tui/context"
 import { Show, createEffect, createMemo, createSignal, on } from "solid-js"
 import { modelKey, type RawModel, type RawProvider } from "@max10240/opencode-plugin-send-message-across-sessions/composer-model"
-import { BRAIN_AGENT_ID, BODY_MODEL_DIALOG_PLACEHOLDER, BODY_MODEL_DIALOG_TITLE, BODY_MODEL_SET_FAILED, BODY_RECREATED_TOAST, bodyFooterText, bodyModelSetMessage, type ModelRef } from "./protocol.js"
-import { bodyModelOptions, effectiveBodyModel, modelDisplayName, type BodyModelState } from "./body-model.js"
+import { BRAIN_AGENT_ID, BODY_MODEL_DIALOG_PLACEHOLDER, BODY_MODEL_DIALOG_TITLE, BODY_MODEL_SET_FAILED, BODY_RECREATED_TOAST, BODY_VARIANT_DEFAULT_VALUE, BODY_VARIANT_DIALOG_PLACEHOLDER, bodyFooterText, bodyModelSetMessage, bodyVariantDialogTitle, modelVariantIDs, type ModelRef } from "./protocol.js"
+import { bodyModelOptions, bodyVariantOptions, effectiveBodyModel, modelDisplayName, type BodyModelState } from "./body-model.js"
 import { BrainBodyRpc } from "./rpc.js"
 
 export default Plugin.define({
@@ -60,7 +60,8 @@ function BodyFooter(props: { context: Context; sessionID?: string }) {
   })
   const label = createMemo(() => {
     if (!isBrain()) return undefined
-    return bodyFooterText(modelDisplayName(models(), effectiveBodyModel(state())))
+    const effective = effectiveBodyModel(state())
+    return bodyFooterText(modelDisplayName(models(), effective), effective?.variant)
   })
 
   const toastIfRecovered = (id: string, result: BodyModelState) => {
@@ -143,14 +144,37 @@ function BodyFooter(props: { context: Context; sessionID?: string }) {
     if (!selected) return
     const ref = parseModelKey(selected)
     if (!ref) return
+    const rawModel = models().find((model) => model.providerID === ref.providerID && model.id === ref.modelID)
+    const variantIDs = modelVariantIDs(rawModel)
+    let variant: string | undefined
+    if (variantIDs.length > 0) {
+      const currentVariant =
+        effective && effective.providerID === ref.providerID && effective.modelID === ref.modelID
+          ? (effective.variant ?? BODY_VARIANT_DEFAULT_VALUE)
+          : BODY_VARIANT_DEFAULT_VALUE
+      const selectedVariant = await context.ui.dialog.select({
+        title: bodyVariantDialogTitle(modelDisplayName(models(), ref) ?? ref.modelID),
+        placeholder: BODY_VARIANT_DIALOG_PLACEHOLDER,
+        options: bodyVariantOptions(variantIDs),
+        current: currentVariant,
+      })
+      if (selectedVariant === undefined) return
+      variant = selectedVariant === BODY_VARIANT_DEFAULT_VALUE ? undefined : selectedVariant
+    }
     try {
       const result = await rpcClient(context).setBodyModel(
-        { sessionID: id, providerID: ref.providerID, modelID: ref.modelID },
+        { sessionID: id, providerID: ref.providerID, modelID: ref.modelID, ...(variant ? { variant } : {}) },
         { location: context.location },
       )
       setState((previous: BodyModelState | undefined) => ({
         choice: result.choice,
-        bodyModel: previous?.bodyModel && previous.bodyModel.providerID === ref.providerID && previous.bodyModel.modelID === ref.modelID ? previous.bodyModel : result.choice,
+        bodyModel:
+          previous?.bodyModel &&
+          previous.bodyModel.providerID === ref.providerID &&
+          previous.bodyModel.modelID === ref.modelID &&
+          previous.bodyModel.variant === result.choice.variant
+            ? previous.bodyModel
+            : result.choice,
         defaultModel: previous?.defaultModel ?? null,
       }))
       context.ui.toast.show({ message: bodyModelSetMessage(modelDisplayName(models(), ref) ?? ref.modelID), variant: "success", sessionID: id })
@@ -171,7 +195,7 @@ function BodyFooter(props: { context: Context; sessionID?: string }) {
 function rpcClient(context: Context) {
   return context.client.rpc(BrainBodyRpc) as unknown as {
     getBodyModelState: (input: { sessionID: string }, options?: unknown) => Promise<BodyModelState>
-    setBodyModel: (input: { sessionID: string; providerID: string; modelID: string }, options?: unknown) => Promise<{ choice: ModelRef }>
+    setBodyModel: (input: { sessionID: string; providerID: string; modelID: string; variant?: string }, options?: unknown) => Promise<{ choice: ModelRef }>
   }
 }
 

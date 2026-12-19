@@ -38,6 +38,7 @@ export const ASK_BODY_NO_DEFAULT_MODEL = "no default model is configured."
 export interface ModelRef {
   readonly providerID: string
   readonly modelID: string
+  readonly variant?: string
 }
 
 export const BODY_ICON = "🤖"
@@ -48,8 +49,27 @@ export const BODY_RECREATED_TOAST = "Body recreated: the previous Body session n
 export const BODY_SYNC_REMINDER =
   "Make sure your latest conclusion has been sent to Brain with reply_to_brain. If it already has, ignore this message."
 
-export function bodyFooterText(modelName: string | undefined): string {
-  return modelName ? `${BODY_ICON} Body · ${modelName}` : `${BODY_ICON} Body · no default model`
+export const BODY_VARIANT_DIALOG_PLACEHOLDER = "Search variants"
+export const BODY_VARIANT_DEFAULT_VALUE = "__default__"
+
+export function bodyVariantDialogTitle(modelName: string): string {
+  return `Body variant — ${modelName}`
+}
+
+export function bodyFooterText(modelName: string | undefined, variant?: string): string {
+  if (!modelName) return `${BODY_ICON} Body · no default model`
+  return variant ? `${BODY_ICON} Body · ${modelName} (${variant})` : `${BODY_ICON} Body · ${modelName}`
+}
+
+/** Variant IDs of a catalog model entry, in catalog order (entries are strings or { id } objects). */
+export function modelVariantIDs(model: { readonly variants?: readonly unknown[] } | undefined | null): string[] {
+  if (!model || !Array.isArray(model.variants)) return []
+  const ids: string[] = []
+  for (const entry of model.variants) {
+    const id = typeof entry === "string" ? entry : (entry as { id?: unknown } | null)?.id
+    if (typeof id === "string" && id && !ids.includes(id)) ids.push(id)
+  }
+  return ids
 }
 
 export function bodyModelSetMessage(modelName: string): string {
