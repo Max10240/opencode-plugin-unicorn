@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "@max10240/opencode-plugin-opencode-go-usage",
+  "name": "@max10240/opencode-plugin-opencode-usage",
   "version": "1.0.67",
-  "description": "Show OpenCode Go 5-hour, weekly and monthly usage for every signed-in account in the TUI",
+  "description": "Show per-session consumed allowance in the OpenCode footer, captured from server-reported usage",
   "type": "module",
   "exports": {
     ".": "./dist/src/index.js",
@@ -22,8 +22,8 @@
   "keywords": [
     "opencode",
     "opencode-plugin",
-    "opencode-go",
-    "usage"
+    "usage",
+    "session-cost"
   ],
   "license": "MIT",
   "peerDependencies": {
@@ -48,7 +48,7 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/Max10240/opencode-plugin-unicorn.git",
-    "directory": "packages/opencode-plugin-opencode-go-usage"
+    "directory": "packages/opencode-plugin-opencode-usage"
   },
   "peerDependenciesMeta": {
     "@opencode/plugin": {

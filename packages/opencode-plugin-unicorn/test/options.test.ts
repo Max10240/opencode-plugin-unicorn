@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { brainBodyFeatureEnabled, childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, type ChildPlugin } from "../src/options.js"
+import { brainBodyFeatureEnabled, childContext, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, godFeatureEnabled, imageGenFeatureEnabled, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeUsageChildContext, promptSearchFeatureEnabled, sessionCostFeatureEnabled, recommendedConfigFeatureOption, retryFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, recallFeatureEnabled, memoriesFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, type ChildPlugin } from "../src/options.js"
 
 test("brain body is enabled by default and can be disabled independently", () => {
   expect(brainBodyFeatureEnabled({})).toBe(true)
@@ -96,7 +96,7 @@ test("ttft is enabled by default and disables independently", () => {
 })
 
 test("every child receives exactly its own options, including unknown nested fields", () => {
-  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "brainBody", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeGoUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry", "recall", "memories", "collapseTranscript", "sessionRecord", "cmuxNotify", "ttft"]
+  const names: ChildPlugin[] = ["recommendedOpencodeConfig", "brainBody", "sendMessageAcrossSessions", "imageGen", "notepad", "showImg", "opencodeUsage", "promptSearch", "sensitiveEncrypt", "sensitiveProtection", "sessionSearch", "nonBlocking", "infiniteLoop", "delayedQueue", "retry", "recall", "memories", "collapseTranscript", "sessionRecord", "cmuxNotify", "ttft"]
   const options = Object.freeze({
     features: Object.freeze({ imageGen: false }), model: "legacy-model", keybind: "legacy-key", maxPrompts: 99, sessionSearchKeybind: "legacy-search-key",
     ...Object.fromEntries(names.map((name) => [name, Object.freeze({ marker: name, future: { values: [1, 2] } })])),
@@ -137,7 +137,7 @@ test("scoping options preserves live host getters and does not change sibling co
 
 test("feature gates win over child options and remain independent", () => {
   const options = {
-    features: { imageGen: false, showImg: false, opencodeGoUsage: false, promptSearch: false, sensitiveEncrypt: false, sensitiveProtection: false, sessionSearch: false, sendMessageAcrossSessions: false, recommendedOpencodeConfig: false, notepad: false, nonBlocking: false, retry: false },
+    features: { imageGen: false, showImg: false, sessionCost: false, promptSearch: false, sensitiveEncrypt: false, sensitiveProtection: false, sessionSearch: false, sendMessageAcrossSessions: false, recommendedOpencodeConfig: false, notepad: false, nonBlocking: false, retry: false },
     recommendedOpencodeConfig: { enabled: true }, imageGen: { enabled: true }, sessionSearch: { keybind: "f11" },
   }
   expect(recommendedConfigFeatureOption(options)).toBe(false)
@@ -145,8 +145,8 @@ test("feature gates win over child options and remain independent", () => {
     expect(enabled(options)).toBe(false)
     expect(enabled({})).toBe(true)
   }
-  expect(opencodeGoUsageFeatureEnabled(options)).toBe(false)
-  expect(opencodeGoUsageFeatureEnabled({})).toBe(false)
+  expect(sessionCostFeatureEnabled(options)).toBe(false)
+  expect(sessionCostFeatureEnabled({})).toBe(true)
   expect(sensitiveEncryptFeatureEnabled(options)).toBe(false)
   expect(sensitiveEncryptFeatureEnabled({})).toBe(true)
   expect(sensitiveProtectionFeatureEnabled(options)).toBe(false)
@@ -182,17 +182,15 @@ test("show_img_to_user can be enabled and disabled independently of image genera
   expect(showImgFeatureEnabled({ features: { imageGen: false, promptSearch: false } })).toBe(true)
 })
 
-test("OpenCode Go usage is opt-in and does not affect sibling features", () => {
-  // The built-in /usage command already shows the active account's Go allowance, so it is off by default.
-  expect(opencodeGoUsageFeatureEnabled({})).toBe(false)
-  expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: false } })).toBe(false)
-  expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: true } })).toBe(true)
-  expect(opencodeGoUsageFeatureEnabled({ opencodeGoUsage: { keybind: "f12" } })).toBe(true)
-  expect(opencodeGoUsageFeatureEnabled({ opencodeGoUsage: {}, features: { opencodeGoUsage: false } })).toBe(false)
-  expect(opencodeGoUsageFeatureEnabled({ features: { opencodeGoUsage: "true" } })).toBe(false)
-  expect(opencodeGoUsageFeatureEnabled({ opencodeGoUsage: "bad" })).toBe(false)
-  expect(opencodeGoUsageFeatureEnabled({ features: { showImg: false, notepad: false } })).toBe(false)
-  expect(showImgFeatureEnabled({ features: { opencodeGoUsage: true } })).toBe(true)
+test("session cost is on by default and independent of the Go usage dialog", () => {
+  expect(sessionCostFeatureEnabled({})).toBe(true)
+  expect(sessionCostFeatureEnabled({ features: { sessionCost: false } })).toBe(false)
+  expect(sessionCostFeatureEnabled({ features: { showImg: false } })).toBe(true)
+  expect(sessionCostFeatureEnabled({ opencodeUsage: { sessionCost: false } })).toBe(false)
+  const context = { options: { features: { sessionCost: true }, opencodeUsage: { sessionCost: true } } }
+  const child = opencodeUsageChildContext(context)
+  expect(child.options.features).toMatchObject({ sessionCost: true })
+  expect(child.options.sessionCost).toBe(true)
 })
 
 test("cmux notify is enabled by default and disables independently", () => {

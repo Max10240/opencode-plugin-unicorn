@@ -15,7 +15,7 @@ test("Unicorn honors both its feature gate and show-img's own nested options on 
       let rpc = 0
       const context = {
         options: {
-          features: { recommendedOpencodeConfig: false, brainBody: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: feature, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false },
+          features: { recommendedOpencodeConfig: false, brainBody: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: feature, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false, sessionCost: false },
           showImg: { features: { showImg: nested } },
         },
         storage: {},
@@ -68,7 +68,7 @@ test("Unicorn rolls back earlier registrations when a child setup throws", async
   expect(disposals).toBe(2)
 })
 
-test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
+test("Unicorn wires session cost through its feature gate", async () => {
   for (const enabled of [false, true, undefined]) {
     let rpc = 0
     const context = {
@@ -80,7 +80,7 @@ test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
           imageGen: false,
           notepad: false,
           showImg: false,
-          ...(enabled === undefined ? {} : { opencodeGoUsage: enabled }),
+          ...(enabled === undefined ? {} : { sessionCost: enabled }),
           sensitiveEncrypt: false,
           sensitiveProtection: false,
         delayedQueue: false, cmuxNotify: false,
@@ -98,7 +98,7 @@ test("Unicorn wires OpenCode Go usage through its feature gate", async () => {
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(rpc).toBe(2 + Number(enabled === true))
+    expect(rpc).toBe(2 + Number(enabled !== false))
     if (cleanup) await cleanup()
     expect(rpc).toBe(0)
   }
@@ -117,7 +117,7 @@ test("Unicorn wires the dead loop through its feature gate", async () => {
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
           infiniteLoop: enabled,
@@ -161,7 +161,7 @@ test("Unicorn wires cmux notify through its independent feature gate", async () 
             imageGen: false,
             notepad: false,
             showImg: false,
-            opencodeGoUsage: false,
+            sessionCost: false,
             sensitiveEncrypt: false,
             sensitiveProtection: false,
             delayedQueue: false,
@@ -337,7 +337,7 @@ test("Unicorn wires the delayed queue through its independent feature gate", asy
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
           infiniteLoop: false,

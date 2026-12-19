@@ -5,7 +5,7 @@ import { setupSendMessageAcrossSessions } from "@max10240/opencode-plugin-send-m
 import { setupImageGen } from "@max10240/opencode-plugin-image-gen"
 import { setupNotepad } from "@max10240/opencode-plugin-notepad"
 import { setupShowImg } from "@max10240/opencode-plugin-show-img"
-import { setupOpencodeGoUsage } from "@max10240/opencode-plugin-opencode-go-usage"
+import { setupOpencodeUsage } from "@max10240/opencode-plugin-opencode-usage"
 import { setupSensitiveEncrypt } from "@max10240/opencode-plugin-sensitive-encrypt"
 import { setupSensitiveProtection } from "@max10240/opencode-plugin-sensitive-protection"
 import { setupRecommendedOpencodeConfig } from "@max10240/opencode-plugin-recomended-opencode-config"
@@ -32,7 +32,8 @@ import {
   sensitiveEncryptFeatureEnabled,
   sensitiveProtectionFeatureEnabled,
   showImgFeatureEnabled,
-  opencodeGoUsageFeatureEnabled,
+  opencodeUsageChildContext,
+  sessionCostFeatureEnabled,
   infiniteLoopFeatureEnabled,
   delayedQueueFeatureEnabled,
   recallFeatureEnabled,
@@ -65,8 +66,8 @@ export default Plugin.define({
       if (imageGenFeatureEnabled(ctx.options)) cleanups.push(await setupImageGen(childContext(ctx, "imageGen")))
       if (notepadFeatureEnabled(ctx.options)) cleanups.push(await setupNotepad(childContext(ctx, "notepad")))
       if (showImgFeatureEnabled(ctx.options)) cleanups.push(await setupShowImg(childContext(ctx, "showImg")))
-      if (opencodeGoUsageFeatureEnabled(ctx.options))
-        cleanups.push(await setupOpencodeGoUsage(childContext(ctx, "opencodeGoUsage")))
+      if (sessionCostFeatureEnabled(ctx.options))
+        cleanups.push(await setupOpencodeUsage(opencodeUsageChildContext(ctx)))
       if (sensitiveProtectionFeatureEnabled(ctx.options))
         cleanups.push(await setupSensitiveProtection(childContext(ctx, "sensitiveProtection")))
       if (sensitiveEncryptFeatureEnabled(ctx.options))
@@ -110,7 +111,8 @@ export {
   sessionSearchFeatureEnabled,
   nonBlockingFeatureEnabled,
   showImgFeatureEnabled,
-  opencodeGoUsageFeatureEnabled,
+  opencodeUsageChildContext,
+  sessionCostFeatureEnabled,
   infiniteLoopFeatureEnabled,
   delayedQueueFeatureEnabled,
   retryFeatureEnabled,

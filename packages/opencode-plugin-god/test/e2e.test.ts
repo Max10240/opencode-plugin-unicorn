@@ -54,7 +54,6 @@ test("god resolves built-in prompts, caches them, and recovers from a missing fi
           sensitiveEncrypt: false,
           sensitiveProtection: false,
           nonBlocking: false,
-          opencodeGoUsage: false,
           god: true,
         },
         god: { sourceBaseUrl: `http://127.0.0.1:${prompts.port}/` },

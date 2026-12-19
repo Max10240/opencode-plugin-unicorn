@@ -72,7 +72,7 @@ TUI 连接远程 server 时，两端都要安装 Unicorn：server 配置控制 s
 | 跨 session 消息 | `features.sendMessageAcrossSessions` | 让一个 session 给另一个 cwd 的 session 发消息 |
 | 图片生成 | `features.imageGen` | 生成或编辑图片并保存成文件 |
 | 图片预览 | `features.showImg` | 在对话里显示图片，不把图片字节加入模型上下文 |
-| OpenCode Go 用量 | `features.opencodeGoUsage` | 展示所有已登录账号的 OpenCode Go 5 小时、每周和每月用量（默认关闭） |
+| 会话花费 | `features.sessionCost` | 在页脚展示当前会话消耗的 allowance，估算部分单独标注（默认开启） |
 | 无限循环 | `features.infiniteLoop` | 让激活的会话在时间窗内持续工作：空闲时按冷却节奏发送提醒 |
 | Retry | `features.retry` | 打断正在运行的回合并发送可配置的 Continue；空闲时直接发送 |
 | Recall | `features.recall` | 压缩后恢复被摘要的回合；保留用户原文，Agent 回复用 ID 引用，并提供只读面板 |
@@ -105,7 +105,6 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 | 跨 session 消息 | `sendMessageAcrossSessions` | 无需配置 |
 | 图片生成 | `imageGen` | `model`、`baseURL`、`integrationID` |
 | 图片预览 | `showImg` | 用 `features.showImg` 开关；无需额外参数 |
-| OpenCode Go 用量 | `opencodeGoUsage` | `keybind`（默认不绑定；功能默认关闭，见下文） |
 | 无限循环 | `infiniteLoop` | `keybind`（默认 `ctrl+shift+i`）、`overviewKeybind`（默认 `ctrl+shift+o`）、`cooldownMs`（默认 `300000`）、`delayMs`、`recheckMs`、预设档位、时长边界、`blockQuestions`（默认 `true`）、`questionMessage` |
 | Retry | `retry` | `keybind`（默认 `f5`）、`continueText`（默认 `Continue`）、`timeoutMs`（默认 `1000`） |
 | 记事本 | `notepad` | `keybind`（默认 `ctrl+shift+n`）、`enabled`、`defaultSort`（`updated` 或 `created`） |
@@ -122,10 +121,8 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 `features.<名称>: false` 永远优先，会关闭对应功能，且不影响其他功能。子插件自己的关闭参数同样有效，例如
 `showImg.features.showImg: false` 或 `notepad.enabled: false`。
 
-OpenCode Go 用量默认关闭：官方内置的 `/usage` 命令现在已显示当前 active 账号的 5 小时、每周和每月 Go 额度，
-我们的插件继续默认开启只会重复。需要一次性查看全部已登录账号用量时，可用
-`"features": { "opencodeGoUsage": true }` 开启（或提供 `opencodeGoUsage` 嵌套选项）；开启后仅当当前 server
-存在 OpenCode Console credential 时，才通过 `/usage-opencode-go` 出现，默认不绑定快捷键。
+会话花费默认开启：页脚展示当前会话的消耗（Console 网关请求捕获 allowance 原值，其余渠道为明确标注的估算值）。可用
+`"features": { "sessionCost": false }` 关闭。账号额度窗口仍为官方内置的 `/usage` 命令。
 
 推荐配置有一个特殊规则：`features.recommendedOpencodeConfig: false` 会强制关闭，但不设置开关并不会自动启用。
 需要显式写 `"recommendedOpencodeConfig": { "enabled": true }`，或者让插件读取 server 环境里的 `IS_MAX_SELF`。
@@ -172,7 +169,7 @@ Unicorn 不再读取顶层的 `model`、`baseURL`、`integrationID`、`keybind`�
 - [跨 session 消息](../opencode-plugin-send-message-across-sessions/README.zh-CN.md)
 - [图片生成](../opencode-plugin-image-gen/README.zh-CN.md)
 - [图片预览](../opencode-plugin-show-img/README.zh-CN.md)
-- [OpenCode Go 用量](../opencode-plugin-opencode-go-usage/README.zh-CN.md)
+- [OpenCode Usage](../opencode-plugin-opencode-usage/README.zh-CN.md)
 - [Retry](../opencode-plugin-retry/README.zh-CN.md)
 - [Recall](../opencode-plugin-recall/README.zh-CN.md)
 - [Important memories](../opencode-plugin-memories/README.zh-CN.md)

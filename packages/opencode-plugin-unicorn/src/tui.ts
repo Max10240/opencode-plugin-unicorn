@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { setupPromptSearch } from "@max10240/opencode-plugin-prompt-search/tui"
 import { setupImagePreview } from "@max10240/opencode-plugin-show-img/tui"
-import { setupOpencodeGoUsageTui } from "@max10240/opencode-plugin-opencode-go-usage/tui"
+import { setupOpencodeUsageTui } from "@max10240/opencode-plugin-opencode-usage/tui"
 import { setupNotepadTui } from "@max10240/opencode-plugin-notepad/tui"
 import { setupSessionSearch } from "@max10240/opencode-plugin-session-search/tui"
 import { setupNonBlocking } from "@max10240/opencode-plugin-non-blocking/tui"
@@ -20,7 +20,7 @@ import { setupTtftTui } from "@max10240/opencode-plugin-ttft/tui"
 import { setupSendMessageTui } from "@max10240/opencode-plugin-send-message-across-sessions/tui"
 import { setupBrainBodyTui } from "@max10240/opencode-plugin-brain-body/tui"
 import { unicornStatusCommand } from "./status-dialog.js"
-import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeGoUsageFeatureEnabled, promptSearchFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, brainBodyFeatureEnabled } from "./options.js"
+import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeUsageChildContext, promptSearchFeatureEnabled, sessionCostFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, brainBodyFeatureEnabled } from "./options.js"
 import { disposeAllSync } from "./cleanup.js"
 
 export default Plugin.define({
@@ -33,8 +33,8 @@ export default Plugin.define({
     if (sessionSearchFeatureEnabled(context.options)) cleanups.push(setupSessionSearch(childContext(context, "sessionSearch")))
     if (nonBlockingFeatureEnabled(context.options)) cleanups.push(setupNonBlocking(childContext(context, "nonBlocking")))
     if (showImgFeatureEnabled(context.options)) cleanups.push(setupImagePreview(childContext(context, "showImg")))
-    if (opencodeGoUsageFeatureEnabled(context.options))
-      cleanups.push(setupOpencodeGoUsageTui(childContext(context, "opencodeGoUsage")))
+    if (sessionCostFeatureEnabled(context.options))
+      cleanups.push(setupOpencodeUsageTui(opencodeUsageChildContext(context)))
     if (notepadFeatureEnabled(context.options)) {
       const cleanup = setupNotepadTui(childContext(context, "notepad"))
       if (cleanup) cleanups.push(cleanup)

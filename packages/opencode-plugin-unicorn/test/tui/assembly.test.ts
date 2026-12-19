@@ -10,8 +10,8 @@ test("TUI assembly honors both the Unicorn feature gate and show-img's own neste
       let slots = 0
       const context = {
         options: {
-          features: { brainBody: false,  sessionRecord: false, promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false, ttft: false },
-          showImg: { features: { brainBody: false,  showImg: nested } },
+          features: { brainBody: false, sessionRecord: false, promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false, ttft: false, sessionCost: false },
+          showImg: { features: { brainBody: false, showImg: nested } },
         },
         ui: { slot: () => { slots++; return () => { slots-- } } },
         keymap: { layer: () => {} },
@@ -37,7 +37,7 @@ test("collapse transcript is wired through Unicorn's independent TUI feature gat
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -81,7 +81,7 @@ test("ttft is wired through Unicorn's independent TUI feature gate", async () =>
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -118,7 +118,7 @@ test("memories TUI honors its independent feature gate", async () => {
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -154,7 +154,7 @@ test("recall TUI honors its independent feature gate", async () => {
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -178,10 +178,9 @@ test("recall TUI honors its independent feature gate", async () => {
   }
 })
 
-test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate", async () => {
+test("session cost is wired through Unicorn's independent TUI feature gate", async () => {
   for (const enabled of [false, true, undefined]) {
-    let layers = 0
-    let subscriptions = 0
+    let slots = 0
     const context = {
       options: {
         features: { brainBody: false,
@@ -191,7 +190,7 @@ test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate"
           imageGen: false,
           notepad: false,
           showImg: false,
-          ...(enabled === undefined ? {} : { opencodeGoUsage: enabled }),
+          ...(enabled === undefined ? {} : { sessionCost: enabled }),
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -201,17 +200,22 @@ test("OpenCode Go usage is wired through Unicorn's independent TUI feature gate"
           delayedQueue: false,
           retry: false,
           recall: false,
+          memories: false,
+          collapseTranscript: false,
+          cmuxNotify: false,
+          ttft: false,
         },
       },
-      keymap: { layer: () => { layers++ } },
-      client: { rpc: () => ({ accounts: async () => ({ accounts: [] }), list: async () => ({ accounts: [] }) }) },
-      data: { on: () => { subscriptions++; return () => {} } },
-      ui: { dialog: { show: () => {}, set: () => {}, clear: () => {} } },
+      keymap: { layer: () => {} },
+      ui: {
+        slot: () => { slots++; return () => { slots-- } },
+        dialog: { show: () => {}, set: () => {}, clear: () => {} },
+      },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(layers).toBe(enabled === true ? 4 : 3)
-    expect(subscriptions).toBe(enabled === true ? 3 : 0)
+    expect(slots).toBe(enabled === false ? 0 : 1)
     if (cleanup) await cleanup()
+    expect(slots).toBe(0)
   }
 })
 
@@ -227,7 +231,7 @@ test("dead loop is wired through Unicorn's independent TUI feature gate", async 
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -316,7 +320,7 @@ test("retry is wired through Unicorn's independent TUI feature gate", async () =
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
@@ -349,7 +353,7 @@ test("delayed queue is wired through Unicorn's independent TUI feature gate", as
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           promptSearch: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
