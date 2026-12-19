@@ -113,6 +113,13 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
         callback({ default: { get: () => (configuredDefault === false ? undefined : { providerID: configuredDefault.providerID, modelID: configuredDefault.modelID }) } })
         return { dispose: async () => {} }
       },
+      list: async () => ({
+        data: [
+          { providerID: "prov", id: "global-model", variants: [{ id: "high" }] },
+          { providerID: "choice-prov", id: "choice-model", variants: [] },
+          { providerID: "next-prov", id: "next-model", variants: [{ id: "high" }] },
+        ],
+      }),
     },
     rpc: {
       register: async (_definition: any, handlers: any) => {
@@ -325,6 +332,7 @@ test("ask creates the Body with the configured global default model", async () =
     const result = await ask.execute({ message: "TASK" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
     expect(result.content).toBe(ASK_BODY_DELIVERED)
     expect(h.createInputs).toHaveLength(1)
+    expect(h.createInputs[0].title).toBe("Body for ses_brain")
     expect(h.createInputs[0].model).toEqual({ providerID: "prov", id: "global-model" })
   } finally {
     await h.cleanup()
@@ -354,7 +362,7 @@ test("RPC model choice applies at creation and switches an existing Body", async
     expect(handlers).toBeDefined()
     const request = { error: (kind: string, message: string) => ({ error: kind + ":" + message }) }
     const before = await handlers.getBodyModelState({ sessionID: "ses_brain" }, request)
-    expect(before).toEqual({ choice: null, bodyModel: null, defaultModel: null, staleRecoveredAt: null })
+    expect(before).toEqual({ choice: null, lastChoice: null, bodyModel: null, defaultModel: null, staleRecoveredAt: null })
     const chosen = await handlers.setBodyModel({ sessionID: "ses_brain", providerID: "choice-prov", modelID: "choice-model" }, request)
     expect(chosen).toEqual({ choice: { providerID: "choice-prov", modelID: "choice-model" } })
     expect(h.switchCalls).toHaveLength(0)
@@ -366,6 +374,13 @@ test("RPC model choice applies at creation and switches an existing Body", async
 
     await handlers.setBodyModel({ sessionID: "ses_brain", providerID: "next-prov", modelID: "next-model" }, request)
     expect(h.switchCalls).toEqual([{ sessionID: "ses_body_1", model: { providerID: "next-prov", id: "next-model" } }])
+    const bogus = await handlers.setBodyModel({ sessionID: "ses_brain", providerID: "next-prov", modelID: "next-model", variant: "bogus" }, request)
+    expect(JSON.stringify(bogus)).toContain("Unknown variant")
+    const withVariant = await handlers.setBodyModel({ sessionID: "ses_brain", providerID: "next-prov", modelID: "next-model", variant: "high" }, request)
+    expect(withVariant).toEqual({ choice: { providerID: "next-prov", modelID: "next-model", variant: "high" } })
+    expect(h.switchCalls.at(-1)).toEqual({ sessionID: "ses_body_1", model: { providerID: "next-prov", id: "next-model", variant: "high" } })
+    const afterVariant = await handlers.getBodyModelState({ sessionID: "ses_brain" }, request)
+    expect(afterVariant.lastChoice).toEqual({ providerID: "next-prov", modelID: "next-model", variant: "high" })
     const invalid = await handlers.setBodyModel({ sessionID: "ses_brain" }, request)
     expect(JSON.stringify(invalid)).toContain("invalid")
   } finally {

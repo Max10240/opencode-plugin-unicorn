@@ -19,6 +19,9 @@ async function renderFooter(options: {
   readonly messages: unknown[]
   readonly official: number
   readonly captured: { allowance: number; listCost: number; cost: number; count: number; firstCapturedAt: number }
+  readonly family?: string[]
+  readonly messagesById?: Record<string, unknown[]>
+  readonly capturedById?: Record<string, { allowance: number; listCost: number; cost: number; count: number; firstCapturedAt: number }>
 }) {
   const [slot, setSlot] = createSignal<SlotClaim>()
   let cleanup: (() => void) | undefined
@@ -27,17 +30,17 @@ async function renderFooter(options: {
     theme: THEME,
     client: {
       rpc: () => ({
-        sessionCost: async () => options.captured,
+        sessionCost: async (input?: { sessionID?: string }) => (input?.sessionID ? (options.capturedById?.[input.sessionID] ?? options.captured) : options.captured),
         accounts: async () => ({ accounts: [] }),
         list: async () => ({ accounts: [] }),
       }),
     },
     data: {
       session: {
-        message: { list: () => options.messages },
+        message: { list: (id: string) => options.messagesById?.[id] ?? options.messages },
         get: () => ({ location: undefined }),
         cost: () => options.official,
-        family: (id: string) => [id],
+        family: (id: string) => options.family ?? [id],
       },
       location: {
         model: {
@@ -113,6 +116,30 @@ test("shows the combined total with exact and estimated parts", async () => {
   try {
     await view.waitFor(() => view.app.captureCharFrame().includes("($0.036 exact + $0.012 est)"), "mixed total was not shown")
     expect(view.app.captureCharFrame()).toContain("≈ $0.048")
+  } finally {
+    view.cleanup()
+    view.app.renderer.destroy()
+  }
+})
+
+test("root footer includes subagent child captures and estimates", async () => {
+  const view = await renderFooter({
+    messages: [],
+    messagesById: {
+      ses: [assistant("root-new", 1_500)],
+      ses_child: [assistant("child-old", 500), assistant("child-new", 1_500)],
+    },
+    family: ["ses", "ses_child"],
+    official: 0,
+    captured: ZERO,
+    capturedById: {
+      ses: { allowance: 0.036, listCost: 0.06, cost: 0, count: 1, firstCapturedAt: 1_000 },
+      ses_child: { allowance: 0.01, listCost: 0.02, cost: 0, count: 1, firstCapturedAt: 1_000 },
+    },
+  })
+  try {
+    await view.waitFor(() => view.app.captureCharFrame().includes("($0.046 exact + $0.012 est)"), "family total was not shown")
+    expect(view.app.captureCharFrame()).toContain("≈ $0.058")
   } finally {
     view.cleanup()
     view.app.renderer.destroy()

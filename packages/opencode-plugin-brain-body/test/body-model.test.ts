@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { bodyFooterText } from "../src/protocol.js"
-import { bodyModelOptions, effectiveBodyModel, modelDisplayName } from "../src/body-model.js"
+import { bodyFooterText, modelVariantIDs } from "../src/protocol.js"
+import { bodyModelOptions, bodyVariantOptions, effectiveBodyModel, modelDisplayName } from "../src/body-model.js"
 
 const models = [
   { id: "model-b", providerID: "prov-b", name: "Model B" },
@@ -18,6 +18,7 @@ test("effective model prefers body, then choice, then configured default", () =>
   const fallback = { providerID: "prov-a", modelID: "model-a" }
   expect(effectiveBodyModel({ choice, bodyModel: body, defaultModel: fallback })).toBe(body)
   expect(effectiveBodyModel({ choice, bodyModel: null, defaultModel: fallback })).toBe(choice)
+  expect(effectiveBodyModel({ choice: null, lastChoice: choice, bodyModel: null, defaultModel: fallback })).toBe(choice)
   expect(effectiveBodyModel({ choice: null, bodyModel: null, defaultModel: fallback })).toBe(fallback)
   expect(effectiveBodyModel({ choice: null, bodyModel: null, defaultModel: null })).toBeNull()
   expect(effectiveBodyModel(undefined)).toBeNull()
@@ -31,10 +32,20 @@ test("options exclude deprecated, sort by provider, and mark the configured defa
   expect(options[0]!.description).not.toContain("(default)")
 })
 
+test("variant options list Default first, then catalog variant ids in order", () => {
+  expect(modelVariantIDs({ variants: [{ id: "low" }, { id: "high" }, "medium", { id: "low" }] })).toEqual(["low", "high", "medium"])
+  expect(modelVariantIDs({ variants: [] })).toEqual([])
+  expect(modelVariantIDs(undefined)).toEqual([])
+  const options = bodyVariantOptions(["low", "high"])
+  expect(options.map((option) => option.value)).toEqual(["__default__", "low", "high"])
+  expect(options[0]).toMatchObject({ title: "Default", description: "Provider default" })
+})
+
 test("footer text shows robot icon with model name or the no-default state", () => {
   expect(modelDisplayName(models, { providerID: "prov-a", modelID: "model-a" })).toBe("Model A")
   expect(modelDisplayName(models, { providerID: "prov-a", modelID: "missing" })).toBe("missing")
   expect(modelDisplayName(models, null)).toBeUndefined()
   expect(bodyFooterText("Model A")).toBe("🤖 Body · Model A")
+  expect(bodyFooterText("Model A", "high")).toBe("🤖 Body · Model A (high)")
   expect(bodyFooterText(undefined)).toBe("🤖 Body · no default model")
 })

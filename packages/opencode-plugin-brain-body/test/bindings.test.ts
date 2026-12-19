@@ -68,7 +68,7 @@ test("lazy binding is persisted, reused by both sides, and hydrated after restar
 
     expect(binding.bodySessionID).toBe("ses_body")
     expect(createInput).toEqual({
-      title: "Body",
+      title: "Body for ses_brain",
       location: { directory: workspace, workspaceID: "ws_1" },
       permissions: BODY_SESSION_PERMISSIONS,
       metadata: BODY_SESSION_METADATA,
@@ -146,6 +146,14 @@ test("creation model prefers saved choice, blocks without any default, and switc
         create: async (input: any) => { createInputs.push(input); counter += 1; return { id: "ses_body_" + counter } },
         switchModel: async (input: any) => { switchCalls.push(input) },
       },
+      model: {
+        list: async () => ({
+          data: [
+            { providerID: "choice-prov", id: "choice-model", variants: [] },
+            { providerID: "next-prov", id: "next-model", variants: [{ id: "high" }] },
+          ],
+        }),
+      },
       location: { directory: workspace },
     } as any
     const store = new BrainBodyStore(context)
@@ -163,23 +171,37 @@ test("creation model prefers saved choice, blocks without any default, and switc
     expect(createInputs).toHaveLength(1)
     expect(createInputs[0].model).toEqual({ providerID: "choice-prov", id: "choice-model" })
 
-    await service.setBodyModel("ses_brain", { providerID: "next-prov", modelID: "next-model" })
-    expect(switchCalls).toEqual([{ sessionID: binding.bodySessionID, model: { providerID: "next-prov", id: "next-model" } }])
-    expect(store.getModelChoice("ses_brain")).toEqual({ providerID: "next-prov", modelID: "next-model" })
+    await expect(
+      service.setBodyModel("ses_brain", { providerID: "next-prov", modelID: "next-model", variant: "bogus" }),
+    ).rejects.toThrow("Unknown variant")
+    expect(store.getModelChoice("ses_brain")).toEqual({ providerID: "choice-prov", modelID: "choice-model" })
+
+    await service.setBodyModel("ses_brain", { providerID: "next-prov", modelID: "next-model", variant: "high" })
+    expect(switchCalls).toEqual([{ sessionID: binding.bodySessionID, model: { providerID: "next-prov", id: "next-model", variant: "high" } }])
+    expect(store.getModelChoice("ses_brain")).toEqual({ providerID: "next-prov", modelID: "next-model", variant: "high" })
 
     const restarted = new BrainBodyStore(context)
     await restarted.hydrate()
-    expect(restarted.getModelChoice("ses_brain")).toEqual({ providerID: "next-prov", modelID: "next-model" })
+    expect(restarted.getModelChoice("ses_brain")).toEqual({ providerID: "next-prov", modelID: "next-model", variant: "high" })
     expect(await service.modelState("ses_brain")).toEqual({
-      choice: { providerID: "next-prov", modelID: "next-model" },
+      choice: { providerID: "next-prov", modelID: "next-model", variant: "high" },
+      lastChoice: { providerID: "next-prov", modelID: "next-model", variant: "high" },
       bodyModel: null,
       defaultModel: null,
       staleRecoveredAt: null,
     })
 
+    // A different Brain with no choice of its own inherits the globally remembered one.
+    const second = await service.ensureBody("ses_brain2")
+    expect(second.bodySessionID).toBe("ses_body_2")
+    expect(createInputs.at(-1).title).toBe("Body for ses_brain2")
+    expect(createInputs.at(-1).model).toEqual({ providerID: "next-prov", id: "next-model", variant: "high" })
+
     await service.cleanupDeletedSession("ses_brain")
     expect(store.getModelChoice("ses_brain")).toBeUndefined()
     expect(memory.entries.has("brain-body/model-choice/ses_brain")).toBe(false)
+    expect(store.getLastModelChoice()).toEqual({ providerID: "next-prov", modelID: "next-model", variant: "high" })
+    expect(memory.entries.get("brain-body/model-choice-last")).toEqual({ providerID: "next-prov", modelID: "next-model", variant: "high" })
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

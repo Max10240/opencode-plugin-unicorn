@@ -1,8 +1,9 @@
 import { buildModelOptions, modelKey, type RawModel, type RawProvider } from "@max10240/opencode-plugin-send-message-across-sessions/composer-model"
-import type { ModelRef } from "./protocol.js"
+import { BODY_VARIANT_DEFAULT_VALUE, type ModelRef } from "./protocol.js"
 
 export interface BodyModelState {
   readonly choice: ModelRef | null
+  readonly lastChoice?: ModelRef | null
   readonly bodyModel: ModelRef | null
   readonly defaultModel: ModelRef | null
   readonly staleRecoveredAt?: number | null
@@ -10,7 +11,7 @@ export interface BodyModelState {
 
 export function effectiveBodyModel(state: BodyModelState | undefined): ModelRef | null {
   if (!state) return null
-  return state.bodyModel ?? state.choice ?? state.defaultModel
+  return state.bodyModel ?? state.choice ?? state.lastChoice ?? state.defaultModel
 }
 
 export function modelDisplayName(models: readonly RawModel[], ref: ModelRef | null): string | undefined {
@@ -24,6 +25,13 @@ export interface BodyModelOption {
   readonly value: string
   readonly description: string
   readonly category: string
+}
+
+export function bodyVariantOptions(variantIDs: readonly string[]): BodyModelOption[] {
+  return [
+    { title: "Default", value: BODY_VARIANT_DEFAULT_VALUE, description: "Provider default", category: "" },
+    ...variantIDs.map((id) => ({ title: id, value: id, description: "", category: "" })),
+  ]
 }
 
 export function bodyModelOptions(
