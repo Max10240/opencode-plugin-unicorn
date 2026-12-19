@@ -35,6 +35,7 @@ export default Plugin.define({
  * Session tabs are shared across TUIs in a project, so the tab list cannot attribute a tab to one
  * TUI. Registration therefore follows this process's own route: every Session this TUI has shown
  * stays registered to its surface, so a turn finishing in a background tab still notifies here.
+ * Focus events also bring the TUI to the Session behind the latest notification.
  */
 export function setupCmuxNotifyTui(
   context: Context,
@@ -54,7 +55,9 @@ export function setupCmuxNotifyTui(
     pid: process.pid,
   }
   const owned = new Set<string>()
+  const jumpOnNotify = context.options?.jumpOnNotify !== false
   let currentSession: string | undefined
+  let pendingJump: string | undefined
   let pending: string[] = []
   let disposed = false
   let running = false
@@ -130,10 +133,40 @@ export function setupCmuxNotifyTui(
   }
 
   const forget = (sessionID: string) => {
+    if (pendingJump === sessionID) pendingJump = undefined
     if (!owned.delete(sessionID)) return
     pending = pending.filter((entry) => entry !== sessionID)
     const client = rpc()
     if (client) void client.clear({ sessionID }, { location: context.location }).catch(() => undefined)
+  }
+
+  const matchesPlacement = (data: Record<string, unknown>): boolean => {
+    const workspaceMatches = data.workspace === workspace
+    if (typeof data.pid === "number") return data.pid === process.pid && (data.workspace === undefined || workspaceMatches)
+    if (typeof data.surface === "string")
+      return surface !== undefined && data.surface === surface && (data.workspace === undefined || workspaceMatches)
+    return workspaceMatches
+  }
+
+  const onNotified = (event: unknown) => {
+    if (disposed || !jumpOnNotify) return
+    const payload = typeof event === "object" && event !== null ? (event as { readonly data?: unknown }).data : undefined
+    if (typeof payload !== "object" || payload === null) return
+    const data = payload as Record<string, unknown>
+    const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+    if (sessionID === undefined || !owned.has(sessionID) || !matchesPlacement(data)) return
+    pendingJump = sessionID
+  }
+
+  const jumpToPending = () => {
+    if (disposed || !jumpOnNotify || pendingJump === undefined) return
+    const target = pendingJump
+    pendingJump = undefined
+    const current = context.ui?.router?.current?.()
+    if (current?.type === "session" && current.sessionID === target) return
+    const tabs = context.ui?.tabs
+    if (tabs?.enabled?.() && tabs.focus(target)) return
+    context.ui?.router?.navigate?.({ type: "session", sessionID: target })
   }
 
   const stop = reactivity.root((dispose) => {
@@ -154,6 +187,15 @@ export function setupCmuxNotifyTui(
   // server-side plugin is reloaded.
   const offConnected = context.data?.on?.("server.connected", () => enqueue(owned)) ?? (() => {})
   const offPlugin = context.data?.on?.("plugin.updated", () => enqueue(owned)) ?? (() => {})
+  let offNotified: (() => void) | undefined
+  if (jumpOnNotify) {
+    try {
+      offNotified = rpc()?.events?.on?.("notified", onNotified)
+    } catch {
+      offNotified = undefined
+    }
+    context.renderer?.on?.("focus", jumpToPending)
+  }
   const offDeleted =
     context.data?.on?.("session.deleted", (event) => forget(event.data.sessionID)) ?? (() => {})
   const offMoved =
@@ -171,10 +213,13 @@ export function setupCmuxNotifyTui(
 
   return () => {
     disposed = true
+    pendingJump = undefined
     clearRetry()
     stop()
     offConnected()
     offPlugin()
+    offNotified?.()
+    if (jumpOnNotify) context.renderer?.off?.("focus", jumpToPending)
     offDeleted()
     offMoved()
     const client = rpc()
