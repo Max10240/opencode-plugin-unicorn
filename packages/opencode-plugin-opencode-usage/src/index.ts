@@ -2,12 +2,10 @@ import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { captureFromResponse } from "./capture.js"
 import { SessionCostStore, ZERO_TOTALS, type CostStorageLike } from "./cost-store.js"
-import { sessionCostEnabled, usageEnabled } from "./options.js"
-import { OpencodeGoUsageRpc } from "./rpc.js"
-import { INTEGRATION_ID, listAccountRefs, listAccountUsage, type UsageSource } from "./usage.js"
+import { sessionCostEnabled } from "./options.js"
+import { OpencodeUsageRpc } from "./rpc.js"
 
-type ServerContext = Pick<Context, "options" | "rpc" | "integration" | "session" | "event" | "storage">
-type ResolveConnection = Parameters<NonNullable<ServerContext["integration"]>["connection"]["resolve"]>[0]
+type ServerContext = Pick<Context, "options" | "rpc" | "session" | "event" | "storage">
 
 // The Console gateway (Zen balance and Go subscription) reports per-request
 // list_cost/allowance in its usage payload; capturing those server-reported
@@ -16,52 +14,31 @@ type ResolveConnection = Parameters<NonNullable<ServerContext["integration"]>["c
 const CAPTURE_PROVIDERS = ["opencode-go", "opencode"] as const
 
 export default Plugin.define({
-  id: "max10240.opencode-go-usage",
-  setup: setupOpencodeGoUsage,
+  id: "max10240.opencode-usage",
+  setup: setupOpencodeUsage,
 })
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-export async function setupOpencodeGoUsage(context: ServerContext) {
-  const usageOn = usageEnabled(context.options)
-  const costOn = sessionCostEnabled(context.options)
-  if ((!usageOn && !costOn) || !context.rpc) return async () => {}
+export async function setupOpencodeUsage(context: ServerContext) {
+  if (!sessionCostEnabled(context.options) || !context.rpc) return async () => {}
 
   const cleanups: Array<() => Promise<void>> = []
-  const source: UsageSource | undefined = context.integration
-    ? {
-        get: (input) => context.integration!.get(input).then((output) => output.data),
-        active: () => context.integration!.connection.active(INTEGRATION_ID),
-        resolve: (connection) => context.integration!.connection.resolve(connection as ResolveConnection),
-      }
-    : undefined
   const store = new SessionCostStore(context.storage as unknown as CostStorageLike | undefined)
 
-  const registration = await context.rpc.register(OpencodeGoUsageRpc, {
-    accounts: async () => {
-      if (!usageOn || !source) return { accounts: [] }
-      try {
-        return { accounts: await listAccountRefs(source) }
-      } catch {
-        return { accounts: [] }
-      }
-    },
-    list: async () => {
-      if (!usageOn || !source) return { accounts: [] }
-      return { accounts: await listAccountUsage(source) }
-    },
+  const registration = await context.rpc.register(OpencodeUsageRpc, {
     sessionCost: async (input: unknown) => {
       const sessionID = isRecord(input) && typeof input.sessionID === "string" ? input.sessionID : ""
-      return costOn && sessionID ? await store.totalsFor(sessionID) : { ...ZERO_TOTALS }
+      return sessionID ? await store.totalsFor(sessionID) : { ...ZERO_TOTALS }
     },
   })
   cleanups.push(async () => {
     await registration.dispose()
   })
 
-  if (costOn && typeof context.session?.hook === "function") {
+  if (typeof context.session?.hook === "function") {
     for (const providerID of CAPTURE_PROVIDERS) {
       try {
         const hook = await context.session.hook(
@@ -91,7 +68,7 @@ export async function setupOpencodeGoUsage(context: ServerContext) {
     }
   }
 
-  if (costOn && typeof context.event?.subscribe === "function") {
+  if (typeof context.event?.subscribe === "function") {
     const controller = new AbortController()
     void (async () => {
       try {

@@ -4,7 +4,6 @@ import { createSignal, For, onMount, Show } from "solid-js"
 import { COMMAND_ID as NOTEPAD_COMMAND } from "@max10240/opencode-plugin-notepad/tui"
 import { COMMAND_ID as PROMPT_SEARCH_COMMAND } from "@max10240/opencode-plugin-prompt-search/tui"
 import { COMMAND_ID as SESSION_SEARCH_COMMAND } from "@max10240/opencode-plugin-session-search/tui"
-import { COMMAND_ID as GO_USAGE_COMMAND } from "@max10240/opencode-plugin-opencode-go-usage/tui"
 import { COMMAND_ID as RECOMMENDED_COMMAND } from "@max10240/opencode-plugin-recomended-opencode-config/tui"
 import { HISTORY_COMMAND_ID } from "@max10240/opencode-plugin-sensitive-protection/tui"
 import {
@@ -16,7 +15,7 @@ import { COMMAND_ID as MEMORIES_COMMAND } from "@max10240/opencode-plugin-memori
 import { COMMAND_ID as SESSION_RECORD_COMMAND } from "@max10240/opencode-plugin-session-record/tui"
 import type { UnicornRuntimeStatus } from "./status.js"
 import { UnicornStatusRpc } from "./status-rpc.js"
-import { godFeatureEnabled, opencodeGoUsageFeatureEnabled, recommendedConfigFeatureOption, sessionCostFeatureEnabled } from "./options.js"
+import { godFeatureEnabled, recommendedConfigFeatureOption, sessionCostFeatureEnabled } from "./options.js"
 
 export const UNICORN_STATUS_COMMAND_ID = "max10240.unicorn.status.open"
 export const UNICORN_STATUS_SLASH = "unicorn"
@@ -58,7 +57,6 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Image previews", !isFalse(options.features, "showImg"), "inline tool image previews", "features.showImg=false"),
     feature("Sensitive protection", !isFalse(options.features, "sensitiveProtection"), "redacts protected files", "features.sensitiveProtection=false"),
     feature("Sensitive encrypt", !isFalse(options.features, "sensitiveEncrypt"), "encrypt text or files", "features.sensitiveEncrypt=false"),
-    feature("OpenCode Go usage", opencodeGoUsageFeatureEnabled(options), "account limits", "enable features.opencodeGoUsage=true"),
     feature("Session cost", sessionCostFeatureEnabled(options), "per-session allowance in footer", "features.sessionCost=false"),
     feature("Non-blocking", !isFalse(options.features, "nonBlocking"), "background long tasks", "features.nonBlocking=false"),
     feature("Image gen", !isFalse(options.features, "imageGen"), "agent image generation", "features.imageGen=false"),
@@ -86,7 +84,6 @@ function UnicornStatusDialog(props: { context: Context }) {
       commandRow(props.context, "Prompt search", PROMPT_SEARCH_COMMAND, optionKeybind(options.promptSearch, "Ctrl+Shift+R")),
       commandRow(props.context, "Session search", SESSION_SEARCH_COMMAND, optionKeybind(options.sessionSearch, "Ctrl+Shift+F")),
       commandRow(props.context, "Notepad", NOTEPAD_COMMAND, optionKeybind(options.notepad, "Ctrl+Shift+N")),
-      commandRow(props.context, "Go usage", GO_USAGE_COMMAND, optionKeybind(options.opencodeGoUsage, "none")),
       commandRow(props.context, "Protection history", HISTORY_COMMAND_ID, optionKeybind(options.sensitiveProtection, "Ctrl+Shift+H", "historyKeybind")),
       commandRow(props.context, "Infinite loop", INFINITE_LOOP_COMMAND, optionKeybind(options.infiniteLoop, "Ctrl+Shift+I")),
       commandRow(props.context, "Infinite loops", INFINITE_LOOPS_COMMAND, optionKeybind(options.infiniteLoop, "Ctrl+Shift+O", "overviewKeybind")),
@@ -104,7 +101,6 @@ function UnicornStatusDialog(props: { context: Context }) {
       PROMPT_SEARCH_COMMAND,
       SESSION_SEARCH_COMMAND,
       NOTEPAD_COMMAND,
-      GO_USAGE_COMMAND,
       HISTORY_COMMAND_ID,
       INFINITE_LOOP_COMMAND,
       INFINITE_LOOPS_COMMAND,

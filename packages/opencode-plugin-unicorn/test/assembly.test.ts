@@ -15,7 +15,7 @@ test("Unicorn honors both its feature gate and show-img's own nested options on 
       let rpc = 0
       const context = {
         options: {
-          features: { recommendedOpencodeConfig: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: feature, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false },
+          features: { recommendedOpencodeConfig: false, sessionRecord: false, sendMessageAcrossSessions: false, imageGen: false, notepad: false, showImg: feature, sensitiveEncrypt: false, sensitiveProtection: false, delayedQueue: false, cmuxNotify: false, sessionCost: false },
           showImg: { features: { showImg: nested } },
         },
         storage: {},
@@ -24,8 +24,7 @@ test("Unicorn honors both its feature gate and show-img's own nested options on 
       } as unknown as Context
       const cleanup = await unicorn.setup(context)
       expect(tools).toBe(Number(feature && nested))
-      // Base registrations include the session-cost RPC, which is on by default.
-      expect(rpc).toBe(3 + Number(feature && nested))
+      expect(rpc).toBe(2 + Number(feature && nested))
       if (cleanup) await cleanup()
       expect(tools).toBe(0)
       expect(rpc).toBe(0)
@@ -69,7 +68,7 @@ test("Unicorn rolls back earlier registrations when a child setup throws", async
   expect(disposals).toBe(2)
 })
 
-test("Unicorn wires OpenCode Go usage and session cost through their feature gates", async () => {
+test("Unicorn wires session cost through its feature gate", async () => {
   for (const enabled of [false, true, undefined]) {
     let rpc = 0
     const context = {
@@ -81,7 +80,7 @@ test("Unicorn wires OpenCode Go usage and session cost through their feature gat
           imageGen: false,
           notepad: false,
           showImg: false,
-          ...(enabled === undefined ? {} : { opencodeGoUsage: enabled }),
+          ...(enabled === undefined ? {} : { sessionCost: enabled }),
           sensitiveEncrypt: false,
           sensitiveProtection: false,
         delayedQueue: false, cmuxNotify: false,
@@ -99,8 +98,7 @@ test("Unicorn wires OpenCode Go usage and session cost through their feature gat
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    // Session cost stays registered even when the usage dialog feature is off.
-    expect(rpc).toBe(3)
+    expect(rpc).toBe(2 + Number(enabled !== false))
     if (cleanup) await cleanup()
     expect(rpc).toBe(0)
   }
@@ -119,7 +117,7 @@ test("Unicorn wires the dead loop through its feature gate", async () => {
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
           infiniteLoop: enabled,
@@ -140,8 +138,8 @@ test("Unicorn wires the dead loop through its feature gate", async () => {
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(hooks).toBe(2 + (enabled ? 2 : 0))
-    expect(rpc).toBe(3 + Number(enabled))
+    expect(hooks).toBe(enabled ? 2 : 0)
+    expect(rpc).toBe(2 + Number(enabled))
     if (cleanup) await cleanup()
     expect(hooks).toBe(0)
     expect(rpc).toBe(0)
@@ -163,7 +161,7 @@ test("Unicorn wires cmux notify through its independent feature gate", async () 
             imageGen: false,
             notepad: false,
             showImg: false,
-            opencodeGoUsage: false,
+            sessionCost: false,
             sensitiveEncrypt: false,
             sensitiveProtection: false,
             delayedQueue: false,
@@ -185,7 +183,7 @@ test("Unicorn wires cmux notify through its independent feature gate", async () 
         rpc: { register: async () => ({ dispose: async () => {} }) },
       } as unknown as Context
       const cleanup = await unicorn.setup(context)
-      expect(hooks).toBe(2 + (enabled ? 2 : 0))
+      expect(hooks).toBe(enabled ? 2 : 0)
       if (cleanup) await cleanup()
       expect(hooks).toBe(0)
     }
@@ -339,7 +337,7 @@ test("Unicorn wires the delayed queue through its independent feature gate", asy
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
           infiniteLoop: false,
@@ -362,8 +360,8 @@ test("Unicorn wires the delayed queue through its independent feature gate", asy
       },
     } as unknown as Context
     const cleanup = await unicorn.setup(context)
-    expect(hooks).toBe(2 + (enabled ? 2 : 0))
-    expect(rpc).toBe(3 + Number(enabled))
+    expect(hooks).toBe(enabled ? 2 : 0)
+    expect(rpc).toBe(2 + Number(enabled))
     if (cleanup) await cleanup()
     expect(hooks).toBe(0)
     expect(rpc).toBe(0)

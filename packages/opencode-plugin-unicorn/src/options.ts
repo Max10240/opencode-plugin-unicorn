@@ -10,7 +10,7 @@ export interface UnicornOptions {
   readonly sensitiveProtection?: Readonly<Record<string, unknown>>
   readonly sessionSearch?: Readonly<Record<string, unknown>>
   readonly nonBlocking?: Readonly<Record<string, unknown>>
-  readonly opencodeGoUsage?: Readonly<Record<string, unknown>>
+  readonly opencodeUsage?: Readonly<Record<string, unknown>>
   readonly infiniteLoop?: Readonly<Record<string, unknown>>
   readonly delayedQueue?: Readonly<Record<string, unknown>>
   readonly retry?: Readonly<Record<string, unknown>>
@@ -32,7 +32,6 @@ export interface UnicornOptions {
     readonly sensitiveProtection?: boolean
     readonly sessionSearch?: boolean
     readonly nonBlocking?: boolean
-    readonly opencodeGoUsage?: boolean
     readonly sessionCost?: boolean
     readonly infiniteLoop?: boolean
     readonly delayedQueue?: boolean
@@ -115,33 +114,22 @@ export function showImgFeatureEnabled(options: Readonly<Record<string, unknown>>
   return !isRecord(features) || features.showImg !== false
 }
 
-// Opt-in: the built-in /usage command already shows the active account's Go allowance, so this stays off
-// unless explicitly enabled with features.opencodeGoUsage: true or by providing opencodeGoUsage options.
-// features.opencodeGoUsage: false always wins.
-export function opencodeGoUsageFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
-  const features = options.features
-  if (isRecord(features) && features.opencodeGoUsage === false) return false
-  if (isRecord(features) && features.opencodeGoUsage === true) return true
-  return isRecord(options.opencodeGoUsage)
-}
-
 // Session-cost footer lives inside the Go usage package but is independent of
 // the account dialog: on by default, features.sessionCost: false always wins,
-// and the nested opencodeGoUsage.sessionCost: false disables only this feature.
+// and the nested opencodeUsage.sessionCost: false disables only this feature.
 export function sessionCostFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
   const features = options.features
   if (isRecord(features) && features.sessionCost === false) return false
   if (isRecord(features) && features.sessionCost === true) return true
-  const nested = options.opencodeGoUsage
+  const nested = options.opencodeUsage
   return !(isRecord(nested) && nested.sessionCost === false)
 }
 
-/** Child context for the Go usage package carrying both independent feature gates. */
-export function opencodeGoUsageChildContext<T extends { readonly options: Readonly<Record<string, unknown>> }>(context: T) {
-  const nested = isRecord(context.options.opencodeGoUsage) ? context.options.opencodeGoUsage : {}
+/** Child context for the OpenCode Usage package carrying the session-cost gate. */
+export function opencodeUsageChildContext<T extends { readonly options: Readonly<Record<string, unknown>> }>(context: T) {
+  const nested = isRecord(context.options.opencodeUsage) ? context.options.opencodeUsage : {}
   const features = {
     ...(isRecord(nested.features) ? nested.features : {}),
-    opencodeGoUsage: opencodeGoUsageFeatureEnabled(context.options),
     sessionCost: sessionCostFeatureEnabled(context.options),
   }
   return Object.create(context, { options: { value: { ...nested, features }, enumerable: true } }) as Omit<T, "options"> & {

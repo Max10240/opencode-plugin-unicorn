@@ -74,7 +74,6 @@ the same name:
 | Cross-session messages | `features.sendMessageAcrossSessions` | Lets one session send a message to another session in a different working directory |
 | Image generation | `features.imageGen` | Generates or edits images and saves them as files |
 | Image preview | `features.showImg` | Shows images inline without adding image bytes to model context |
-| OpenCode Go usage | `features.opencodeGoUsage` | Shows 5-hour, weekly, and monthly usage for every signed-in OpenCode Go account (disabled by default) |
 | Session cost | `features.sessionCost` | Shows per-session consumed allowance in the footer, with estimated parts labeled (enabled by default) |
 | Infinite loop | `features.infiniteLoop` | Keeps an activated session working with idle nudges until its time window ends |
 | Retry | `features.retry` | Interrupts a running turn and sends a configurable Continue prompt, or sends it immediately when idle |
@@ -108,7 +107,6 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 | Cross-session messages | `sendMessageAcrossSessions` | No required options |
 | Image generation | `imageGen` | `model`, `baseURL`, `integrationID` |
 | Image preview | `showImg` | Toggle with `features.showImg`; no required options |
-| OpenCode Go usage | `opencodeGoUsage` | `keybind` (no default binding; feature disabled by default — see below) |
 | Infinite loop | `infiniteLoop` | `keybind` (default `ctrl+shift+i`), `overviewKeybind` (default `ctrl+shift+o`), `cooldownMs` (default `300000`), `delayMs`, `recheckMs`, `presets`, duration bounds, `blockQuestions` (default `true`), `questionMessage` |
 | Retry | `retry` | `keybind` (default `f5`), `continueText` (default `Continue`), `timeoutMs` (default `1000`) |
 | Notepad | `notepad` | `keybind` (default `ctrl+shift+n`), `enabled`, `defaultSort` (`updated` or `created`) |
@@ -125,11 +123,9 @@ renames fields or mixes objects together. Missing objects are passed as `{}`, so
 `features.<name>: false` always wins and disables that feature without affecting the others. A plugin's own disable
 option still works, for example `showImg.features.showImg: false` or `notepad.enabled: false`.
 
-OpenCode Go usage is disabled by default: the built-in `/usage` command already shows the active account's 5-hour,
-weekly, and monthly Go allowance, so ours would only duplicate it. Enable it with
-`"features": { "opencodeGoUsage": true }` (or by providing `opencodeGoUsage` nested options) when you want every
-signed-in account in one view. It then only appears when the current server has an OpenCode Console credential; use
-`/usage-opencode-go`, with no default keybind.
+Session cost is enabled by default: the prompt footer shows what the current session consumed (captured
+allowance for Console gateway requests, labeled estimates elsewhere). Disable it with
+`"features": { "sessionCost": false }`. Account allowance windows remain the built-in `/usage` command.
 
 The recommended-config feature is special: `features.recommendedOpencodeConfig: false` force-disables it, but leaving
 the switch unset does not enable it. Turn it on with `"recommendedOpencodeConfig": { "enabled": true }`, or let the
@@ -178,7 +174,7 @@ Each feature has its own README with usage examples and edge cases:
 - [Cross-session messages](../opencode-plugin-send-message-across-sessions/README.md)
 - [Image generation](../opencode-plugin-image-gen/README.md)
 - [Image preview](../opencode-plugin-show-img/README.md)
-- [OpenCode Go usage](../opencode-plugin-opencode-go-usage/README.md)
+- [OpenCode Usage](../opencode-plugin-opencode-usage/README.md)
 - [Retry](../opencode-plugin-retry/README.md)
 - [Recall](../opencode-plugin-recall/README.md)
 - [Important memories](../opencode-plugin-memories/README.md)
