@@ -69,69 +69,7 @@ export function mapPriceResolver(map: ReadonlyMap<string, readonly PriceTier[]>)
   return (providerID, modelID) => map.get(`${providerID}/${modelID}`)
 }
 
-function tiersFromCatalogCost(cost: unknown): PriceTier[] | undefined {
-  if (!isRecord(cost)) return undefined
-  const base: PriceTier = {
-    input: finite(cost.input),
-    output: finite(cost.output),
-    cacheRead: finite(cost.cache_read),
-    cacheWrite: finite(cost.cache_write),
-  }
-  if (base.input === 0 && base.output === 0) return undefined
-  const tiers: PriceTier[] = [base]
-  if (Array.isArray(cost.tiers)) {
-    for (const entry of cost.tiers) {
-      if (!isRecord(entry)) continue
-      const tier = isRecord(entry.tier) ? entry.tier : undefined
-      const size = tier ? finite(tier.size) : 0
-      if (size <= 0) continue
-      tiers.push({
-        input: finite(entry.input) > 0 ? finite(entry.input) : base.input,
-        output: finite(entry.output) > 0 ? finite(entry.output) : base.output,
-        cacheRead: finite(entry.cache_read) > 0 ? finite(entry.cache_read) : base.cacheRead,
-        cacheWrite: finite(entry.cache_write) > 0 ? finite(entry.cache_write) : base.cacheWrite,
-        tierSize: size,
-      })
-    }
-  }
-  return tiers
-}
 
-/** Parses the public models.dev catalog into direct and canonical price keys (fallback for models whose live price was zeroed by a subscription login). */
-export function fallbackPriceMap(catalog: unknown): Map<string, readonly PriceTier[]> {
-  const map = new Map<string, readonly PriceTier[]>()
-  if (!isRecord(catalog)) return map
-  for (const [providerID, provider] of Object.entries(catalog)) {
-    if (!isRecord(provider) || !isRecord(provider.models)) continue
-    for (const [modelID, model] of Object.entries(provider.models)) {
-      if (!isRecord(model)) continue
-      const tiers = tiersFromCatalogCost(model.cost)
-      if (!tiers) continue
-      const direct = `${providerID}/${modelID}`
-      if (!map.has(direct)) map.set(direct, tiers)
-      const canonical = model.canonical_model_id
-      if (typeof canonical === "string" && canonical.includes("/") && !map.has(canonical)) map.set(canonical, tiers)
-    }
-  }
-  return map
-}
-
-let fallbackPromise: Promise<Map<string, readonly PriceTier[]> | undefined> | undefined
-
-/** Loads the public catalog once, deduplicating concurrent callers; a failed load is retried on the next request. */
-export function loadFallbackPrices(fetchImpl: typeof fetch = fetch): Promise<Map<string, readonly PriceTier[]> | undefined> {
-  if (!fallbackPromise) {
-    fallbackPromise = (async () => {
-      const response = await fetchImpl("https://models.dev/api.json")
-      if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
-      return fallbackPriceMap(await response.json())
-    })().catch(() => {
-      fallbackPromise = undefined
-      return undefined
-    })
-  }
-  return fallbackPromise
-}
 
 function messageCost(tokens: NonNullable<CostMessage["tokens"]>, tiers: readonly PriceTier[]): number {
   const input = finite(tokens.input)
@@ -159,7 +97,13 @@ function messageCost(tokens: NonNullable<CostMessage["tokens"]>, tiers: readonly
  * sequentially per session, so captures map to the newest eligible
  * messages); staged-revert tails and fork-copied segments are excluded.
  */
-export function estimateSessionCost(
+export interface EstimateDetail {
+  readonly amount: number
+  /** True when an eligible message has no resolvable price; callers must not advance their history high-water mark in that case. */
+  readonly unresolved: boolean
+}
+
+export function estimateSessionCostDetailed(
   messages: readonly CostMessage[],
   options: {
     readonly revertMessageID?: string
@@ -167,7 +111,7 @@ export function estimateSessionCost(
     readonly capturedCount?: number
     readonly resolvePrice: PriceResolver
   },
-): number {
+): EstimateDetail {
   let start = 0
   let end = messages.length
   if (options.forkBoundary) {
@@ -190,10 +134,26 @@ export function estimateSessionCost(
   const capturedCount = Math.max(0, Math.floor(options.capturedCount ?? 0))
   const uncaptured = capturedCount > 0 ? eligible.slice(0, Math.max(0, eligible.length - capturedCount)) : eligible
   let total = 0
+  let unresolved = false
   for (const message of uncaptured) {
     const tiers = options.resolvePrice(message.model!.providerID!, message.model!.id!)
-    if (!tiers || tiers.length === 0) continue
+    if (!tiers || tiers.length === 0) {
+      unresolved = true
+      continue
+    }
     total += messageCost(message.tokens!, tiers)
   }
-  return total
+  return { amount: total, unresolved }
+}
+
+export function estimateSessionCost(
+  messages: readonly CostMessage[],
+  options: {
+    readonly revertMessageID?: string
+    readonly forkBoundary?: ForkBoundaryLike
+    readonly capturedCount?: number
+    readonly resolvePrice: PriceResolver
+  },
+): number {
+  return estimateSessionCostDetailed(messages, options).amount
 }

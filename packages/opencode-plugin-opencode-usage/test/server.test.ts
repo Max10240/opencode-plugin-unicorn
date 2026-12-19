@@ -11,6 +11,12 @@ function setup(options: Record<string, unknown>) {
   let disposed = false
   const hooks: Array<{ name: string; callback: any; options: any }> = []
   const storageMap = new Map<string, unknown>()
+  const state = {
+    liveModels: [
+      { id: "deepseek-v4.1-flash", providerID: "opencode-go", cost: [{ input: 0.15, output: 0.6, cache: { read: 0.003, write: 0 } }] },
+    ] as unknown[],
+    snapshotModels: [] as Array<{ id: string; providerID: string; cost: unknown }>,
+  }
   let releaseDeleted: (() => void) | undefined
   const deletedPromise = new Promise<void>((resolve) => {
     releaseDeleted = resolve
@@ -40,11 +46,21 @@ function setup(options: Record<string, unknown>) {
       get: async () => ({}),
     },
     model: {
-      list: async () => ({
-        data: [
-          { id: "deepseek-v4.1-flash", providerID: "opencode-go", cost: [{ input: 0.15, output: 0.6, cache: { read: 0.003, write: 0 } }] },
-        ],
-      }),
+      list: async () => ({ data: state.liveModels }),
+      reload: async () => {},
+      transform: async (callback: (editor: unknown) => void) => {
+        callback({
+          provider: {
+            list: () => [
+              {
+                provider: { id: "opencode-go" },
+                models: new Map(state.snapshotModels.map((model) => [model.id, model])),
+              },
+            ],
+          },
+        })
+        return { dispose: async () => {} }
+      },
     },
     event: {
       subscribe: () => ({
@@ -62,7 +78,7 @@ function setup(options: Record<string, unknown>) {
       }),
     },
   } as unknown as Context
-  return { context, registered: () => registered, disposed: () => disposed, hooks, storageMap, releaseDeleted: () => releaseDeleted?.() }
+  return { context, registered: () => registered, disposed: () => disposed, hooks, storageMap, state, releaseDeleted: () => releaseDeleted?.() }
 }
 
 test("registers the session cost RPC by default and returns zeros for unknown sessions", async () => {
@@ -179,6 +195,66 @@ test("estimates from complete stored history, then folds in only newer rows", as
     db2.close()
     const second = await harness.registered()!.handlers.sessionCost({ sessionID: "ses_est" })
     expect(second.estimated).toBeCloseTo(0.063, 12)
+  } finally {
+    await cleanup()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function seedEstDB(rows: Array<{ seq: number; modelID?: string; providerID?: string }>) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "opencode-usage-est2-"))
+  const dbPath = path.join(dir, "test.db")
+  const { Database } = await import("bun:sqlite")
+  const db = new Database(dbPath, { create: true })
+  db.run("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL, type TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL)")
+  for (const row of rows) {
+    db.run("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)", [
+      "msg_" + row.seq,
+      "ses_est2",
+      row.seq,
+      "assistant",
+      row.seq * 1_000,
+      JSON.stringify({
+        model: { providerID: row.providerID ?? "opencode-go", id: row.modelID ?? "deepseek-v4.1-flash" },
+        cost: 0,
+        tokens: { input: 100_000, output: 10_000, reasoning: 0, cache: { read: 0, write: 0 } },
+      }),
+    ])
+  }
+  db.close()
+  return { dir, dbPath }
+}
+
+test("unresolved prices do not advance the estimate watermark", async () => {
+  const { dir, dbPath } = await seedEstDB([{ seq: 1 }])
+  const harness = setup({ dbPath })
+  harness.state.liveModels = []
+  const cleanup = await setupOpencodeUsage(harness.context)
+  try {
+    const first = await harness.registered()!.handlers.sessionCost({ sessionID: "ses_est2" })
+    expect(first.estimated).toBe(0)
+    harness.state.liveModels = [
+      { id: "deepseek-v4.1-flash", providerID: "opencode-go", cost: [{ input: 0.15, output: 0.6, cache: { read: 0.003, write: 0 } }] },
+    ]
+    const second = await harness.registered()!.handlers.sessionCost({ sessionID: "ses_est2" })
+    expect(second.estimated).toBeCloseTo(0.021, 12)
+  } finally {
+    await cleanup()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("pre-transform snapshot prices models whose live price was zeroed", async () => {
+  const { dir, dbPath } = await seedEstDB([{ seq: 1 }])
+  const harness = setup({ dbPath })
+  harness.state.liveModels = [{ id: "deepseek-v4.1-flash", providerID: "opencode-go", cost: [] }]
+  harness.state.snapshotModels = [
+    { id: "deepseek-v4.1-flash", providerID: "opencode-go", cost: [{ input: 0.15, output: 0.6, cache: { read: 0.003, write: 0 } }] },
+  ]
+  const cleanup = await setupOpencodeUsage(harness.context)
+  try {
+    const totals = await harness.registered()!.handlers.sessionCost({ sessionID: "ses_est2" })
+    expect(totals.estimated).toBeCloseTo(0.021, 12)
   } finally {
     await cleanup()
     await rm(dir, { recursive: true, force: true })

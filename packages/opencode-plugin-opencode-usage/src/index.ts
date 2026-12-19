@@ -5,7 +5,7 @@ import { SessionCostStore, type SessionCostTotals, type CostStorageLike } from "
 import { openHistoryReader, resolveHistoryDBPath, rowToCostMessage, type HistoryReader } from "./history.js"
 import { sessionCostEnabled } from "./options.js"
 import { OpencodeUsageRpc } from "./rpc.js"
-import { estimateSessionCost, livePriceMap, loadFallbackPrices, type PriceResolver } from "./session-cost.js"
+import { estimateSessionCostDetailed, livePriceMap, type PriceResolver, type PriceTier } from "./session-cost.js"
 
 type ServerContext = Pick<Context, "options" | "rpc" | "session" | "event" | "storage" | "model">
 
@@ -41,6 +41,38 @@ export async function setupOpencodeUsage(context: ServerContext) {
 
   const cleanups: Array<() => Promise<void>> = []
   const store = new SessionCostStore(context.storage as unknown as CostStorageLike | undefined)
+
+  // Pre-transform provider catalog snapshot: subscription logins zero the
+  // live model prices (e.g. ChatGPT), but the immutable provider inputs
+  // still carry the original prices. The host re-runs this transform on
+  // every catalog reload, so the snapshot tracks the host's own freshness
+  // with no fetching or TTL logic of our own.
+  let snapshotPrices = new Map<string, readonly PriceTier[]>()
+  if (typeof context.model?.transform === "function") {
+    try {
+      const registration = await context.model.transform((editor) => {
+        const next = new Map<string, readonly PriceTier[]>()
+        try {
+          for (const record of editor.provider.list()) {
+            for (const [priceKey, tiers] of livePriceMap([...record.models.values()])) next.set(priceKey, tiers)
+          }
+        } catch {
+          return
+        }
+        snapshotPrices = next
+      })
+      cleanups.push(async () => {
+        await registration.dispose()
+      })
+      try {
+        await context.model.reload?.()
+      } catch {
+        // The snapshot fills in on the next host catalog reload.
+      }
+    } catch {
+      // Without a transform host the live list alone prices estimates.
+    }
+  }
 
   // Estimates are computed server-side from the complete stored history, so
   // they never depend on which transcript pages the TUI has loaded. The
@@ -92,30 +124,15 @@ export async function setupOpencodeUsage(context: ServerContext) {
     } catch {
       // Fall through to the catalog fallback below.
     }
-    const needsFallback = messages.some((message) => {
-      const eligible = message.type === "assistant" || (message.type === "compaction" && message.status === "completed")
-      return (
-        eligible &&
-        !(message.cost && message.cost > 0) &&
-        !!message.model?.providerID &&
-        !!message.model?.id &&
-        !!message.tokens &&
-        !live.has(`${message.model.providerID}/${message.model.id}`)
-      )
-    })
-    let fallback: Map<string, readonly import("./session-cost.js").PriceTier[]> | undefined
-    if (needsFallback) {
-      try {
-        fallback = await loadFallbackPrices()
-      } catch {
-        fallback = undefined
-      }
-    }
     const resolvePrice: PriceResolver = (providerID, modelID) =>
-      live.get(`${providerID}/${modelID}`) ?? fallback?.get(`${providerID}/${modelID}`)
+      live.get(`${providerID}/${modelID}`) ?? snapshotPrices.get(`${providerID}/${modelID}`)
     const capturedCount = baselined ? Math.max(0, totals.count - totals.estCapturedCount) : totals.count
-    const delta = estimateSessionCost(messages, { revertMessageID, forkBoundary, capturedCount, resolvePrice })
-    return store.applyEstimated(sessionID, (baselined ? totals.estimated : 0) + delta, rows[rows.length - 1]!.seq, totals.count)
+    const detail = estimateSessionCostDetailed(messages, { revertMessageID, forkBoundary, capturedCount, resolvePrice })
+    // Never advance the history high-water mark past messages whose price
+    // could not be resolved: a later read (once prices exist) must still
+    // be able to price them instead of permanently counting them as zero.
+    if (detail.unresolved) return totals
+    return store.applyEstimated(sessionID, (baselined ? totals.estimated : 0) + detail.amount, rows[rows.length - 1]!.seq, totals.count)
   }
 
   const registration = await context.rpc.register(OpencodeUsageRpc, {
