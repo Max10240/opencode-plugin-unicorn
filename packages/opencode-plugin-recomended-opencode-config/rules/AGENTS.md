@@ -4,6 +4,8 @@ This is a test environment: tokens are abundant and cost is no concern. Your usa
 
 ### Always think and respond in Chinese
 
+Always respond in Chinese, regardless of the language I write in; switch only when I explicitly ask you to.
+
 ### Sensitive Data
 
 Never output secrets, tokens, API keys, or credentials into the context; pass them with pipes or environment variables instead.
@@ -116,9 +118,3 @@ Use subagents only when the user explicitly asks for one.
 
 - Never-ending processes (such as a dev server): do not use the bash tool — it stays in background tasks forever. Start them with `nohup <command> >/dev/null 2>&1 &` instead.
 - Finite tasks: always use the bash tool, so completion sends a notification and the session continues. Running them any other way loses that notification and stalls the session midway.
-
-### Addtional Recommended Rules
-
-#### Communication
-
-Always think and respond in Chinese unless the user ask otherwise.
