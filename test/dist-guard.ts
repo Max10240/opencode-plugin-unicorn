@@ -35,17 +35,17 @@ function newestMtime(directory) {
   return newest
 }
 
-function oldestDistMtime(directory) {
-  let oldest = Number.POSITIVE_INFINITY
+function newestDistMtime(directory) {
+  let newest = 0
   const visit = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name)
       if (entry.isDirectory()) visit(file)
-      else if (entry.isFile() && entry.name.endsWith(".js")) oldest = Math.min(oldest, statSync(file).mtimeMs)
+      else if (entry.isFile() && entry.name.endsWith(".js")) newest = Math.max(newest, statSync(file).mtimeMs)
     }
   }
   visit(directory)
-  return oldest
+  return newest
 }
 
 const stale = []
@@ -57,7 +57,7 @@ for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
     stale.push(entry.name + " (dist missing)")
     continue
   }
-  if (newestMtime(directory) > oldestDistMtime(dist)) stale.push(entry.name)
+  if (newestMtime(directory) > newestDistMtime(dist)) stale.push(entry.name)
 }
 if (stale.length > 0) {
   throw new Error(

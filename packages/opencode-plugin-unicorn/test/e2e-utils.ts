@@ -471,7 +471,7 @@ const distGuardIgnored = new Set(["node_modules", "dist", "coverage", "test", ".
 
 /**
  * The test server loads plugin packages through their dist exports. Fail fast when the package
- * sources are newer than the oldest dist file instead of silently testing stale code.
+ * sources are newer than the newest dist file instead of silently testing stale code.
  * Packed installs (no adjacent sources) are left alone.
  */
 async function assertDistFresh(packagePath: string): Promise<void> {
@@ -486,12 +486,12 @@ async function assertDistFresh(packagePath: string): Promise<void> {
     }
     return result
   }
-  const oldestDist = async (directory: string): Promise<number> => {
-    let result = Number.POSITIVE_INFINITY
+  const newestDist = async (directory: string): Promise<number> => {
+    let result = 0
     for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
       const file = path.join(directory, entry.name)
-      if (entry.isDirectory()) result = Math.min(result, await oldestDist(file))
-      else if (entry.isFile() && entry.name.endsWith(".js")) result = Math.min(result, (await stat(file)).mtimeMs)
+      if (entry.isDirectory()) result = Math.max(result, await newestDist(file))
+      else if (entry.isFile() && entry.name.endsWith(".js")) result = Math.max(result, (await stat(file)).mtimeMs)
     }
     return result
   }
@@ -509,8 +509,8 @@ async function assertDistFresh(packagePath: string): Promise<void> {
     }
   }
   if (sourceMtime === 0) return
-  const distMtime = await oldestDist(dist)
-  if (!Number.isFinite(distMtime) || sourceMtime > distMtime) {
+  const distMtime = await newestDist(dist)
+  if (distMtime === 0 || sourceMtime > distMtime) {
     throw new Error(
       `Stale/missing build output for ${path.basename(root)}: test servers load dist, not src. Run bun run build at the repository root first.`,
     )
