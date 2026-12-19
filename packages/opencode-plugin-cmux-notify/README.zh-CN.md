@@ -1,6 +1,6 @@
 # opencode-plugin-cmux-notify
 
-在 OpenCode 的一轮任务真正完成、失败或被中断时，向对应的 cmux Workspace 推送通知。
+在 OpenCode 的一轮任务真正完成、失败、被中断，或 Agent 向用户提问时，向对应的 cmux Workspace 推送通知。
 
 通知会发送到显示该 Session 的 TUI 所在的 cmux Workspace 和 Surface，因此多个 Workspace、多个 Pane 可以共用同一个
 OpenCode server，而通知不会串台。
@@ -11,7 +11,8 @@ cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成�
 本插件会等待被监视的后台任务结束后再报告成功：
 
 - 成功使用实验性的 `experimental.idle` 会话钩子，并读取它提供的后台任务列表；
-- 失败和中断使用 `session.execution.failed` / `session.execution.interrupted`，因为 OpenCode 在这两种情况下不会执行 idle 钩子。
+- 失败和中断使用 `session.execution.failed` / `session.execution.interrupted`，因为 OpenCode 在这两种情况下不会执行 idle 钩子；
+- Agent 提问使用 `form.created`（仅 `metadata.kind === "question"` 的表单），在回合等待回答时立即通知。
 
 ## 使用
 
@@ -40,11 +41,12 @@ server 进程属于 service。通过 Unicorn 使用时，在服务端和 TUI 端
 | 成功 | 后台任务清空后的 idle 钩子 | `Task completed` |
 | 失败 | `session.execution.failed` | `Execution failed: <错误信息>` |
 | 中断 | `session.execution.interrupted` | `Interrupted (<原因>)` |
+| Agent 提问 | `form.created`（`metadata.kind === "question"`） | `Waiting for your answer` |
 
 标题默认是 `OpenCode`。副标题是会话标题；没有标题时使用工作目录名。默认发送到 TUI 的 surface，因此会显示在对应的
 cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 
-子代理创建的子会话从不发送通知；只有父会话在它们全部结束后才发送。
+每个提问表单只通知一次。回答或关闭提问不会撤回已发送的通知，本轮最终完成时仍会单独发送完成通知。子代理创建的子会话从不发送通知（包括它们自己的提问）；只有父会话在它们全部结束后才发送。
 
 ## 选项
 
@@ -55,6 +57,7 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
     "notifyOnSuccess": true,
     "notifyOnFailure": true,
     "notifyOnInterrupt": true,
+    "notifyOnQuestion": true,
     "interruptReasons": ["user", "superseded", "inactivity"],
     "waitForBackground": true,
     "waitKinds": ["shell", "subagent", "image", "video", "codemode"],
@@ -73,6 +76,7 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 ```
 
 - `target`：`surface`（默认）挂到 TUI 的 surface/pane；`workspace` 改为只发送 Workspace 级通知。
+- `notifyOnQuestion`：设为 `false` 时，Agent 提问不通知；其它通知不受影响。
 - `interruptReasons`：默认不包含 `shutdown`，因为重启会继续这一轮。需要时加入 `shutdown`。
 - `waitForBackground`：设为 `false` 时，idle 边界立即发送成功通知，不等待后台任务。
 - `waitKinds`：会延迟成功通知的后台任务类型。

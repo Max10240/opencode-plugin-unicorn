@@ -60,6 +60,7 @@ function controllerFor(input: {
   interruptReasons?: readonly string[]
   notifyOnFailure?: boolean
   notifyOnSuccess?: boolean
+  notifyOnQuestion?: boolean
   allowed?: boolean
 }) {
   return new CmuxNotifyController({
@@ -70,6 +71,7 @@ function controllerFor(input: {
     notifyOnSuccess: input.notifyOnSuccess ?? true,
     notifyOnFailure: input.notifyOnFailure ?? true,
     notifyOnInterrupt: true,
+    notifyOnQuestion: input.notifyOnQuestion ?? true,
     interruptReasons: input.interruptReasons ?? ["user", "superseded", "inactivity"],
     now: () => 1_000,
     timers: input.scheduler,
@@ -84,6 +86,9 @@ function controllerFor(input: {
     },
     notifyInterrupt: async (sessionID, reason) => {
       input.calls.push(`interrupt:${sessionID}:${reason}`)
+    },
+    notifyQuestion: async (sessionID) => {
+      input.calls.push(`question:${sessionID}`)
     },
     onError: (error) => input.errors.push(error),
   })
@@ -212,6 +217,7 @@ test("a busy session keeps a pending success waiting", async () => {
     notifyOnSuccess: true,
     notifyOnFailure: true,
     notifyOnInterrupt: true,
+    notifyOnQuestion: true,
     interruptReasons: ["user"],
     now: () => 1_000,
     timers: scheduler,
@@ -223,6 +229,7 @@ test("a busy session keeps a pending success waiting", async () => {
     },
     notifyFailure: async () => {},
     notifyInterrupt: async () => {},
+    notifyQuestion: async () => {},
     onError: () => {},
   })
   await controller.onPrompt("s1")
@@ -250,4 +257,36 @@ test("seeded busy sessions notify when they later idle", async () => {
   expect(fx.scheduler.size).toBe(0)
   await fx.controller.onIdle("s1", [])
   expect(fx.calls).toEqual(["success:s1"])
+})
+
+test("reports each question immediately and does not hold back turn completion", async () => {
+  const fx = fixture()
+  await fx.controller.onQuestion("s1", "form-1")
+  await fx.controller.onQuestion("s1", "form-1")
+  expect(fx.calls).toEqual(["question:s1"])
+
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onQuestion("s1", "form-2")
+  await fx.controller.onIdle("s1", [])
+  expect(fx.calls).toEqual(["question:s1", "question:s1", "success:s1"])
+})
+
+test("question notifications honor notifyOnQuestion, ownership, and session cleanup", async () => {
+  const disabled = fixture({ notifyOnQuestion: false })
+  await disabled.controller.onQuestion("s1", "form-1")
+  expect(disabled.calls).toEqual([])
+
+  const denied = fixture({ allowed: false })
+  await denied.controller.onQuestion("child", "form-1")
+  expect(denied.calls).toEqual([])
+
+  const fx = fixture()
+  await fx.controller.onQuestion("s1", "form-1")
+  await fx.controller.onQuestionSettled("s1", "form-1")
+  await fx.controller.onQuestion("s1", "form-1")
+  expect(fx.calls).toEqual(["question:s1", "question:s1"])
+
+  await fx.controller.onSessionDeleted("s1")
+  await fx.controller.onQuestion("s1", "form-1")
+  expect(fx.calls).toEqual(["question:s1", "question:s1", "question:s1"])
 })

@@ -71,7 +71,7 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Important memories", !isFalse(options.features, "memories"), "user-curated session memories", "features.memories=false"),
     feature("Collapse transcript", !isFalse(options.features, "collapseTranscript"), "one-click transcript folding", "features.collapseTranscript=false"),
     feature("Session record", !isFalse(options.features, "sessionRecord"), "record model request diffs", "features.sessionRecord=false"),
-    feature("Cmux notify", !isFalse(options.features, "cmuxNotify"), "workspace completion notifications", "features.cmuxNotify=false"),
+    feature("Cmux notify", !isFalse(options.features, "cmuxNotify"), "turn and question notifications", "features.cmuxNotify=false"),
     feature("TTFT", !isFalse(options.features, "ttft"), "latest turn time to first token", "features.ttft=false"),
   ]
   const defaults = () => [

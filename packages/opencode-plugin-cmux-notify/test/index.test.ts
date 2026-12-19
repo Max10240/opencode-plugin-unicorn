@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import { setupCmuxNotify } from "../src/index.js"
 
 const previous = { workspace: process.env.CMUX_WORKSPACE_ID, surface: process.env.CMUX_SURFACE_ID }
@@ -17,9 +20,15 @@ afterEach(() => {
 
 type Handlers = Record<string, (input: unknown, request: { error: (...args: unknown[]) => never }) => Promise<unknown>>
 
-function fixture(options: { hook?: "ok" | "throw" | "missing"; parentID?: string } = {}) {
+function fixture(options: {
+  hook?: "ok" | "throw" | "missing"
+  parentID?: string
+  pluginOptions?: Record<string, unknown>
+} = {}) {
   const state = { hooks: 0, rpcDisposed: 0, idleDisposed: 0, promptDisposed: 0 }
   let handlers: Handlers = {}
+  const queue: Record<string, unknown>[] = []
+  let wake: (() => void) | undefined
   const session = {
     id: "ses_1",
     parentID: options.parentID,
@@ -28,7 +37,7 @@ function fixture(options: { hook?: "ok" | "throw" | "missing"; parentID?: string
     time: {},
   }
   const context = {
-    options: {},
+    options: options.pluginOptions ?? {},
     location: { directory: "/repo" },
     session: {
       hook: async (name: string) => {
@@ -45,7 +54,21 @@ function fixture(options: { hook?: "ok" | "throw" | "missing"; parentID?: string
       get: async () => session,
       list: async () => ({ data: [], cursor: {} }),
     },
-    event: { subscribe: async function* () {} },
+    event: {
+      subscribe: async function* ({ signal }: { signal?: AbortSignal } = {}) {
+        while (!signal?.aborted) {
+          const next = queue.shift()
+          if (next !== undefined) {
+            yield next
+            continue
+          }
+          await new Promise<void>((resolve) => {
+            wake = resolve
+            signal?.addEventListener("abort", () => resolve(), { once: true })
+          })
+        }
+      },
+    },
     rpc: {
       register: async (_definition: unknown, registered: Handlers) => {
         handlers = registered
@@ -60,6 +83,11 @@ function fixture(options: { hook?: "ok" | "throw" | "missing"; parentID?: string
   return {
     state,
     context: context as never,
+    pushEvent: (event: Record<string, unknown>) => {
+      queue.push(event)
+      wake?.()
+      wake = undefined
+    },
     register: async (input: Record<string, unknown>) => {
       const handler = handlers.register
       if (!handler) throw new Error("register handler was not installed")
@@ -139,4 +167,52 @@ test("keeps the RPC registration when a hook is missing", async () => {
   expect(fx.state.rpcDisposed).toBe(0)
   await cleanup()
   expect(fx.state.rpcDisposed).toBe(1)
+})
+
+test("notifies once for each question form and ignores other forms", async () => {
+  process.env.CMUX_WORKSPACE_ID = "workspace-server"
+  const directory = await mkdtemp(path.join(os.tmpdir(), "cmux-notify-index-"))
+  const log = path.join(directory, "notifications.log")
+  const binary = path.join(directory, "cmux")
+  await writeFile(
+    binary,
+    `#!/bin/sh\nprintf '%s\\0' "$@" '' >> '${log.replaceAll("'", "'\\''")}'\n`,
+    "utf8",
+  )
+  await chmod(binary, 0o755)
+  const fx = fixture({ pluginOptions: { binary, title: "OpenCode" } })
+  const cleanup = await setupCmuxNotify(fx.context)
+  try {
+    const form = (id: string, metadata?: Record<string, unknown>) => ({
+      type: "form.created",
+      data: { form: { id, sessionID: "ses_1", title: "Form", ...(metadata === undefined ? {} : { metadata }), fields: [] } },
+    })
+    fx.pushEvent(form("form-other", { kind: "elicitation" }))
+    fx.pushEvent(form("form-no-kind"))
+    fx.pushEvent(form("form-1", { kind: "question" }))
+    fx.pushEvent(form("form-1", { kind: "question" }))
+    fx.pushEvent({ type: "form.replied", data: { id: "form-1", sessionID: "ses_1", answer: { q0: "Option A" } } })
+    fx.pushEvent(form("form-2", { kind: "question" }))
+    const records = async () =>
+      (await readFile(log, "utf8").catch(() => ""))
+        .split("\0\0")
+        .filter(Boolean)
+        .map((record) => record.split("\0").filter(Boolean))
+        .filter((args) => args[0] === "notify")
+    const deadline = Date.now() + 5_000
+    while ((await records()).length < 2 && Date.now() < deadline) await Bun.sleep(10)
+    const notifications = await records()
+    expect(notifications).toHaveLength(2)
+    expect(notifications.map((args) => args[args.indexOf("--body") + 1])).toEqual([
+      "Waiting for your answer",
+      "Waiting for your answer",
+    ])
+    expect(notifications.map((args) => args[args.indexOf("--workspace") + 1])).toEqual([
+      "workspace-server",
+      "workspace-server",
+    ])
+  } finally {
+    await cleanup()
+    await rm(directory, { recursive: true, force: true })
+  }
 })
