@@ -1334,3 +1334,23 @@ test.serial("does not post outside cmux when no target is known", async () => {
     await harness.close()
   }
 })
+
+test.serial("does not notify for a session muted in metadata", async () => {
+  const harness = lease(shared)
+  const created = await api<{ data: { id: string } }>(harness.e2e, "/api/session", {
+    title: "Cmux-Muted-E2E",
+    agent: "compaction-e2e",
+    model: { providerID: "openai", id: "gpt-5.6-luna" },
+    location: { directory: harness.e2e.workspace },
+    metadata: { cmuxNotify: "muted" },
+  })
+  const sessionID = created.data.id
+  harness.e2e.proxy.mock.prependFixture({
+    match: { userMessage: "E2E_CMUX_MUTED", sequenceIndex: 0 },
+    response: { content: "MUTED_OK" },
+  })
+  await prompt(harness.e2e, sessionID, "E2E_CMUX_MUTED")
+  await waitFor(() => settled(harness.e2e, sessionID), "muted turn did not settle")
+  const entries = (await readNotifications(harness.log)).filter((entry) => entry["--subtitle"] === "Cmux-Muted-E2E")
+  expect(entries).toHaveLength(0)
+})

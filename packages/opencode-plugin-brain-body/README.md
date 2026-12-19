@@ -91,7 +91,7 @@ the plugin never hardcodes a model or provider.
 - Deleting the Brain removes its binding and shared review directory. Deleting the Body removes the binding and
   directory; the next task lazily creates a fresh Body.
 - A forked Brain gets a new session ID, so it does not inherit the parent's Body; its first task creates its own.
-- The Body keeps normal work tools; only the overlapping cross-session messaging tools are hidden.
+- The Body keeps normal work tools; only the overlapping cross-session messaging tools are hidden. Its sessions are marked `cmuxNotify: "muted"` so cmux completion/failure notifications stay with the Brain session, and the `question` tool is disabled — the Body asks Brain instead of the user.
 - Sharing one OpenCode server is required for the Brain and Body to exchange messages.
 
 ## Development

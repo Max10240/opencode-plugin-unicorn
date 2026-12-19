@@ -70,7 +70,7 @@ Body 是同一个项目和工作目录下的普通默认 Agent 会话，在第�
 - Body 使用默认 Agent 和默认模型，不写自定义 System Prompt；每条任务消息会说明 Brain/Body 关系并附共享目录提示。
 - 删除 Brain 会清理绑定和共享审阅目录；删除 Body 会清理绑定和目录，下次任务时懒创建新的 Body。
 - fork 出来的 Brain 拥有新的 Session ID，不继承父会话的 Body，第一次派发任务时会创建自己的 Body。
-- Body 保留正常的工作工具，只隐藏与 `reply_to_brain` 重叠的跨会话消息工具。
+- Body 保留正常的工作工具，只隐藏与 `reply_to_brain` 重叠的跨会话消息工具。其会话带有 `cmuxNotify: "muted"` 标记，cmux 的完成/失败通知只会落在 Brain 会话上，且禁用 `question` 工具，需要向用户确认时由它先问 Brain。
 - Brain 和 Body 需要连接到同一个 OpenCode server 才能互相传递消息。
 
 ## 开发

@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./dist/src/index.js",
+    "./controller": "./dist/src/controller.js",
     "./tui": "./dist/src/tui.js"
   },
   "scripts": {

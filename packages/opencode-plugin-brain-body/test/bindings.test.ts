@@ -3,7 +3,7 @@ import { access, mkdtemp, readFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { BrainBodyService, BrainBodyStore, parseBinding } from "../src/bindings.js"
-import { BODY_SESSION_PERMISSIONS } from "../src/protocol.js"
+import { BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS } from "../src/protocol.js"
 
 function memoryStorage() {
   const entries = new Map<string, unknown>()
@@ -71,6 +71,7 @@ test("lazy binding is persisted, reused by both sides, and hydrated after restar
       title: "Body",
       location: { directory: workspace, workspaceID: "ws_1" },
       permissions: BODY_SESSION_PERMISSIONS,
+      metadata: BODY_SESSION_METADATA,
       model: { providerID: "global-prov", id: "global-model" },
     })
     expect(binding.directory).toBe(workspace)

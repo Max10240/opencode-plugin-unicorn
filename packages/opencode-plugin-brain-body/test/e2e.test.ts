@@ -159,8 +159,9 @@ test("Brain directs a lazily-created default Body, reads only shared files, hide
     }, "Body session appears in the project")
     const bodyID = ids.find((id) => id !== brainID)!
     expect(ids).toHaveLength(2)
-    const bodyInfo = await api<{ data: { model?: { providerID?: string; id?: string } } }>(e2e, `/api/session/${bodyID}`)
+    const bodyInfo = await api<{ data: { model?: { providerID?: string; id?: string }; metadata?: Record<string, unknown> } }>(e2e, `/api/session/${bodyID}`)
     expect(bodyInfo.data.model).toMatchObject({ providerID: "openai", id: "gpt-5.6-luna" })
+    expect(bodyInfo.data.metadata?.cmuxNotify).toBe("muted")
 
     const root = path.join(e2e.workspace, ".opencode-plugin-brain")
     const shareKeys = await readdir(root)
@@ -183,6 +184,7 @@ test("Brain directs a lazily-created default Body, reads only shared files, hide
     expect(toolNames(bodyRequest!)).toContain("read")
     expect(toolNames(bodyRequest!)).not.toContain(ASK_BODY_TOOL)
     expect(toolNames(bodyRequest!)).not.toContain(READ_SHARED_TOOL)
+    expect(toolNames(bodyRequest!)).not.toContain("question")
     expect(toolNames(bodyRequest!)).not.toContain("send_message_across_sessions")
     expect(JSON.stringify(bodyRequest)).not.toContain(brainID)
     expect(JSON.stringify(bodyRequest)).not.toContain(bodyID)
@@ -540,6 +542,47 @@ test("no configured default blocks Body creation only when a task needs it", asy
       return JSON.stringify(exported.data.messages).includes("no default model is configured")
     }, "blocked ask result")
     expect(await sessionIDs(e2e)).toEqual([brainID])
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("Body ending without a reply is reminded once and then reports to Brain", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, ".."),
+    configure(config) {
+      config.model = "openai/gpt-5.6-luna"
+    },
+  })
+  try {
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "WATCH_TURN_1", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: "call_watch_ask", name: ASK_BODY_TOOL, arguments: JSON.stringify({ message: "WATCH_TASK_1" }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_watch_ask" }, response: { content: "WATCH_DISPATCHED" } })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /WATCH_TASK_1/, sequenceIndex: 0 },
+      response: { content: "BODY_FINISHED_NO_REPLY" },
+    })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /Make sure your latest conclusion/, sequenceIndex: 0 },
+      response: { toolCalls: [{ id: "call_watch_reply", name: REPLY_TO_BRAIN_TOOL, arguments: JSON.stringify({ message: "WATCH_REPORT" }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_watch_reply" }, response: { content: "WATCH_REPLIED" } })
+
+    await waitForBrainAgent(e2e)
+    const created = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "Watch Brain",
+      agent: BRAIN_AGENT_ID,
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+    await prompt(e2e, created.data.id, "WATCH_TURN_1")
+    await waitFor(async () => {
+      return e2e.proxy.mock.getRequests().some((entry) => JSON.stringify(entry.body).includes("Message from your Body:\\nWATCH_REPORT"))
+    }, "Brain received the reminded Body report")
+    const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, "/api/experimental/session/" + created.data.id + "/export")
+    expect(JSON.stringify(exported.data.messages)).toContain("WATCH_REPORT")
   } finally {
     await e2e.close()
   }

@@ -8,7 +8,7 @@ import {
   type CmuxNotifyOptions,
 } from "./options.js"
 import { ProjectTargetRegistry, type TargetStorage } from "./registry.js"
-import { cmuxBinary, isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "./session.js"
+import { cmuxBinary, isBusy, isNotificationMuted, ownsSession, resolveCmuxTarget, sessionSubtitle } from "./session.js"
 import { CmuxNotifyRpc } from "./rpc.js"
 import { TuiTargetStore } from "./targets.js"
 
@@ -95,6 +95,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     // Subagent (child) sessions never notify for their own turns; the parent's notification
     // still waits for them to drain.
     if (info.parentID != null) return false
+    if (isNotificationMuted(info)) return false
     if (fallback === undefined && !(await hasTarget(sessionID, info))) return false
     return true
   }
@@ -137,6 +138,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     if (info === undefined || !ownsSession(context.location, info)) return
     // Final choke point: a subagent session must never reach cmux, however it got here.
     if (info.parentID != null) return
+    if (isNotificationMuted(info)) return
     const target = await resolveSessionTarget(sessionID, info)
     if (target === undefined) return
     const result = await notifyCmux({

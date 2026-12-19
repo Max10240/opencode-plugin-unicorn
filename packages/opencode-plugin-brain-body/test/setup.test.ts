@@ -7,6 +7,7 @@ import {
   ASK_BODY_DELIVERED,
   ASK_BODY_DESCRIPTION,
   ASK_BODY_TOOL,
+  BODY_SYNC_REMINDER,
   BRAIN_AGENT_DESCRIPTION,
   BRAIN_SYSTEM_PROMPT,
   READ_SHARED_TOOL,
@@ -38,6 +39,7 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
   const createInputs: any[] = []
   const switchCalls: any[] = []
   let rpcHandlers: any
+  let brainBusy = false
   let creates = 0
   const storage = {
     get: async (key: string) => storageEntries.get(key),
@@ -55,6 +57,7 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
     get: async ({ sessionID }: { sessionID: string }) => ({
       id: sessionID,
       location: { directory: workspace },
+      time: sessionID === "ses_brain" && brainBusy ? { busy: 200, idle: 100 } : { busy: 100, idle: 200 },
     }),
     create: async (input: any) => {
       creates += 1
@@ -119,7 +122,7 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
   } as any
   const cleanup = await setupBrainBody(context)
   const hook = hooks.get("context")!
-  return { workspace, agents, tools, hooks, prompts, storageEntries, readerCalls, createInputs, switchCalls, context, cleanup, hook, getCreates: () => creates, getRpcHandlers: () => rpcHandlers }
+  return { workspace, agents, tools, hooks, prompts, storageEntries, readerCalls, createInputs, switchCalls, context, cleanup, hook, getCreates: () => creates, getRpcHandlers: () => rpcHandlers, setBrainBusy: (value: boolean) => { brainBusy = value } }
 }
 
 test("registers the brain agent and filters tools and system prompt by session role", async () => {
@@ -224,6 +227,7 @@ test("ask lazily creates one Body, delivers the exact template without IDs, and 
         list_online_sessions: {},
         opencode_session_create: {},
         opencode_session_prompt: {},
+        question: {},
         read: {},
         bash: {},
       },
@@ -326,6 +330,51 @@ test("RPC model choice applies at creation and switches an existing Body", async
     expect(h.switchCalls).toEqual([{ sessionID: "ses_body_1", model: { providerID: "next-prov", id: "next-model" } }])
     const invalid = await handlers.setBodyModel({ sessionID: "ses_brain" }, request)
     expect(JSON.stringify(invalid)).toContain("invalid")
+  } finally {
+    await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+async function flushPrompts(prompts: any[], count: number) {
+  for (let attempt = 0; attempt < 200 && prompts.length < count; attempt += 1) await Bun.sleep(1)
+}
+
+test("idle Body without a reply gets one reminder; busy Brain gets none until it clears", async () => {
+  const h = await harness()
+  try {
+    const ask = h.tools.get(ASK_BODY_TOOL)
+    await ask.execute({ message: "TASK" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
+    expect(h.prompts).toHaveLength(1)
+    const promptHook = h.hooks.get("prompt")!
+    const idleHook = h.hooks.get("experimental.idle")!
+    expect(promptHook).toBeDefined()
+    expect(idleHook).toBeDefined()
+
+    await promptHook({ sessionID: "ses_body_1" })
+    await idleHook({ sessionID: "ses_body_1", background: [] })
+    await flushPrompts(h.prompts, 2)
+    expect(h.prompts).toHaveLength(2)
+    expect(h.prompts[1]).toEqual({ sessionID: "ses_body_1", text: BODY_SYNC_REMINDER, delivery: "queue" })
+
+    // A second idle without Brain ever becoming busy must not loop reminders.
+    await promptHook({ sessionID: "ses_body_1" })
+    await idleHook({ sessionID: "ses_body_1", background: [] })
+    await Bun.sleep(20)
+    expect(h.prompts).toHaveLength(2)
+
+    // Brain busy clears the reminder guard; the next idle Brain reminds exactly once more.
+    h.setBrainBusy(true)
+    await promptHook({ sessionID: "ses_body_1" })
+    await idleHook({ sessionID: "ses_body_1", background: [] })
+    await Bun.sleep(20)
+    expect(h.prompts).toHaveLength(2)
+    h.setBrainBusy(false)
+    await promptHook({ sessionID: "ses_body_1" })
+    await idleHook({ sessionID: "ses_body_1", background: [] })
+    await flushPrompts(h.prompts, 3)
+    expect(h.prompts).toHaveLength(3)
+    expect(h.prompts[2].text).toBe(BODY_SYNC_REMINDER)
   } finally {
     await h.cleanup()
     await rm(h.workspace, { recursive: true, force: true })

@@ -1,5 +1,7 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result as ToolResult } from "@opencode/plugin/promise/tool"
+import { CmuxNotifyController, type BackgroundJob, type BackgroundWork } from "@max10240/opencode-plugin-cmux-notify/controller"
+import { realpathSync } from "node:fs"
 import { readFile, realpath } from "node:fs/promises"
 import { BrainBodyService, BrainBodyStore, bodyReportText, brainTaskText } from "./bindings.js"
 import { BrainBodyRpc } from "./rpc.js"
@@ -10,6 +12,7 @@ import {
   ASK_BODY_MESSAGE_DESCRIPTION,
   ASK_BODY_NO_DEFAULT_MODEL,
   ASK_BODY_TOOL,
+  BODY_SYNC_REMINDER,
   ASK_BODY_UNAVAILABLE,
   ASK_BODY_WRONG_AGENT,
   BRAIN_AGENT_DESCRIPTION,
@@ -84,6 +87,70 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
     const current = capturedModelEditor.editor?.default?.get?.()
     return current ? { providerID: current.providerID, modelID: current.modelID } : undefined
   })
+  const remindedBodies = new Set<string>()
+  const replySentBodies = new Set<string>()
+  const recheckTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const canonicalCache = new Map<string, string>()
+  const canonicalDirectory = (directory: string): string => {
+    const cached = canonicalCache.get(directory)
+    if (cached !== undefined) return cached
+    let result = directory
+    try {
+      result = realpathSync(directory)
+    } catch {}
+    canonicalCache.set(directory, result)
+    return result
+  }
+  const sameDirectory = (left: string, right: string): boolean =>
+    left === right || canonicalDirectory(left) === canonicalDirectory(right)
+  const sessionInfo = async (sessionID: string): Promise<any> => {
+    try {
+      return await context.session.get({ sessionID: sessionID as never })
+    } catch {
+      return undefined
+    }
+  }
+  const sessionIsBusy = async (sessionID: string): Promise<boolean> => {
+    const info = await sessionInfo(sessionID)
+    const busy = info?.time?.busy
+    if (typeof busy !== "number") return false
+    const idle = info?.time?.idle
+    return idle === undefined || busy > idle
+  }
+  const scheduleRecheck = (bodySessionID: string) => {
+    if (recheckTimers.has(bodySessionID)) return
+    const timer = setTimeout(() => {
+      recheckTimers.delete(bodySessionID)
+      void remindIfBrainIdle(bodySessionID)
+    }, 250)
+    timer.unref?.()
+    recheckTimers.set(bodySessionID, timer)
+  }
+  const remindIfBrainIdle = async (bodySessionID: string) => {
+    const binding = store.getByBody(bodySessionID)
+    if (!binding) return
+    // The reply tool records delivery synchronously (its own prompt admission), so this
+    // flag is the deterministic signal; Brain busy only gates when to look again.
+    if (replySentBodies.delete(bodySessionID)) return
+    const brainBusy = await sessionIsBusy(binding.brainSessionID)
+    if (brainBusy) {
+      remindedBodies.delete(bodySessionID)
+      scheduleRecheck(bodySessionID)
+      return
+    }
+    if (remindedBodies.has(bodySessionID)) return
+    remindedBodies.add(bodySessionID)
+    // The controller holds this Body's lock while invoking us, and prompt admission
+    // re-enters through the prompt hook's onPrompt on the same lock. Defer the send
+    // until the idle handling has released it, or admission deadlocks against itself.
+    const timer = setTimeout(() => {
+      void context.session
+        .prompt({ sessionID: bodySessionID as never, text: BODY_SYNC_REMINDER, delivery: "queue" })
+        .catch((error) => warn("could not remind the Body session", error))
+    }, 0)
+    timer.unref?.()
+  }
+  let watchdog: CmuxNotifyController | undefined
   const cleanups: Disposable[] = []
 
   try {
@@ -171,16 +238,87 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
         return
       }
       if (sessionID && store.getByBody(sessionID)) {
-        hideTools(tools, [ASK_BODY_TOOL, READ_SHARED_TOOL, ...CROSS_SESSION_TOOL_IDS])
+        hideTools(tools, [ASK_BODY_TOOL, READ_SHARED_TOOL, "question", ...CROSS_SESSION_TOOL_IDS])
         return
       }
       hideTools(tools, BRAIN_BODY_TOOL_IDS)
     })
     cleanups.push(contextHook)
 
+    try {
+      const controller = new CmuxNotifyController({
+        recheckMs: 5000,
+        waitForBackground: true,
+        waitKinds: ["shell", "subagent", "image", "video", "codemode"],
+        waitDescendants: true,
+        notifyOnSuccess: true,
+        notifyOnFailure: true,
+        notifyOnInterrupt: true,
+        notifyOnQuestion: false,
+        interruptReasons: ["user", "superseded", "inactivity"],
+        now: () => Date.now(),
+        isBusy: (sessionID) => sessionIsBusy(sessionID),
+        parentOf: async (sessionID) => {
+          const info = await sessionInfo(sessionID)
+          return typeof info?.parentID === "string" ? info.parentID : null
+        },
+        shouldNotify: async (sessionID) => {
+          const binding = store.getByBody(sessionID)
+          return binding !== undefined && sameDirectory(binding.directory, context.location.directory)
+        },
+        notifySuccess: (sessionID) => remindIfBrainIdle(sessionID),
+        notifyFailure: (sessionID) => remindIfBrainIdle(sessionID),
+        notifyInterrupt: (sessionID) => remindIfBrainIdle(sessionID),
+        notifyQuestion: async () => {},
+        onError: (error, sessionID) => warn("end-of-turn watchdog failed for " + sessionID, error),
+      })
+      const idleHook = await context.session.hook("experimental.idle", (event) => {
+        void controller
+          .onIdle(event.sessionID, event.background.map(toBackgroundWork))
+          .catch((error) => warn("idle handling failed", error))
+      }).catch((error) => {
+        controller.dispose()
+        throw error
+      })
+      const promptHook = await context.session.hook("prompt", async (event) => {
+        await controller.onPrompt(event.sessionID)
+      }).catch(async (error) => {
+        controller.dispose()
+        await idleHook?.dispose().catch(() => undefined)
+        throw error
+      })
+      if (!idleHook || !promptHook) {
+        controller.dispose()
+        await idleHook?.dispose().catch(() => undefined)
+        await promptHook?.dispose().catch(() => undefined)
+        throw new Error("session hooks are unavailable")
+      }
+      watchdog = controller
+      cleanups.push(idleHook, promptHook, {
+        dispose: async () => {
+          for (const timer of recheckTimers.values()) clearTimeout(timer)
+          recheckTimers.clear()
+          watchdog?.dispose()
+        },
+      })
+      for (const binding of store.listBindings()) {
+        if (await sessionIsBusy(binding.bodySessionID)) void controller.seed(binding.bodySessionID)
+      }
+    } catch (error) {
+      warn("end-of-turn watchdog disabled", error)
+    }
+
     const abort = new AbortController()
     if (typeof context.event?.subscribe === "function") {
-      void watchDeletedSessions(context, service, abort.signal)
+      void watchSessionEvents(context, service, () => watchdog, abort.signal, (sessionID) => {
+        remindedBodies.delete(sessionID)
+        replySentBodies.delete(sessionID)
+        const timer = recheckTimers.get(sessionID)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          recheckTimers.delete(sessionID)
+        }
+      })
     }
 
     return async () => {
@@ -318,6 +456,8 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
           warn("could not deliver to the Brain session", error)
           return { content: REPLY_TO_BRAIN_UNBOUND, metadata: { sent: false } }
         }
+        replySentBodies.add(tool.sessionID)
+        remindedBodies.delete(tool.sessionID)
         return { content: REPLY_TO_BRAIN_DELIVERED, metadata: { sent: true } }
       },
     })
@@ -335,17 +475,85 @@ async function findBuiltinReader(context: BrainBodyPluginContext): Promise<unkno
   }
 }
 
-async function watchDeletedSessions(context: BrainBodyPluginContext, service: BrainBodyService, signal: AbortSignal): Promise<void> {
+function toBackgroundWork(work: any): BackgroundWork {
+  return {
+    kind: work.kind,
+    sessionID: work.sessionID,
+    ...(work.jobID === undefined ? {} : { jobID: work.jobID }),
+    ...(work.shellID === undefined ? {} : { shellID: work.shellID }),
+    ...(work.childSessionID === undefined ? {} : { childSessionID: work.childSessionID }),
+  }
+}
+
+function toBackgroundJob(info: unknown): BackgroundJob | undefined {
+  if (typeof info !== "object" || info === null) return undefined
+  const record = info as Record<string, unknown>
+  if (typeof record.id !== "string" || !record.id) return undefined
+  if (typeof record.sessionID !== "string" || !record.sessionID) return undefined
+  if (typeof record.kind !== "string" || !record.kind) return undefined
+  if (typeof record.status !== "string" || !record.status) return undefined
+  return {
+    id: record.id,
+    sessionID: record.sessionID,
+    kind: record.kind,
+    status: record.status,
+    ...(typeof record.childSessionID === "string" ? { childSessionID: record.childSessionID } : {}),
+  }
+}
+
+async function watchSessionEvents(
+  context: BrainBodyPluginContext,
+  service: BrainBodyService,
+  getController: () => CmuxNotifyController | undefined,
+  signal: AbortSignal,
+  forgetSessionState: (sessionID: string) => void,
+): Promise<void> {
   while (!signal.aborted) {
     try {
       for await (const event of context.event!.subscribe({
         signal,
-        types: ["session.deleted"],
+        types: ["session.deleted", "session.moved", "session.execution.started", "session.execution.failed", "session.execution.interrupted", "experimental.job.updated"],
       })) {
         if (signal.aborted) break
-        const sessionID = (event as { data?: { sessionID?: string } }).data?.sessionID
-        if (typeof sessionID !== "string" || !sessionID) continue
-        await service.cleanupDeletedSession(sessionID).catch(() => undefined)
+        const typed = event as { type?: string; data?: Record<string, any> }
+        const data = typed.data ?? {}
+        const controller = getController()
+        if (typed.type === "experimental.job.updated") {
+          const job = toBackgroundJob(data.info)
+          if (job) void controller?.onJob(job).catch((error) => warn("job handling failed", error))
+          continue
+        }
+        const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+        if (!sessionID) continue
+        if (typed.type === "session.deleted") {
+          forgetSessionState(sessionID)
+          await service.cleanupDeletedSession(sessionID).catch(() => undefined)
+          void controller?.onSessionDeleted(sessionID)
+          continue
+        }
+        if (!controller) continue
+        if (typed.type === "session.moved") {
+          const directory = typeof data.location?.directory === "string" ? data.location.directory : undefined
+          const workspaceID = typeof data.location?.workspaceID === "string" ? data.location.workspaceID : undefined
+          const movedAway =
+            directory !== context.location.directory ||
+            (workspaceID !== undefined && context.location.workspaceID !== undefined && workspaceID !== context.location.workspaceID)
+          if (movedAway) void controller.onSessionMoved(sessionID)
+          continue
+        }
+        if (typed.type === "session.execution.started") {
+          void controller.onExecutionStarted(sessionID)
+          continue
+        }
+        if (typed.type === "session.execution.failed") {
+          const error = typeof data.error === "object" && data.error !== null ? data.error : undefined
+          void controller.onExecutionFailed(sessionID, error)
+          continue
+        }
+        if (typed.type === "session.execution.interrupted") {
+          const reason = typeof data.reason === "string" ? data.reason : "shutdown"
+          void controller.onExecutionInterrupted(sessionID, reason)
+        }
       }
       if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, 500))
     } catch {

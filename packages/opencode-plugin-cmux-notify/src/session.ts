@@ -43,6 +43,15 @@ export function ownsSession(
   return true
 }
 
+/**
+ * A session whose metadata sets cmuxNotify to "muted" never posts notifications, on any
+ * outcome. This is the convention for background sessions (for example a Brain's Body)
+ * that do not need the user's attention; the surface session still reports as usual.
+ */
+export function isNotificationMuted(session: { readonly metadata?: Record<string, unknown> } | undefined | null): boolean {
+  return session?.metadata?.cmuxNotify === "muted"
+}
+
 export function sessionSubtitle(session: { readonly title?: string; readonly location?: { readonly directory?: string } }): string {
   const title = nonEmpty(session.title)
   if (title !== undefined) return title

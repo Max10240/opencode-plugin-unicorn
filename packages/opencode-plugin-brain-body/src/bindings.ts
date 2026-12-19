@@ -1,5 +1,5 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_PERMISSIONS, formatBodyReport, formatBrainTask, type ModelRef } from "./protocol.js"
+import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS, formatBodyReport, formatBrainTask, type ModelRef } from "./protocol.js"
 import { createShareKey, ensureSharedDirectory, removeSharedDirectory, sharedDirectoryPath } from "./shared-directory.js"
 
 export interface BrainBodyBinding {
@@ -66,6 +66,10 @@ export class BrainBodyStore {
 
   getByBody(sessionID: string): BrainBodyBinding | undefined {
     return this.byBody.get(sessionID)
+  }
+
+  listBindings(): BrainBodyBinding[] {
+    return [...this.byBrain.values()]
   }
 
   getModelChoice(sessionID: string): ModelRef | undefined {
@@ -280,6 +284,7 @@ export class BrainBodyService {
         title: "Body",
         location: { directory, ...(workspaceID === undefined ? {} : { workspaceID }) },
         permissions: BODY_SESSION_PERMISSIONS,
+        metadata: BODY_SESSION_METADATA,
         model,
       })
       bodySessionID = String(created?.id ?? "")

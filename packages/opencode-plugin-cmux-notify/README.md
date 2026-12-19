@@ -55,6 +55,11 @@ Each question form notifies once. Answering or dismissing it does not withdraw t
 completion is still reported separately when it finishes. Child sessions created by subagents never notify, including
 for their own questions; only the parent's completion does, after they drain.
 
+## Muted sessions
+
+A session whose metadata sets `cmuxNotify` to `"muted"` never posts a notification, on success, failure, or interruption. This is the convention for background sessions that do not need the user's attention (for example, the Body session created by the brain-body plugin). Set it at session creation via session metadata.
+
+
 ## Options
 
 ```jsonc

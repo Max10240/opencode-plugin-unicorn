@@ -45,6 +45,8 @@ export const BODY_MODEL_DIALOG_TITLE = "Body model"
 export const BODY_MODEL_DIALOG_PLACEHOLDER = "Search models"
 export const BODY_MODEL_SET_FAILED = "Could not set Body model"
 export const BODY_RECREATED_TOAST = "Body recreated: the previous Body session no longer exists"
+export const BODY_SYNC_REMINDER =
+  "Make sure your latest conclusion has been sent to Brain with reply_to_brain. If it already has, ignore this message."
 
 export function bodyFooterText(modelName: string | undefined): string {
   return modelName ? `${BODY_ICON} Body · ${modelName}` : `${BODY_ICON} Body · no default model`
@@ -126,8 +128,13 @@ export const BODY_SESSION_PERMISSIONS: readonly PermissionRule[] = [
   { action: REPLY_TO_BRAIN_TOOL, resource: "*", effect: "allow" },
   { action: ASK_BODY_TOOL, resource: "*", effect: "deny" },
   { action: READ_SHARED_TOOL, resource: "*", effect: "deny" },
+  // The Body never asks the user directly; questions go through Brain instead.
+  { action: "question", resource: "*", effect: "deny" },
   ...CROSS_SESSION_TOOL_IDS.map((action): PermissionRule => ({ action, resource: "*", effect: "deny" })),
 ]
+
+/** Session metadata marking a Body as a background session for cmux-notify. */
+export const BODY_SESSION_METADATA = { cmuxNotify: "muted" } as const
 
 /** Tools hidden from every session that is neither a Brain nor a bound Body. */
 export const BRAIN_BODY_TOOL_IDS = [

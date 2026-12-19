@@ -33,6 +33,7 @@
     "access": "public"
   },
   "dependencies": {
+    "@max10240/opencode-plugin-cmux-notify": "1.0.67",
     "@max10240/opencode-plugin-send-message-across-sessions": "1.0.67"
   },
   "peerDependencies": {
