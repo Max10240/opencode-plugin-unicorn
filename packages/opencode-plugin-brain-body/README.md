@@ -1,0 +1,103 @@
+# @max10240/opencode-plugin-brain-body
+
+**English** | [简体中文](README.zh-CN.md)
+
+Adds a decision-only `brain` agent that directs its own Body session and reviews its reports.
+
+The Brain keeps a small context: it decides, sends tasks through one tool, and reads only files the Body places in
+their shared review directory. The Body is an ordinary default-agent session in the same project and working
+directory, created lazily on the first task, which does all perception, research, and execution.
+
+## What you get
+
+- **Brain agent.** A primary `brain` agent whose system prompt is replaced with a short decision-only template.
+- **Two tools only.** Brain sees `ask_body_to_do` and `read_shared_files_for_brain`; every other tool, skill, MCP,
+  and Code Mode tool is hidden from its requests.
+- **Fixed pairing.** The first `ask_body_to_do` creates one Body session (default agent, default model) in the
+  Brain's project location and persists the binding. Compaction, restarts, and later turns keep the same pair.
+- **Self-contained reply path.** The bound Body gets `reply_to_brain` and loses generic cross-session messaging
+  tools, so it has one unambiguous way to report back. Other sessions keep the normal tool set.
+- **Shared review directory.** Files for Brain review go under `.opencode-plugin-brain/<opaque-key>/` in the
+  project directory. Brain can read relative or absolute paths only inside that directory; path traversal and
+  symlink escapes are rejected. The directory is ignored through the repository's `.git/info/exclude`, never by
+  editing `.gitignore`.
+- **No session IDs in prompts or messages.** Brain and Body never receive each other's session ID, and tool calls
+  carry only the message (or the path for Brain's reader).
+
+## Install
+
+Standalone (server part in `opencode.jsonc`, TUI footer picker also needs `cli.json`):
+
+```jsonc
+// opencode.jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@max10240/opencode-plugin-brain-body"]
+}
+```
+
+```jsonc
+// cli.json
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["@max10240/opencode-plugin-brain-body"]
+}
+```
+
+Through Unicorn it is enabled by default; disable it independently with `features.brainBody: false`:
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@max10240/opencode-plugin-unicorn",
+    "options": { "features": { "brainBody": false } }
+  }]
+}
+```
+
+## Using it
+
+Select the `brain` agent for a session and talk to it normally. It sends work to its Body with `ask_body_to_do`;
+the Body's report arrives as a later message and wakes Brain to decide the next step or answer you. If the Body
+replies too early or the Brain needs a different model, choose the model on the Brain or Body session as usual —
+the plugin never hardcodes a model or provider.
+
+## Body model
+
+- **Deterministic default.** A newly created Body always gets an explicit model: your saved
+  choice for that Brain if you made one, otherwise the configured global default model.
+  It never inherits the Brain session's model.
+- **Blocked without a default.** If neither exists, Body creation is blocked at the first
+  task that needs it — simply opening or switching to the Brain agent never triggers this.
+  Brain receives a failure message; pick a model in the footer (below) and retry.
+- **Footer picker.** Brain sessions show `🤖 Body · <model>` in the prompt footer status
+  area. Clicking it opens the model picker. Choosing before the Body exists applies at
+  creation; choosing afterwards switches the existing Body session immediately, so the
+  next task uses the new model. The choice is stored per Brain session across restarts
+  and compactions, kept when the Body is deleted and recreated, and cleared with the Brain.
+
+## Tools
+
+| Tool | Visible to | Purpose |
+| --- | --- | --- |
+| `ask_body_to_do` | Brain only | Deliver a task or question to the bound Body; the reply arrives as a new message |
+| `read_shared_files_for_brain` | Brain only | Read a file inside this Brain's shared review directory |
+| `reply_to_brain` | Bound Body only | Report results, findings, questions, or review file paths to its Brain |
+
+## Behavior notes
+
+- The Body uses the default agent and default model with no custom system prompt; each task message explains the
+  Brain/Body relationship and the review-directory tip.
+- Deleting the Brain removes its binding and shared review directory. Deleting the Body removes the binding and
+  directory; the next task lazily creates a fresh Body.
+- A forked Brain gets a new session ID, so it does not inherit the parent's Body; its first task creates its own.
+- The Body keeps normal work tools; only the overlapping cross-session messaging tools are hidden.
+- Sharing one OpenCode server is required for the Brain and Body to exchange messages.
+
+## Development
+
+```bash
+bun test
+bun run typecheck
+bun run build
+```

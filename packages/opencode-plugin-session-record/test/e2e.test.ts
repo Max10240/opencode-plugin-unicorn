@@ -124,11 +124,27 @@ async function prepareFiles(workspace: string, names: readonly string[], lines: 
   return (name: string) => path.join(notes, `${name}.md`)
 }
 
-function addReadFixtures(mock: { prependFixture: (fixture: any) => unknown }, steps: readonly string[], file: (name: string) => string) {
+function exactLastUserPrompt(expected: string) {
+  return (request: any) => {
+    const messages = (request?.messages ?? []) as Array<{ role?: string; content?: unknown }>
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]!.role !== "user") continue
+      const content = messages[index]!.content
+      const text = typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.map((part: any) => (typeof part?.text === "string" ? part.text : "")).join("")
+          : ""
+      return text === expected
+    }
+    return false
+  }
+}
+function addReadFixtures(mock: { prependFixture: (fixture: any) => unknown }, steps: readonly string[], file: (name: string) => string, firstPrompt: string) {
   const first = steps[0]!
   const calls = steps.map((name) => `call_${name}`)
   mock.prependFixture({
-    match: { userMessage: first },
+    match: { predicate: exactLastUserPrompt(firstPrompt) },
     response: { toolCalls: [{ id: calls[0], name: "read", arguments: JSON.stringify({ path: file(first) }) }] },
   })
   for (let index = 1; index < steps.length; index += 1) {
@@ -219,11 +235,11 @@ test("records a mid-conversation compaction with full and byte-exact delta forma
     const after = ["15", "16"]
     const long = await prepareFiles(e2e.workspace, trigger, 220)
     const tail = await prepareFiles(e2e.workspace, after, 40)
-    addReadFixtures(e2e.proxy.mock, ["01"], file)
-    addReadFixtures(e2e.proxy.mock, ["02"], file)
-    addReadFixtures(e2e.proxy.mock, trigger, long)
-    addReadFixtures(e2e.proxy.mock, ["15"], tail)
-    addReadFixtures(e2e.proxy.mock, ["16"], tail)
+    addReadFixtures(e2e.proxy.mock, ["01"], file, "TURN_01 read notes/01.md")
+    addReadFixtures(e2e.proxy.mock, ["02"], file, "TURN_02 read notes/02.md")
+    addReadFixtures(e2e.proxy.mock, trigger, long, "TURN_03 read notes/03.md through notes/14.md one at a time")
+    addReadFixtures(e2e.proxy.mock, ["15"], tail, "TURN_15 read notes/15.md")
+    addReadFixtures(e2e.proxy.mock, ["16"], tail, "TURN_16 read notes/16.md")
 
     const sessionID = await createSession(e2e, "Session-Record-E2E")
     await waitForRpc(e2e)
@@ -345,7 +361,7 @@ test("marks an unfinished recording interrupted after a server restart", async (
   })
   try {
     const file = await prepareFiles(e2e.workspace, ["restart"], 10)
-    addReadFixtures(e2e.proxy.mock, ["restart"], file)
+    addReadFixtures(e2e.proxy.mock, ["restart"], file, "TURN_restart read notes/restart.md")
     const sessionID = await createSession(e2e, "Session-Record-Restart")
     await waitForRpc(e2e)
     const started = await rpc<{ recording: Recording }>(e2e, "start", { sessionID })

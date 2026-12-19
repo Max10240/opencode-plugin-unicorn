@@ -1,0 +1,82 @@
+# @max10240/opencode-plugin-brain-body
+
+[English](README.md) | **简体中文**
+
+新增一个只负责决策的 `brain` agent：它指挥自己专属的 Body 会话，并审阅 Body 的汇报。
+
+Brain 只保留很小的上下文：它做决定、通过一个工具派发任务，并且只能读取 Body 放进共享审阅目录的文件。
+Body 是同一个项目和工作目录下的普通默认 Agent 会话，在第一次派发任务时懒创建，负责所有感知、调研和执行。
+
+## 提供什么
+
+- **Brain agent**：新增 primary 类型的 `brain` agent，System Prompt 被替换为一段精简的决策模板。
+- **只有两个工具**：Brain 只看到 `ask_body_to_do` 和 `read_shared_files_for_brain`；其他所有工具、Skill、MCP 和 Code Mode 工具都会从它的请求中隐藏。
+- **固定配对**：第一次调用 `ask_body_to_do` 时，在 Brain 所在的项目位置创建一个 Body 会话（默认 Agent、默认模型）并持久保存绑定；压缩、重启和后续轮次都保持同一对会话。
+- **自包含回信路径**：已绑定的 Body 会得到 `reply_to_brain`，同时隐藏通用跨会话消息工具，回信方式唯一明确；普通会话的工具保持不变。
+- **共享审阅目录**：需要 Brain 审阅的文件放在项目目录下 `.opencode-plugin-brain/<不透明随机键>/`。Brain 只能读取该目录内的相对或绝对路径，拒绝路径穿越和符号链接逃逸。该目录写入仓库的 `.git/info/exclude`，不会修改受版本控制的 `.gitignore`。
+- **提示词和消息不暴露 Session ID**：Brain 和 Body 不会收到对方的 Session ID，工具参数只需要消息内容（Brain 读取文件时只需路径）。
+
+## 安装
+
+独立安装（服务端写 `opencode.jsonc`，页脚选模型还需要 TUI 的 `cli.json`）：
+
+```jsonc
+// opencode.jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@max10240/opencode-plugin-brain-body"]
+}
+```
+
+```jsonc
+// cli.json
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "plugins": ["@max10240/opencode-plugin-brain-body"]
+}
+```
+
+通过 Unicorn 默认启用；可用 `features.brainBody: false` 单独关闭：
+
+```jsonc
+{
+  "plugins": [{
+    "package": "@max10240/opencode-plugin-unicorn",
+    "options": { "features": { "brainBody": false } }
+  }]
+}
+```
+
+## 使用方式
+
+在会话中选择 `brain` agent 后正常对话即可。它通过 `ask_body_to_do` 给 Body 派活；Body 的汇报会作为新消息到达并唤醒 Brain，由 Brain 决定下一步或回答用户。Brain 和 Body 可以分别选择模型，插件不写死任何模型或 provider。
+
+## Body 模型
+
+- **确定性默认**：新建 Body 始终显式传入模型——有你为该 Brain 保存的选择时用选择，否则用全局配置的默认模型；不会继承 Brain 会话的模型。
+- **无默认时阻断**：两者都没有时，只在第一次需要创建 Body 的派活那一刻阻断创建并把失败发回 Brain；单纯打开或切到 Brain Agent 不触发。用页脚选一个模型后即可恢复。
+- **页脚选择器**：Brain 会话底部状态区显示 `🤖 Body · <模型名>`，点击打开模型选择面板。未创建时选会在创建时生效；创建后选会立即切换已有 Body 会话，下一次派活即用新模型。选择按 Brain 会话持久保存（重启、压缩不丢），Body 删除重建仍沿用，随 Brain 删除而清理。
+
+## 工具
+
+| 工具 | 可见对象 | 作用 |
+| --- | --- | --- |
+| `ask_body_to_do` | 仅 Brain | 把任务或问题发给绑定的 Body；回复稍后作为新消息到达 |
+| `read_shared_files_for_brain` | 仅 Brain | 读取本 Brain 共享审阅目录内的文件 |
+| `reply_to_brain` | 仅已绑定的 Body | 向自己的 Brain 汇报结果、发现、问题或审阅文件路径 |
+
+## 行为说明
+
+- Body 使用默认 Agent 和默认模型，不写自定义 System Prompt；每条任务消息会说明 Brain/Body 关系并附共享目录提示。
+- 删除 Brain 会清理绑定和共享审阅目录；删除 Body 会清理绑定和目录，下次任务时懒创建新的 Body。
+- fork 出来的 Brain 拥有新的 Session ID，不继承父会话的 Body，第一次派发任务时会创建自己的 Body。
+- Body 保留正常的工作工具，只隐藏与 `reply_to_brain` 重叠的跨会话消息工具。
+- Brain 和 Body 需要连接到同一个 OpenCode server 才能互相传递消息。
+
+## 开发
+
+```bash
+bun test
+bun run typecheck
+bun run build
+```

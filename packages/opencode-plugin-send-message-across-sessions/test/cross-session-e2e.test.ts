@@ -268,6 +268,7 @@ async function prepareLocalPluginArtifacts(root: string, archives: Archive[]) {
   const packageSources = {
     sendMessageAcrossSessions: path.resolve(import.meta.dir, ".."),
     unicorn: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn"),
+    brainBody: path.resolve(import.meta.dir, "../../opencode-plugin-brain-body"),
     god: path.resolve(import.meta.dir, "../../opencode-plugin-god"),
     imageGen: path.resolve(import.meta.dir, "../../opencode-plugin-image-gen"),
     notepad: path.resolve(import.meta.dir, "../../opencode-plugin-notepad"),
