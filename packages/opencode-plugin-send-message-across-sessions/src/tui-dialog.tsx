@@ -1,10 +1,11 @@
-import { TextAttributes, type InputRenderable, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
+import { TextAttributes, type EditBufferRenderable, type InputRenderable, type ScrollBoxRenderable } from "@opentui/core"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { homedir } from "node:os"
 import {
   buildDirectoryCatalog,
   buildModelOptions,
+  buildTargetSessionTemplate,
   filterSessions,
   formatDirectory,
   formatRelative,
@@ -12,6 +13,7 @@ import {
   recentDirectories,
   searchDirectories,
   searchModels,
+  sortByUpdated,
   type DirectorySummary,
   type ModelChoice,
   type PickableSession,
@@ -21,9 +23,8 @@ import {
 import { SendMessageAcrossRpc, describeRpcError, type ActionResult, type DirectorySession, type RpcFailure } from "./rpc.js"
 
 type View = "main" | "create" | "directory" | "model"
-type MainFocus = "message" | "sessions"
 type CreateFocus = "title" | "directory" | "model"
-type Busy = "" | "sending" | "creating" | "deleting" | "renaming"
+type Busy = "" | "creating" | "deleting" | "renaming"
 type NoticeTone = "error" | "info" | "warning"
 type Notice = { readonly text: string; readonly tone: NoticeTone }
 type ModelSelection = { readonly providerID: string; readonly modelID: string; readonly variant?: string }
@@ -39,7 +40,6 @@ type ControlClient = {
   }): Promise<ActionResult & { session?: DirectorySession }>
   renameSession(input: { dialog: string; sessionID: string; title: string }): Promise<ActionResult>
   removeSession(input: { dialog: string; sessionID: string }): Promise<ActionResult>
-  sendMessage(input: { dialog: string; senderID: string; targetID: string; message: string }): Promise<ActionResult>
   releaseDialog(input: { dialog: string }): Promise<{ ok: boolean }>
 }
 
@@ -76,7 +76,12 @@ function isSessionRefreshEvent(type: string) {
   )
 }
 
-export function SendMessageDialog(props: { context: Context; originSessionID: string; token: string }) {
+export function SendMessageDialog(props: {
+  context: Context
+  originSessionID: string
+  token: string
+  composer?: EditBufferRenderable | null
+}) {
   const context = props.context
   const dialog = context.ui.dialog
   const theme: any = context.theme.surface("dialog")
@@ -121,7 +126,6 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       : undefined
 
   const [view, setView] = createSignal<View>("main")
-  const [mainFocus, setMainFocus] = createSignal<MainFocus>("message")
   const [createFocus, setCreateFocus] = createSignal<CreateFocus>("title")
   const [sessions, setSessions] = createSignal<DirectorySession[]>([])
   const [loadingSessions, setLoadingSessions] = createSignal(true)
@@ -129,12 +133,10 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
   const [newIDs, setNewIDs] = createSignal<ReadonlySet<string>>(new Set())
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(new Set())
   const [rowErrors, setRowErrors] = createSignal<ReadonlyMap<string, string>>(new Map())
-  const [messageText, setMessageText] = createSignal("")
   const [filter, setFilter] = createSignal("")
   const [highlightedID, setHighlightedID] = createSignal<string>()
   const [notice, setNotice] = createSignal<Notice>()
   const [busy, setBusy] = createSignal<Busy>("")
-  const [progress, setProgress] = createSignal({ done: 0, total: 0 })
   const [renameID, setRenameID] = createSignal<string>()
   const [renameValue, setRenameValue] = createSignal("")
   const [deleteArmedID, setDeleteArmedID] = createSignal<string>()
@@ -154,7 +156,6 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
   })
   const [now, setNow] = createSignal(Date.now())
 
-  const [messageTarget, setMessageTarget] = createSignal<TextareaRenderable>()
   const [filterTarget, setFilterTarget] = createSignal<InputRenderable>()
   const [titleTarget, setTitleTarget] = createSignal<InputRenderable>()
   const [renameTarget, setRenameTarget] = createSignal<InputRenderable>()
@@ -179,6 +180,19 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
   const syncingModelDirs = new Set<string>()
 
   const peers = createMemo(() => sessions().filter((session) => session.id !== originID))
+  const orderedPeers = createMemo(() => {
+    const all = peers()
+    const pinned = all
+      .filter((session) => newIDs().has(session.id))
+      .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
+    const other = sortByUpdated(all.filter((session) => !newIDs().has(session.id)))
+    return [...pinned, ...other]
+  })
+  const orderedSelectedIDs = createMemo(() =>
+    orderedPeers()
+      .filter((session) => selected().has(session.id))
+      .map((session) => session.id),
+  )
   const filteredPeers = createMemo(() => filterSessions(peers() as PickableSession[], filter()) as DirectorySession[])
   const pinnedSessions = createMemo(() =>
     filteredPeers()
@@ -231,6 +245,13 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
 
   function clearNotice() {
     if (notice() !== undefined) setNotice(undefined)
+  }
+
+  function changeFilter(value: string) {
+    disarmDelete()
+    setFilter(value)
+    // Every filter edit restarts at the first visible result instead of following the old row.
+    setHighlightedID(undefined)
   }
 
   function fail(error: unknown, fallback: string, tone: NoticeTone = "error") {
@@ -403,10 +424,7 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
     } catch (error) {
       if (!disposed) fail(error, "This session could not be renamed.")
     } finally {
-      if (!disposed) {
-        setBusy("")
-        setFocusLater("main", "sessions")
-      }
+      if (!disposed) setBusy("")
     }
   }
 
@@ -460,66 +478,27 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
     }
   }
 
-  async function sendSelected() {
+  function confirmSelection() {
     if (busy() || renameID()) return
-    const text = messageText()
-    if (!text.trim()) {
-      setNotice({ tone: "error", text: "Write a message before sending." })
-      setFocusLater("main", "message")
+    const ids = orderedSelectedIDs()
+    if (ids.length === 0) {
+      setNotice({ tone: "error", text: "Select at least one session." })
       return
     }
-    const available = new Set(peers().map((session) => session.id))
-    const targets = [...selected()].filter((id) => available.has(id) && id !== originID)
-    if (targets.length === 0) {
-      setNotice({ tone: "error", text: "Select at least one target session." })
-      setFocusLater("main", "sessions")
+    const composer = props.composer
+    if (!composer || composer.isDestroyed) {
+      setNotice({ tone: "error", text: "Could not find the current prompt input." })
       return
     }
     disarmDelete()
-    setNotice(undefined)
-    setRowErrors(new Map())
-    setBusy("sending")
-    setProgress({ done: 0, total: targets.length })
-    const failed: Array<{ id: string; title: string; error: string }> = []
-    for (let index = 0; index < targets.length; index++) {
-      const id = targets[index]!
-      let result: ActionResult
-      try {
-        result = await rpc.sendMessage({ dialog: props.token, senderID: originID, targetID: id, message: text })
-      } catch (error) {
-        result = { ok: false, error: describeRpcError(error, "Message delivery failed.") }
-      }
-      if (disposed) return
-      if (result?.ok) {
-        const updatedAt = Date.now()
-        setSelectedWith((draft) => draft.delete(id))
-        setRowError(id, undefined)
-        setNewWith((draft) => draft.delete(id))
-        setSessions((list) => list.map((session) => (session.id === id ? { ...session, updatedAt } : session)))
-      } else {
-        const error = result?.error ?? "Message delivery failed."
-        setRowError(id, error)
-        failed.push({ id, title: titleOf(sessions().find((session) => session.id === id)), error })
-      }
-      setProgress({ done: index + 1, total: targets.length })
+    const template = buildTargetSessionTemplate(ids)
+    dialog.clear()
+    try {
+      composer.insertText(template)
+      composer.focus()
+    } catch (error) {
+      context.ui.toast.show({ message: describeRpcError(error, "Could not insert target session IDs."), variant: "error" })
     }
-    if (failed.length === 0) {
-      setBusy("")
-      context.ui.toast.show({
-        title: "Message sent",
-        message: `Sent to ${targets.length} ${targets.length === 1 ? "session" : "sessions"}.`,
-        variant: "success",
-      })
-      dialog.clear()
-      return
-    }
-    setBusy("")
-    setHighlightedID(failed[0]?.id)
-    setFocusLater("main", "sessions")
-    setNotice({
-      tone: "error",
-      text: `Sent to ${targets.length - failed.length} of ${targets.length}. Failed: ${failed.map((item) => item.title).join(", ")}. Only the remaining selected sessions will be retried.`,
-    })
   }
 
   async function syncModels(directory: string) {
@@ -681,7 +660,6 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
         setNotice(undefined)
         setView("main")
         setBusy("")
-        setFocusLater("main", "sessions")
       } else {
         setBusy("")
         setNotice({ tone: "error", text: result?.error ?? "Could not create the session." })
@@ -692,22 +670,6 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
         fail(error, "Could not create the session.")
       }
     }
-  }
-
-  function setFocusLater(nextView: View, nextFocus: MainFocus | CreateFocus) {
-    if (nextView === "main") {
-      setMainFocus(nextFocus as MainFocus)
-    } else if (nextView === "create") {
-      setCreateFocus(nextFocus as CreateFocus)
-    }
-  }
-
-  function cycleMainFocus(reverse = false) {
-    disarmDelete()
-    setMainFocus((current) => {
-      if (reverse) return current === "message" ? "sessions" : "message"
-      return current === "message" ? "sessions" : "message"
-    })
   }
 
   function cycleCreateFocus(reverse = false) {
@@ -815,11 +777,9 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
 
   createEffect(() => {
     const currentView = view()
-    const mFocus = mainFocus()
     const cFocus = createFocus()
     const editing = renameID()
     // Read every target synchronously so a newly mounted rename/search input retriggers this effect.
-    const message = messageTarget()
     const filter = filterTarget()
     const title = titleTarget()
     const rename = renameTarget()
@@ -845,17 +805,12 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
           focus(rename)
           return
         }
-        if (mFocus === "message") {
-          blur(filter)
-          focus(message)
-        } else {
-          blur(message)
-          focus(filter)
-        }
+        blur(rename)
+        blur(title)
+        focus(filter)
         return
       }
       if (currentView === "create") {
-        blur(message)
         blur(filter)
         blur(rename)
         if (cFocus === "title") focus(title)
@@ -884,16 +839,14 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
 
   function footerHint(): string {
     const working = busy()
-    if (working === "sending") return `Sending ${progress().done}/${progress().total}…`
     if (working === "creating") return "Creating session…"
     if (working === "deleting") return "Deleting session…"
     if (working === "renaming") return "Saving title…"
     const current = view()
     if (current === "main") {
       if (renameID()) return "enter save title · esc cancel"
-      if (mainFocus() === "message") return "tab sessions · ctrl+n new · ctrl+enter send · esc close"
       if (deleteArmedID()) return "ctrl+d again to delete this new session · any other key cancels"
-      return "type to filter · ↑↓ move · enter select · ctrl+r rename · ctrl+d delete · ctrl+n new · ctrl+enter send · tab message · esc close"
+      return "type to filter · ↑↓ move · enter toggle · ctrl+enter insert IDs · ctrl+r rename · ctrl+d delete · ctrl+n new · esc close"
     }
     if (current === "create") return "enter create on title · tab next field · enter change directory/model · esc back"
     if (current === "directory") return "↑↓ move · enter select · esc back"
@@ -904,10 +857,9 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
     if (action !== "ctrl+d") disarmDelete()
     const working = busy()
     if (action === "escape") {
-      if (working === "sending" || working === "creating" || working === "deleting" || working === "renaming") return
+      if (working === "creating" || working === "deleting" || working === "renaming") return
       if (renameID()) {
         cancelRename()
-        setFocusLater("main", "sessions")
         return
       }
       const current = view()
@@ -918,7 +870,6 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       clearNotice()
       if (current === "create") {
         setView("main")
-        setMainFocus("sessions")
         return
       }
       setView("create")
@@ -927,13 +878,7 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
     }
     if (action === "tab" || action === "shift+tab") {
       if (working) return
-      const reverse = action === "shift+tab"
-      if (view() === "main") {
-        if (renameID()) return
-        cycleMainFocus(reverse)
-      } else if (view() === "create") {
-        cycleCreateFocus(reverse)
-      }
+      if (view() === "create") cycleCreateFocus(action === "shift+tab")
       return
     }
     if (action === "ctrl+n") {
@@ -941,37 +886,23 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       return
     }
     if (action === "ctrl+r") {
-      if (view() === "main" && mainFocus() === "sessions" && !renameID() && !working) startRename()
+      if (view() === "main" && !renameID() && !working) startRename()
       return
     }
     if (action === "ctrl+d") {
-      if (view() === "main" && mainFocus() === "sessions" && !renameID() && !working) {
-        const id = highlightedID()
-        if (id && deleteArmedID() === id) {
-          // Keep the arm until requestDelete confirms the same session.
-        }
-        requestDelete()
-      }
+      if (view() === "main" && !renameID() && !working) requestDelete()
       return
     }
     if (action === "ctrl+enter") {
-      if (view() === "main" && !renameID() && !working) void sendSelected()
+      if (view() === "main" && !renameID() && !working) confirmSelection()
       return
     }
     if (action === "return") {
       if (working) return
       const current = view()
       if (current === "main") {
-        if (renameID()) {
-          void saveRename()
-          return
-        }
-        if (mainFocus() === "message") {
-          const input = messageTarget()
-          if (input && !input.isDestroyed) input.newLine()
-        } else {
-          toggleHighlighted()
-        }
+        if (renameID()) void saveRename()
+        else toggleHighlighted()
         return
       }
       if (current === "create") {
@@ -992,7 +923,7 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       const step = action === "pageup" || action === "pagedown" ? PAGE_STEP : 1
       const current = view()
       if (current === "main") {
-        if (mainFocus() !== "sessions" || renameID()) return
+        if (renameID()) return
         if (action === "home") jumpHighlight("first")
         else if (action === "end") jumpHighlight("last")
         else moveHighlight(direction * step)
@@ -1015,7 +946,6 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
   context.keymap.layer(() => {
     // Read every reactive dependency so the layer updates when the active view/focus changes.
     view()
-    mainFocus()
     createFocus()
     renameID()
     busy()
@@ -1032,7 +962,7 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       bind("ctrl+n", "New session"),
       bind("ctrl+r", "Rename new session"),
       bind("ctrl+d", "Delete new session"),
-      bind("ctrl+enter", "Send message"),
+      bind("ctrl+enter", "Insert target session IDs"),
       bind("return", "Act"),
       bind("up", "Move up"),
       bind("down", "Move down"),
@@ -1057,7 +987,7 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       if (type === "session.deleted") {
         const id = (details as any)?.data?.sessionID
         if (id === originID) {
-          context.ui.toast.show({ title: "Send message", message: "The source session was deleted.", variant: "warning" })
+          context.ui.toast.show({ title: "Target sessions", message: "The source session was deleted.", variant: "warning" })
           dialog.clear()
           return
         }
@@ -1105,7 +1035,7 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       <box flexDirection="row" justifyContent="space-between">
         <text attributes={TextAttributes.BOLD} fg={textColor}>
           {view() === "main"
-            ? "Send message to sessions"
+            ? "Select target sessions"
             : view() === "create"
               ? "New session"
               : view() === "directory"
@@ -1118,41 +1048,14 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
       </box>
 
       <Show when={view() === "main"}>
-        <box flexDirection="column" gap={0}>
-          <text fg={mutedColor}>Message</text>
-          <box width="100%" backgroundColor={formBackground}>
-            <textarea
-              ref={(value: TextareaRenderable) => setMessageTarget(value)}
-              width="100%"
-              height={4}
-              initialValue={messageText()}
-              wrapMode="word"
-              onContentChange={() => {
-                const input = messageTarget()
-                if (input && !input.isDestroyed) setMessageText(input.plainText)
-              }}
-              placeholder="Write a message for the selected sessions…"
-              placeholderColor={mutedColor}
-              backgroundColor={formBackground}
-              focusedBackgroundColor={focusedBackground}
-              textColor={theme.text?.formfield?.base ?? textColor}
-              focusedTextColor={theme.text?.formfield?.focused ?? textColor}
-              cursorColor={textColor}
-            />
-          </box>
-        </box>
-
         <box flexDirection="row" gap={1} alignItems="center">
           <text fg={mutedColor}>Sessions</text>
           <input
             ref={(value: InputRenderable) => setFilterTarget(value)}
             flexGrow={1}
             value={filter()}
-            onInput={(value) => {
-              disarmDelete()
-              setFilter(value)
-            }}
-            placeholder="Filter by title, directory, or session ID…"
+            onInput={(value) => changeFilter(value)}
+            placeholder="Filter target sessions by title, directory, or session ID…"
             placeholderColor={mutedColor}
             backgroundColor={formBackground}
             focusedBackgroundColor={focusedBackground}
@@ -1388,6 +1291,11 @@ export function SendMessageDialog(props: { context: Context; originSessionID: st
           paddingLeft={1}
           paddingRight={1}
           backgroundColor={isHighlighted() ? highlightBackground : undefined}
+          onMouseUp={(event: { button?: number }) => {
+            if (event?.button !== 0 || busy() || renameID()) return
+            disarmDelete()
+            setHighlightedID(session.id)
+          }}
         >
           <text fg={isChecked() ? successColor : mutedColor} flexShrink={0}>{isChecked() ? "[x]" : "[ ]"}</text>
           <text fg={session.status === "running" ? successColor : mutedColor} flexShrink={0}>{session.status === "running" ? "●" : "○"}</text>

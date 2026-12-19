@@ -82,14 +82,16 @@ Agent 会用 `list_online_sessions` 找到目标，再用 `send_message_across_s
 
 `list_online_sessions` 每页最多返回 20 个根 peer session，不包含子 agent 会话；列表更大时传 `offset` 翻页，结果 metadata 包含 `total` 和下一页 offset。列表由事件维护的内存目录提供，工具执行期间不会查询会话数据库。
 
-### TUI 发消息弹层
+### TUI 目标会话选择器
 
-在会话里输入 `/send-msg-across-to-session` 打开跨会话消息弹层。TUI 入口由本插件自己提供；接入 Unicorn 时与 `features.sendMessageAcrossSessions` 同开关。
+在会话里按 `Ctrl+Shift+S` 或输入 `/send-msg-across-to-session` 打开目标会话选择器。TUI 入口属于本插件；接入 Unicorn 时与 `features.sendMessageAcrossSessions` 同开关。选择器本身不编辑或发送消息，只把目标 ID 插入当前 Agent 输入框，由你继续补充请求内容。
 
-- 顶部输入多行消息，下方按最后更新时间倒序显示其他根会话，可筛选、多选。`Ctrl+Enter` 逐个通过现有 `send_message_across_sessions` 工具发送（`steer`，不请求回复）。全部成功才关闭；部分失败保留弹层和已选失败项，只重试失败目标。
+- 可按标题、目录或会话 ID 筛选跨目录根会话；每次筛选词变化都会选中并滚动到当前第一条可见结果。`↑/↓` 移动高亮；鼠标点击某一行只把高亮移到该行，不会直接勾选/反选；`Enter` 勾选/反选高亮目标；已被筛选项隐藏的已选 ID 仍保留选中。
+- `Ctrl+Enter` 关闭选择器，并在当前输入框光标处插入 `Target Session ID(s): <id1>, <id2>\n---\n`，保留已有草稿，插入后光标位于最后的换行之后。至少选择一个会话；ID 按列表显示顺序输出：NEW 区优先，其后按最后更新时间倒序。在提交当前输入框之前不会发送任何消息。
 - `Ctrl+N` 新建真实会话：标题必填；工作目录和模型是可搜索单选，默认当前目录与当前模型。目录优先展示最近 10 个不同目录，输入时搜索全部历史目录路径和会话标题；模型列表、排序与模糊搜索对齐官方 `/models`。
-- 本次创建的新会话置顶在 `NEW` 区、标记 `new` 并自动勾选。`Ctrl+R` 行内重命名，`Ctrl+D` 连续两次确认后真实删除。发送成功后离开 NEW 区并成为普通会话，不能再重命名或删除。`new` 与删除/改名权只存在于本次弹层。
-- 所有视图都在同一个弹层内切换：`Tab/Shift+Tab` 移动焦点，`Enter` 确认或勾选，`Esc` 逐级返回。不绑定可打印字符快捷键。
+- 本次创建的新会话置顶在 `NEW` 区、标记 `new` 并自动勾选。`Ctrl+R` 行内重命名高亮的 NEW 会话，`Ctrl+D` 连续两次确认后真实删除。NEW 状态、改名和删除权仅保留到本次选择器关闭。
+- 所有视图都在同一个弹层内切换：`Tab` 在新建表单中移动焦点，`Enter` 确认或勾选，`Esc` 逐级返回。不绑定可打印字符快捷键。
+- `keybind` 默认为 `"ctrl+shift+s"`，可在独立插件顶层选项或 Unicorn 的 `sendMessageAcrossSessions` 选项里修改；设为 `false` 可关闭快捷键，仅保留斜杠命令和命令面板入口。
 
 ### 投递方式
 
@@ -110,4 +112,4 @@ Agent 会用 `list_online_sessions` 找到目标，再用 `send_message_across_s
 - **短期 storage 缓存会自动清理。** 读取权威列表时会删除失效的 `online-sessions/` 记录，已删除的 session 不会长期残留。
 - **这是给对等 session 用的，不是给主 Agent 和子 Agent 用的。** `list_online_sessions` 只列出根会话；父子任务请用 OpenCode 内置的 subagent。
 - **目标收到的是普通用户消息。** 没有隐藏通道；这条消息会成为对方对话的一部分。
-- **不需要配置。** 加载后直接让 Agent 去问。
+- **无需配置即可使用。** 选择器快捷键与工具策略均有默认值；只有需要时才调整可选的 `keybind` 和 `disabledTools`。

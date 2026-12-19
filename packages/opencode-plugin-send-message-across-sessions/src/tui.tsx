@@ -5,6 +5,7 @@ import { SendMessageDialog } from "./tui-dialog.js"
 
 export const COMMAND_ID = "max10240.send-message-across-sessions.compose"
 export const SLASH_COMMAND = "send-msg-across-to-session"
+export const DEFAULT_KEYBIND = "ctrl+shift+s"
 
 export default Plugin.define({
   id: "max10240.send-message-across-sessions.tui",
@@ -14,16 +15,17 @@ export default Plugin.define({
 })
 
 export function setupSendMessageTui(context: Context) {
+  const keybind = resolveKeybind(context.options)
   context.keymap.layer(() => ({
     mode: "global",
     priority: 10,
     commands: [
       {
         id: COMMAND_ID,
-        title: "Send message to sessions",
-        description: "Compose one message and send it to other OpenCode sessions",
+        title: "Select target sessions",
+        description: "Choose sessions and insert their IDs into the current prompt",
         group: "Session",
-        bind: false,
+        bind: keybind,
         palette: true,
         slash: { name: SLASH_COMMAND },
         run: () => {
@@ -33,9 +35,10 @@ export function setupSendMessageTui(context: Context) {
             return
           }
           const originSessionID = route.sessionID
+          const composer = context.renderer.currentFocusedEditor
           const token = crypto.randomUUID()
           context.ui.dialog.show(
-            () => <SendMessageDialog context={context} originSessionID={originSessionID} token={token} />,
+            () => <SendMessageDialog context={context} originSessionID={originSessionID} token={token} composer={composer} />,
             () => {
               try {
                 const client = context.client.rpc(SendMessageAcrossRpc) as any
@@ -48,6 +51,12 @@ export function setupSendMessageTui(context: Context) {
     ],
   }))
   return () => {}
+}
+
+function resolveKeybind(options: Readonly<Record<string, any>>) {
+  const value = options?.keybind
+  if (value === false) return false
+  return typeof value === "string" && value.trim() ? value.trim() : DEFAULT_KEYBIND
 }
 
 export { describeRpcError }

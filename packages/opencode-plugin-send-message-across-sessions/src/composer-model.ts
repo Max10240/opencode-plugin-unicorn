@@ -7,8 +7,13 @@ export interface PickableSession {
   readonly updatedAt: number
 }
 
-export function sortByUpdated(sessions: readonly PickableSession[]): PickableSession[] {
+export function sortByUpdated<T extends PickableSession>(sessions: readonly T[]): T[] {
   return [...sessions].sort(compareUpdated)
+}
+
+/** Template inserted into the current Agent prompt for the selected session IDs. */
+export function buildTargetSessionTemplate(ids: readonly string[]): string {
+  return `Target Session ID(s): ${ids.join(", ")}\n---\n`
 }
 
 function compareUpdated(left: PickableSession, right: PickableSession): number {
