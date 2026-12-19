@@ -6,21 +6,12 @@ beforeEach(() => resetSessionDirectoryForTests())
 
 type Recorded = Record<string, (raw: any, request?: any) => Promise<any>>
 
-function makeHarness(options: { sendOk?: boolean; sendThrows?: boolean; createThrows?: boolean; removeThrows?: boolean; updateThrows?: boolean } = {}) {
+function makeHarness(options: { createThrows?: boolean; removeThrows?: boolean; updateThrows?: boolean } = {}) {
   let sequence = 0
   let nextTime = 10_000
-  const calls = { create: [] as any[], update: [] as any[], remove: [] as any[], tool: [] as any[] }
+  const calls = { create: [] as any[], update: [] as any[], remove: [] as any[] }
   const sessions = new Map<string, any>()
   const handlers: Recorded = {}
-  const tool = {
-    name: "send_message_across_sessions",
-    async execute(input: any, toolContext: any) {
-      calls.tool.push({ input, toolContext })
-      if (options.sendThrows) throw new Error("transport down")
-      if (options.sendOk === false) return { content: "Message delivery failed; target session unavailable.", metadata: { sent: false } }
-      return { content: "Message sent.", metadata: { sent: true, target_session_id: input.target_session_id, length: String(input.message).length } }
-    },
-  }
   const context = {
     event: { subscribe: async function* () {} },
     storage: { scan: async () => ({ entries: [] }), set: async () => {}, remove: async () => {} },
@@ -49,7 +40,6 @@ function makeHarness(options: { sendOk?: boolean; sendThrows?: boolean; createTh
         if (!sessions.delete(payload.sessionID)) throw new Error("not found")
       },
     },
-    tool: { async list() { return [tool] } },
     rpc: {
       async register(_definition: any, registered: Recorded) {
         Object.assign(handlers, registered)
@@ -57,7 +47,7 @@ function makeHarness(options: { sendOk?: boolean; sendThrows?: boolean; createTh
       },
     },
   }
-  return { context, handlers, calls, sessions, tool }
+  return { context, handlers, calls, sessions }
 }
 
 async function setup(options: Parameters<typeof makeHarness>[0] = {}) {
@@ -163,48 +153,6 @@ test("delete failure leaves the new session in the directory", async () => {
     expect(await handlers.removeSession({ dialog: "d1", sessionID: created.session.id })).toMatchObject({ ok: false, error: "delete rejected" })
     expect((await handlers.snapshot({})).sessions).toHaveLength(1)
   } finally { await control.dispose() }
-})
-
-test("send calls the existing registered tool once with steer/no reply and releases the new status only after success", async () => {
-  const harness = await setup()
-  try {
-    const created = await harness.handlers.createSession({ dialog: "d1", title: "Draft", directory: "/work/api" })
-    const id = created.session.id
-    expect(await harness.handlers.sendMessage({ dialog: "d1", senderID: "ses_origin", targetID: id, message: "hello across" })).toEqual({ ok: true })
-    expect(harness.calls.tool).toHaveLength(1)
-    expect(harness.calls.tool[0].input).toEqual({ target_session_id: id, message: "hello across", need_reply: false, delivery: "steer" })
-    expect(harness.calls.tool[0].toolContext.sessionID).toBe("ses_origin")
-    // Sent NEW sessions still exist as ordinary sessions, but can no longer be renamed or deleted from this dialog.
-    expect((await harness.handlers.snapshot({})).sessions.map((session: any) => session.id)).toEqual([id])
-    expect((await harness.handlers.renameSession({ dialog: "d1", sessionID: id, title: "After send" })).ok).toBe(false)
-    expect((await harness.handlers.removeSession({ dialog: "d1", sessionID: id })).ok).toBe(false)
-    expect(harness.calls.update).toHaveLength(0)
-    expect(harness.calls.remove).toHaveLength(0)
-  } finally { await harness.control.dispose() }
-})
-
-test("failed send keeps the new session renameable, deletable, and retryable", async () => {
-  const harness = await setup({ sendOk: false })
-  try {
-    const created = await harness.handlers.createSession({ dialog: "d1", title: "Draft", directory: "/work/api" })
-    const id = created.session.id
-    const result = await harness.handlers.sendMessage({ dialog: "d1", senderID: "ses_origin", targetID: id, message: "hello" })
-    expect(result.ok).toBe(false)
-    expect(result.error).toContain("Message delivery failed")
-    expect(await harness.handlers.renameSession({ dialog: "d1", sessionID: id, title: "Still New" })).toEqual({ ok: true, title: "Still New" })
-    expect(await harness.handlers.removeSession({ dialog: "d1", sessionID: id })).toEqual({ ok: true })
-  } finally { await harness.control.dispose() }
-})
-
-test("send failures from thrown errors and empty messages are reported without releasing the session", async () => {
-  const thrown = await setup({ sendThrows: true })
-  try {
-    const created = await thrown.handlers.createSession({ dialog: "d1", title: "Draft", directory: "/work/api" })
-    expect(await thrown.handlers.sendMessage({ dialog: "d1", senderID: "ses_origin", targetID: created.session.id, message: "hello" })).toMatchObject({ ok: false, error: "transport down" })
-    expect(await thrown.handlers.sendMessage({ dialog: "d1", senderID: "ses_origin", targetID: created.session.id, message: "   " })).toMatchObject({ ok: false })
-    expect(thrown.calls.tool).toHaveLength(1)
-    expect((await thrown.handlers.renameSession({ dialog: "d1", sessionID: created.session.id, title: "Still renameable" })).ok).toBe(true)
-  } finally { await thrown.control.dispose() }
 })
 
 test("releasing a dialog clears ownership so stale IDs cannot be managed later", async () => {

@@ -114,20 +114,6 @@ export const SendMessageAcrossRpc = Rpc.define({
       },
       output: actionResult,
     },
-    sendMessage: {
-      input: {
-        type: "object",
-        properties: {
-          dialog: { type: "string" },
-          senderID: { type: "string" },
-          targetID: { type: "string" },
-          message: { type: "string" },
-        },
-        required: ["dialog", "senderID", "targetID", "message"],
-        additionalProperties: false,
-      },
-      output: actionResult,
-    },
     releaseDialog: {
       input: dialogInput,
       output: {

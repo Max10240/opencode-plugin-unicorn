@@ -8,12 +8,9 @@ import {
   type RootSessionSnapshot,
 } from "./session-directory.js"
 
-const SEND_TOOL = "send_message_across_sessions"
 const MAX_DIALOG_ID = 200
 
-type ControlContext = Pick<Context, "event" | "session" | "storage" | "tool" | "rpc">
-
-type OwnershipState = "new" | "sent"
+type ControlContext = Pick<Context, "event" | "session" | "storage" | "rpc">
 
 type CreateInput = {
   readonly dialog: string
@@ -25,13 +22,6 @@ type CreateInput = {
 
 type SessionActionInput = { readonly dialog: string; readonly sessionID: string }
 type RenameInput = SessionActionInput & { readonly title: string }
-type SendInput = {
-  readonly dialog: string
-  readonly senderID: string
-  readonly targetID: string
-  readonly message: string
-}
-
 function failure(error: unknown, fallback: string): ActionResult {
   return { ok: false, error: describeRpcError(error, fallback) }
 }
@@ -64,7 +54,7 @@ function snapshotFromRecord(session: RootSessionSnapshot): DirectorySession {
  */
 export async function registerSendMessageControl(context: ControlContext) {
   if (!context.rpc) return undefined
-  const owned = new Map<string, Map<string, OwnershipState>>()
+  const owned = new Map<string, Set<string>>()
 
   const ownedBy = (dialog: string) => {
     if (!validDialogID(dialog)) return undefined
@@ -124,10 +114,10 @@ export async function registerSendMessageControl(context: ControlContext) {
         })
         let entries = owned.get(input.dialog)
         if (!entries) {
-          entries = new Map()
+          entries = new Set()
           owned.set(input.dialog, entries)
         }
-        entries.set(record.id, "new")
+        entries.add(record.id)
         return { ok: true, session: snapshotFromRecord(record) }
       } catch (error) {
         return failure(error, "Could not create the session")
@@ -138,7 +128,7 @@ export async function registerSendMessageControl(context: ControlContext) {
       try {
         const input = raw as RenameInput
         const entries = ownedBy(input?.dialog)
-        if (!entries || entries.get(input.sessionID) !== "new") {
+        if (!entries?.has(input.sessionID)) {
           return failure("Only new sessions created in this dialog can be renamed", "This session can no longer be renamed")
         }
         const title = cleanTitle(input.title)
@@ -155,49 +145,13 @@ export async function registerSendMessageControl(context: ControlContext) {
       try {
         const input = raw as SessionActionInput
         const entries = ownedBy(input?.dialog)
-        const state = entries?.get(input.sessionID)
-        if (state === "sent") return failure("This session has already received a message and can no longer be deleted here", "This session can no longer be deleted")
-        if (state !== "new") return failure("Only new sessions created in this dialog can be deleted", "This session cannot be deleted here")
+        if (!entries?.has(input.sessionID)) return failure("Only new sessions created in this dialog can be deleted", "This session cannot be deleted here")
         await (context.session as any).remove({ sessionID: input.sessionID })
-        entries?.delete(input.sessionID)
+        entries.delete(input.sessionID)
         forgetSessionRecord(input.sessionID)
         return { ok: true }
       } catch (error) {
         return failure(error, "This session could not be deleted")
-      }
-    },
-
-    sendMessage: async (raw) => {
-      const input = raw as SendInput
-      try {
-        if (typeof input?.message !== "string" || input.message.trim().length === 0) {
-          return failure("Message is required", "Message delivery failed")
-        }
-        const tools = typeof (context.tool as any).list === "function" ? await (context.tool as any).list() : []
-        const tool = Array.isArray(tools) ? tools.find((item: any) => item?.name === SEND_TOOL || item?.id === SEND_TOOL) : undefined
-        if (!tool || typeof tool.execute !== "function") {
-          return failure("send_message_across_sessions is unavailable", "Message delivery failed")
-        }
-        const result = await tool.execute(
-          { target_session_id: input.targetID, message: input.message, need_reply: false, delivery: "steer" },
-          {
-            sessionID: input.senderID,
-            agent: "build",
-            messageID: "msg_ui",
-            id: "call_ui",
-            signal: new AbortController().signal,
-            progress: async () => {},
-          },
-        )
-        if (result?.metadata?.sent !== true) {
-          const detail = typeof result?.content === "string" ? result.content.split("\n")[0] : ""
-          return failure(detail || "Message delivery failed", "Message delivery failed")
-        }
-        const entries = ownedBy(input.dialog)
-        if (entries?.get(input.targetID) === "new") entries.set(input.targetID, "sent")
-        return { ok: true }
-      } catch (error) {
-        return failure(error, "Message delivery failed")
       }
     },
 

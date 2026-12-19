@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   buildDirectoryCatalog,
   buildModelOptions,
+  buildTargetSessionTemplate,
   filterSessions,
   fuzzyScore,
   modelKey,
@@ -110,4 +111,11 @@ test("aligns model ordering, excludes deprecated models, and searches model/prov
   expect(modelKey("openai", "gpt")).toBe("openai/gpt")
   expect(fuzzyScore("Claude Sonnet", "csn")).toBeDefined()
   expect(fuzzyScore("Claude Sonnet", "zzz")).toBeUndefined()
+})
+
+test("builds the exact target-session template with IDs on one line and room to edit", () => {
+  expect(buildTargetSessionTemplate(["ses_b"])).toBe("Target Session ID(s): ses_b\n---\n")
+  expect(buildTargetSessionTemplate(["ses_new_1", "ses_b", "ses_a"])).toBe(
+    "Target Session ID(s): ses_new_1, ses_b, ses_a\n---\n",
+  )
 })

@@ -90,14 +90,16 @@ it does not know which session you mean, it returns the list and asks you to cho
 page through larger lists; the result metadata includes `total` and the next offset. The list is served from an
 event-maintained directory, so the tool never queries the session database while a turn is running.
 
-### TUI composer
+### TUI target-session selector
 
-Run `/send-msg-across-to-session` in a session to open the Send Message Across Sessions composer. The TUI entry is provided by this same plugin; with Unicorn it follows `features.sendMessageAcrossSessions`.
+Press `Ctrl+Shift+S` or run `/send-msg-across-to-session` in a session to open the target-session selector. The TUI entry belongs to this plugin; with Unicorn it follows `features.sendMessageAcrossSessions`. The selector does not compose or send messages itself — it inserts target IDs into the current Agent prompt so you can finish writing the request.
 
-- Type a multiline message, filter root sessions across working directories, and press `Ctrl+Enter` to send to every checked session. Each target goes through the `send_message_across_sessions` tool with `steer` and no reply request.
-- Press `Ctrl+N` to create a real session. Title is required; directory and model are searchable single-select fields defaulting to the current session's choices. Recent directories are listed first, and typing searches every historical directory path and session title. Model options follow the official `/models` catalog and search.
-- Newly created sessions are pinned under `NEW` and checked automatically. `Ctrl+R` renames the highlighted NEW session inline. Press `Ctrl+D` twice to delete it. A session that has received a message successfully becomes an ordinary session and can no longer be renamed or deleted from the composer.
-- The composer is one dialog: creation, directory, model, and rename views switch inside it. `Tab` moves focus, `Enter` confirms/toggles, and `Esc` goes back. Printable shortcuts are never bound.
+- Filter root sessions across working directories. Every filter edit selects and scrolls to the first visible result. `↑/↓` move the highlight, clicking a row with the mouse moves the highlight to that row without toggling it, `Enter` toggles the highlighted target, and selected IDs stay selected when hidden by a filter.
+- `Ctrl+Enter` closes the selector and inserts `Target Session ID(s): <id1>, <id2>\n---\n` at the current prompt cursor, keeping existing draft text and leaving the cursor after the final newline. At least one session is required. IDs follow displayed list order: NEW sessions first, then newest-updated first. Nothing is sent until you submit the prompt.
+- `Ctrl+N` creates a real session. Title is required; directory and model are searchable single-select fields defaulting to the current session's choices. Recent directories are listed first, and typing searches every historical directory path and session title. Model options follow the official `/models` catalog and search.
+- Newly created sessions are pinned under `NEW`, marked `new`, and checked automatically. `Ctrl+R` renames the highlighted NEW session inline; `Ctrl+D` twice deletes it. NEW status, rename, and delete rights last only until this selector instance closes.
+- The selector is one dialog: creation, directory, model, and rename views switch inside it. `Tab` moves focus in the creation form, `Enter` confirms/toggles, and `Esc` goes back. Printable shortcuts are never bound.
+- `keybind` defaults to `"ctrl+shift+s"`. Set `keybind` in the standalone plugin options or inside Unicorn's `sendMessageAcrossSessions` options to change it; set `false` to keep only the slash command and command palette entry.
 
 ### Delivery modes
 
@@ -122,4 +124,4 @@ request at the end of the message that names the tool and arguments needed to re
 - **This is for peer sessions, not parent and subagent.** `list_online_sessions` lists only root sessions; parent-child work should use OpenCode's built-in subagent tool.
 - **The receiving session sees a normal user message.** There is no hidden side channel; the message becomes part of
   that session's conversation.
-- **No configuration is required.** Load it and ask.
+- **Works without configuration.** The selector shortcut and tool policies have defaults; adjust optional `keybind` and `disabledTools` only if needed.
