@@ -175,13 +175,18 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
           }
         },
         setBodyModel: async (raw, request) => {
-          const input = raw as { sessionID?: unknown; providerID?: unknown; modelID?: unknown }
+          const input = raw as { sessionID?: unknown; providerID?: unknown; modelID?: unknown; variant?: unknown }
           if (
             typeof input?.sessionID !== "string" || !input.sessionID ||
             typeof input.providerID !== "string" || !input.providerID ||
-            typeof input.modelID !== "string" || !input.modelID
+            typeof input.modelID !== "string" || !input.modelID ||
+            (input.variant !== undefined && typeof input.variant !== "string")
           ) return request.error("invalid", "Invalid Body model selection", {})
-          const choice: ModelRef = { providerID: input.providerID, modelID: input.modelID }
+          const choice: ModelRef = {
+            providerID: input.providerID,
+            modelID: input.modelID,
+            ...(typeof input.variant === "string" && input.variant ? { variant: input.variant } : {}),
+          }
           try {
             await service.setBodyModel(input.sessionID, choice)
             return { choice }

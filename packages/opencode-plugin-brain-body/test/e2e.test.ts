@@ -159,7 +159,8 @@ test("Brain directs a lazily-created default Body, reads only shared files, hide
     }, "Body session appears in the project")
     const bodyID = ids.find((id) => id !== brainID)!
     expect(ids).toHaveLength(2)
-    const bodyInfo = await api<{ data: { model?: { providerID?: string; id?: string }; metadata?: Record<string, unknown> } }>(e2e, `/api/session/${bodyID}`)
+    const bodyInfo = await api<{ data: { title?: string; model?: { providerID?: string; id?: string }; metadata?: Record<string, unknown> } }>(e2e, `/api/session/${bodyID}`)
+    expect(bodyInfo.data.title).toBe("Body for " + brainID)
     expect(bodyInfo.data.model).toMatchObject({ providerID: "openai", id: "gpt-5.6-luna" })
     expect(bodyInfo.data.metadata?.cmuxNotify).toBe("muted")
 
@@ -480,6 +481,7 @@ test("Body model choice applies before creation and switches the existing Body",
     pluginPackage: path.resolve(import.meta.dir, ".."),
     configure(config) {
       config.model = "openai/gpt-5.6-luna"
+      config.providers.openai.models["gpt-5.6-luna"].variants = [{ id: "low" }, { id: "high" }]
       config.providers.openai.models["gpt-5.6-sol"] = { ...config.providers.openai.models["gpt-5.6-luna"] }
     },
   })
@@ -511,6 +513,29 @@ test("Body model choice applies before creation and switches the existing Body",
     const switched = await brainRpc<{ choice: { providerID: string; modelID: string } }>(e2e, "setBodyModel", { sessionID: brainID, providerID: "openai", modelID: "gpt-5.6-luna" })
     expect(switched.choice).toEqual({ providerID: "openai", modelID: "gpt-5.6-luna" })
     await waitFor(async () => (await sessionModelID(e2e, bodyID)) === "gpt-5.6-luna", "existing Body switched to luna")
+
+    await brainRpc(e2e, "setBodyModel", { sessionID: brainID, providerID: "openai", modelID: "gpt-5.6-luna", variant: "high" })
+    await waitFor(async () => {
+      const info = await api<{ data: { model?: { variant?: string } } }>(e2e, "/api/session/" + bodyID)
+      return info.data.model?.variant === "high"
+    }, "existing Body switched to high variant")
+
+    // A different Brain inherits the globally remembered model + variant for its new Body.
+    addTurnFixtures(e2e, "MODEL_TURN_2", "MODEL_TASK_2", "MODEL_REPORT_2")
+    const created2 = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "Model Brain 2",
+      agent: BRAIN_AGENT_ID,
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+    await prompt(e2e, created2.data.id, "MODEL_TURN_2")
+    await waitFor(async () => e2e.proxy.mock.getRequests().some((entry) => JSON.stringify(entry.body).includes("MODEL_REPORT_2")), "second Brain Body report")
+    const ids2 = await sessionIDs(e2e)
+    expect(ids2).toHaveLength(4)
+    const body2ID = ids2.find((id) => id !== brainID && id !== created2.data.id && id !== bodyID)!
+    const info2 = await api<{ data: { title?: string; model?: { providerID?: string; id?: string; variant?: string } } }>(e2e, "/api/session/" + body2ID)
+    expect(info2.data.title).toBe("Body for " + created2.data.id)
+    expect(info2.data.model).toMatchObject({ providerID: "openai", id: "gpt-5.6-luna", variant: "high" })
   } finally {
     await e2e.close()
   }

@@ -2,7 +2,11 @@ import { Rpc } from "@opencode/plugin/rpc"
 
 const modelRef = {
   type: "object",
-  properties: { providerID: { type: "string" }, modelID: { type: "string" } },
+  properties: {
+    providerID: { type: "string" },
+    modelID: { type: "string" },
+    variant: { type: "string" },
+  },
   required: ["providerID", "modelID"],
   additionalProperties: false,
 } as const
@@ -26,11 +30,12 @@ export const BrainBodyRpc = Rpc.define({
         type: "object",
         properties: {
           choice: modelRefOrNull,
+          lastChoice: modelRefOrNull,
           bodyModel: modelRefOrNull,
           defaultModel: modelRefOrNull,
           staleRecoveredAt: { anyOf: [{ type: "number" }, { type: "null" }] },
         },
-        required: ["choice", "bodyModel", "defaultModel", "staleRecoveredAt"],
+        required: ["choice", "lastChoice", "bodyModel", "defaultModel", "staleRecoveredAt"],
         additionalProperties: false,
       },
       errors: { invalid },
@@ -42,6 +47,7 @@ export const BrainBodyRpc = Rpc.define({
           sessionID: { type: "string" },
           providerID: { type: "string" },
           modelID: { type: "string" },
+          variant: { type: "string" },
         },
         required: ["sessionID", "providerID", "modelID"],
         additionalProperties: false,

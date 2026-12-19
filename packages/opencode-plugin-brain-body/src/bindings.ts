@@ -1,5 +1,5 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS, formatBodyReport, formatBrainTask, type ModelRef } from "./protocol.js"
+import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS, formatBodyReport, formatBrainTask, modelVariantIDs, type ModelRef } from "./protocol.js"
 import { createShareKey, ensureSharedDirectory, removeSharedDirectory, sharedDirectoryPath } from "./shared-directory.js"
 
 export interface BrainBodyBinding {
@@ -15,6 +15,7 @@ const STORAGE_PREFIX = "brain-body/binding/"
 const BRAIN_KEY_PREFIX = `${STORAGE_PREFIX}brain/`
 const BODY_KEY_PREFIX = `${STORAGE_PREFIX}body/`
 const MODEL_CHOICE_KEY_PREFIX = "brain-body/model-choice/"
+const LAST_MODEL_CHOICE_KEY = "brain-body/model-choice-last"
 const STALE_RECOVERY_KEY_PREFIX = "brain-body/stale-recovery/"
 
 type StorageContext = Pick<Context, "storage" | "session" | "location">
@@ -47,15 +48,20 @@ export function parseBinding(value: unknown): BrainBodyBinding | undefined {
 
 export function parseModelChoice(value: unknown): ModelRef | undefined {
   if (!isRecord(value)) return undefined
-  const { providerID, modelID } = value
+  const { providerID, modelID, variant } = value
   if (typeof providerID !== "string" || !providerID || typeof modelID !== "string" || !modelID) return undefined
-  return { providerID, modelID }
+  return {
+    providerID,
+    modelID,
+    ...(typeof variant === "string" && variant ? { variant } : {}),
+  }
 }
 
 export class BrainBodyStore {
   private readonly byBrain = new Map<string, BrainBodyBinding>()
   private readonly byBody = new Map<string, BrainBodyBinding>()
   private readonly modelChoices = new Map<string, ModelRef>()
+  private lastModelChoice: ModelRef | undefined
   private readonly staleRecoveries = new Map<string, number>()
 
   constructor(private readonly context: StorageContext) {}
@@ -86,6 +92,15 @@ export class BrainBodyStore {
     await this.context.storage.remove(`${MODEL_CHOICE_KEY_PREFIX}${sessionID}`).catch(() => undefined)
   }
 
+  getLastModelChoice(): ModelRef | undefined {
+    return this.lastModelChoice
+  }
+
+  async setLastModelChoice(ref: ModelRef): Promise<void> {
+    await this.context.storage.set(LAST_MODEL_CHOICE_KEY, ref as never)
+    this.lastModelChoice = ref
+  }
+
   getStaleRecovery(sessionID: string): number | null {
     return this.staleRecoveries.get(sessionID) ?? null
   }
@@ -104,7 +119,7 @@ export class BrainBodyStore {
   async hydrate(): Promise<void> {
     const scan = (this.context.storage as unknown as { scan?: (input: { prefix: string; limit: number; after?: string }) => Promise<{ entries?: Array<{ key: string; value: unknown }>; next?: string }> } | undefined)?.scan
     if (typeof scan !== "function") return
-    for (const prefix of [STORAGE_PREFIX, MODEL_CHOICE_KEY_PREFIX, STALE_RECOVERY_KEY_PREFIX]) {
+    for (const prefix of [STORAGE_PREFIX, MODEL_CHOICE_KEY_PREFIX, STALE_RECOVERY_KEY_PREFIX, LAST_MODEL_CHOICE_KEY]) {
       let after: string | undefined
       const seen = new Set<string>()
       for (let pageIndex = 0; pageIndex < 200; pageIndex += 1) {
@@ -118,6 +133,11 @@ export class BrainBodyStore {
             const choice = parseModelChoice(entry.value)
             const sessionID = entry.key.slice(MODEL_CHOICE_KEY_PREFIX.length)
             if (choice && sessionID) this.modelChoices.set(sessionID, choice)
+            continue
+          }
+          if (entry.key === LAST_MODEL_CHOICE_KEY) {
+            const choice = parseModelChoice(entry.value)
+            if (choice) this.lastModelChoice = choice
             continue
           }
           if (entry.key.startsWith(STALE_RECOVERY_KEY_PREFIX)) {
@@ -221,31 +241,57 @@ export class BrainBodyService {
    * configured global default. Throws ASK_BODY_NO_DEFAULT_MODEL when neither exists;
    * callers surface that only when a task actually needs a new Body.
    */
-  private creationModel(brainSessionID: string): { providerID: string; id: string } {
-    const choice = this.store.getModelChoice(brainSessionID)
-    if (choice) return { providerID: choice.providerID, id: choice.modelID }
+  private creationModel(brainSessionID: string): { providerID: string; id: string; variant?: string } {
+    const choice = this.store.getModelChoice(brainSessionID) ?? this.store.getLastModelChoice()
+    if (choice) {
+      return {
+        providerID: choice.providerID,
+        id: choice.modelID,
+        ...(choice.variant ? { variant: choice.variant } : {}),
+      }
+    }
     const configured = this.configuredDefaultModel?.()
-    if (configured) return { providerID: configured.providerID, id: configured.modelID }
+    if (configured) {
+      return {
+        providerID: configured.providerID,
+        id: configured.modelID,
+        ...(configured.variant ? { variant: configured.variant } : {}),
+      }
+    }
     throw new Error(ASK_BODY_NO_DEFAULT_MODEL)
   }
 
   async setBodyModel(brainSessionID: string, ref: ModelRef): Promise<void> {
+    if (ref.variant) {
+      const list = (this.context.model as any)?.list
+      if (typeof list === "function") {
+        const listed = await list.call(this.context.model, { location: { directory: this.context.location.directory } }).catch(() => undefined)
+        const models: any[] = Array.isArray(listed?.data) ? listed.data : Array.isArray(listed) ? listed : []
+        const model = models.find((entry) => entry?.providerID === ref.providerID && (entry?.id ?? entry?.modelID) === ref.modelID)
+        if (model && !modelVariantIDs(model).includes(ref.variant)) {
+          throw new Error("Unknown variant " + ref.variant + " for " + ref.providerID + "/" + ref.modelID)
+        }
+      }
+    }
     await this.store.setModelChoice(brainSessionID, ref)
+    await this.store.setLastModelChoice(ref)
     const binding = this.store.getByBrain(brainSessionID)
     if (!binding) return
     await (this.context.session as any).switchModel?.({
       sessionID: binding.bodySessionID,
-      model: { providerID: ref.providerID, id: ref.modelID },
+      model: { providerID: ref.providerID, id: ref.modelID, ...(ref.variant ? { variant: ref.variant } : {}) },
     })
   }
 
   async modelState(brainSessionID: string): Promise<{
     choice: ModelRef | null
+    lastChoice: ModelRef | null
     bodyModel: ModelRef | null
     defaultModel: ModelRef | null
     staleRecoveredAt: number | null
   }> {
     const choice = this.store.getModelChoice(brainSessionID) ?? null
+    const lastChoice = this.store.getLastModelChoice() ?? null
     const configured = this.configuredDefaultModel?.() ?? null
     let bodyModel: ModelRef | null = null
     const binding = this.store.getByBrain(brainSessionID)
@@ -254,13 +300,17 @@ export class BrainBodyService {
         const info: any = await this.context.session.get({ sessionID: binding.bodySessionID as never })
         const model = info?.model
         if (model && typeof model.providerID === "string" && typeof (model.id ?? model.modelID) === "string") {
-          bodyModel = { providerID: model.providerID, modelID: model.id ?? model.modelID }
+          bodyModel = {
+            providerID: model.providerID,
+            modelID: model.id ?? model.modelID,
+            ...(typeof model.variant === "string" && model.variant ? { variant: model.variant } : {}),
+          }
         }
       } catch {
         bodyModel = null
       }
     }
-    return { choice, bodyModel, defaultModel: configured, staleRecoveredAt: this.store.getStaleRecovery(brainSessionID) }
+    return { choice, lastChoice, bodyModel, defaultModel: configured, staleRecoveredAt: this.store.getStaleRecovery(brainSessionID) }
   }
 
   private async createBinding(brainSessionID: string): Promise<BrainBodyBinding> {
@@ -281,7 +331,7 @@ export class BrainBodyService {
     let bodySessionID: string
     try {
       const created = await (this.context.session as any).create({
-        title: "Body",
+        title: "Body for " + brainSessionID,
         location: { directory, ...(workspaceID === undefined ? {} : { workspaceID }) },
         permissions: BODY_SESSION_PERMISSIONS,
         metadata: BODY_SESSION_METADATA,

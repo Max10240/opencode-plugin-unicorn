@@ -17,7 +17,7 @@ test("Unicorn wires Brain / Body through its independent feature gate", async ()
           imageGen: false,
           notepad: false,
           showImg: false,
-          opencodeGoUsage: false,
+          sessionCost: false,
           sensitiveEncrypt: false,
           sensitiveProtection: false,
           infiniteLoop: false,

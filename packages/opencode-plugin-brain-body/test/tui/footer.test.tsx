@@ -13,7 +13,7 @@ type SlotClaim = {
 const THEME = { surface: () => ({ text: { muted: "#aaaaaa" } }) }
 const MODELS = [
   { id: "gpt-5.6-luna", providerID: "openai", name: "GPT-5.6 Luna" },
-  { id: "gpt-5.6-sol", providerID: "openai", name: "GPT-5.6 Sol" },
+  { id: "gpt-5.6-sol", providerID: "openai", name: "GPT-5.6 Sol", variants: [{ id: "low" }, { id: "high" }] },
 ]
 
 async function renderFooter() {
@@ -21,7 +21,7 @@ async function renderFooter() {
   const [slot, setSlot] = createSignal<SlotClaim>()
   const rpcCalls: any[] = []
   const toasts: any[] = []
-  let dialogOptions: any
+  const dialogCalls: any[] = []
   let cleanup: (() => void) | undefined
   const rpcState = {
     choice: null as null | { providerID: string; modelID: string },
@@ -37,7 +37,7 @@ async function renderFooter() {
     getBodyModelState: async () => ({ ...rpcState }),
     setBodyModel: async (input: any) => {
       rpcCalls.push(input)
-      rpcState.choice = { providerID: input.providerID, modelID: input.modelID }
+      rpcState.choice = { providerID: input.providerID, modelID: input.modelID, ...(input.variant ? { variant: input.variant } : {}) }
       return { choice: rpcState.choice }
     },
   }
@@ -63,8 +63,8 @@ async function renderFooter() {
       },
       dialog: {
         select: async (options: any) => {
-          dialogOptions = options
-          return "openai/gpt-5.6-sol"
+          dialogCalls.push(options)
+          return String(options.title).startsWith("Body variant") ? "high" : "openai/gpt-5.6-sol"
         },
       },
       toast: { show: (options: any) => toasts.push(options) },
@@ -96,7 +96,7 @@ async function renderFooter() {
     throw new Error(message + "\n" + app.captureCharFrame())
   }
 
-  return { app, cleanup: () => cleanup?.(), setSessionID, waitFor, rpcCalls, toasts, getDialogOptions: () => dialogOptions }
+  return { app, cleanup: () => cleanup?.(), setSessionID, waitFor, rpcCalls, toasts, getDialogOptions: () => dialogCalls[0], getVariantOptions: () => dialogCalls[1] }
 }
 
 test("footer shows the Body model only in Brain sessions and clicking it selects a model", async () => {
@@ -119,9 +119,12 @@ test("footer shows the Body model only in Brain sessions and clicking it selects
     expect(options.current).toBe("openai/gpt-5.6-luna")
     expect(options.options.map((option: any) => option.value)).toContain("openai/gpt-5.6-sol")
     await view.waitFor(() => view.rpcCalls.length === 1, "selection did not reach the server")
-    expect(view.rpcCalls[0]).toEqual({ sessionID: "brain-1", providerID: "openai", modelID: "gpt-5.6-sol" })
+    expect(view.rpcCalls[0]).toEqual({ sessionID: "brain-1", providerID: "openai", modelID: "gpt-5.6-sol", variant: "high" })
+    const variantOptions = view.getVariantOptions()
+    expect(variantOptions.title).toBe("Body variant — GPT-5.6 Sol")
+    expect(variantOptions.options.map((option: any) => option.value)).toEqual(["__default__", "low", "high"])
     await view.waitFor(() => view.toasts.some((toast: any) => toast.message === "Body model set to GPT-5.6 Sol"), "success toast was not shown")
-    await view.waitFor(() => view.app.captureCharFrame().includes("Body · GPT-5.6 Sol"), "footer did not update to the selected model")
+    await view.waitFor(() => view.app.captureCharFrame().includes("Body · GPT-5.6 Sol (high)"), "footer did not update to the selected model and variant")
   } finally {
     view.cleanup()
     await view.app.flush()
