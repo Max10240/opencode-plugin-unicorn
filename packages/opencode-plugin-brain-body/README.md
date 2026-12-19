@@ -92,6 +92,7 @@ the plugin never hardcodes a model or provider.
   directory; the next task lazily creates a fresh Body.
 - A forked Brain gets a new session ID, so it does not inherit the parent's Body; its first task creates its own.
 - The Body keeps normal work tools; only the overlapping cross-session messaging tools are hidden. Its sessions are marked `cmuxNotify: "muted"` so cmux completion/failure notifications stay with the Brain session, and the `question` tool is disabled — the Body asks Brain instead of the user.
+- The end-of-turn watchdog shares the cmux-notify controller: it reminds the Body to report only after the Body's execution truly ends with no pending input or watched background work, so queued follow-up turns do not trigger a premature reminder.
 - Sharing one OpenCode server is required for the Brain and Body to exchange messages.
 
 ## Development

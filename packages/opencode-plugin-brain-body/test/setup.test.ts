@@ -38,6 +38,8 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
   const readerCalls: any[] = []
   const createInputs: any[] = []
   const switchCalls: any[] = []
+  const events: any[] = []
+  const eventWaiters = new Set<() => void>()
   let rpcHandlers: any
   let brainBusy = false
   let creates = 0
@@ -125,11 +127,47 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
         return { dispose: async () => {} }
       },
     },
-    event: { subscribe: async function* () {} },
+    event: {
+      subscribe: async function* (options: { signal?: AbortSignal } = {}) {
+        while (!options.signal?.aborted) {
+          const next = events.shift()
+          if (next !== undefined) {
+            yield next
+            continue
+          }
+          await new Promise<void>((resolve) => {
+            eventWaiters.add(resolve)
+            options.signal?.addEventListener("abort", () => resolve(), { once: true })
+          })
+        }
+      },
+    },
   } as any
   const cleanup = await setupBrainBody(context)
   const hook = hooks.get("context")!
-  return { workspace, agents, tools, hooks, prompts, storageEntries, readerCalls, createInputs, switchCalls, context, cleanup, hook, getCreates: () => creates, getRpcHandlers: () => rpcHandlers, setBrainBusy: (value: boolean) => { brainBusy = value } }
+  return {
+    workspace,
+    agents,
+    tools,
+    hooks,
+    prompts,
+    storageEntries,
+    readerCalls,
+    createInputs,
+    switchCalls,
+    context,
+    cleanup,
+    hook,
+    getCreates: () => creates,
+    getRpcHandlers: () => rpcHandlers,
+    setBrainBusy: (value: boolean) => { brainBusy = value },
+    emitEvent: async (event: any) => {
+      events.push(event)
+      for (const wake of eventWaiters) wake()
+      eventWaiters.clear()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    },
+  }
 }
 
 test("registers the brain agent and filters tools and system prompt by session role", async () => {
@@ -355,6 +393,14 @@ async function flushPrompts(prompts: any[], count: number) {
   for (let attempt = 0; attempt < 200 && prompts.length < count; attempt += 1) await Bun.sleep(1)
 }
 
+async function executionSucceeded(h: Awaited<ReturnType<typeof harness>>, sessionID: string) {
+  await h.emitEvent({ type: "session.execution.succeeded", data: { sessionID } })
+}
+
+async function yieldEventLoop() {
+  await new Promise<void>((resolve) => setImmediate(resolve))
+}
+
 test("idle Body without a reply gets one reminder; busy Brain gets none until it clears", async () => {
   const h = await harness()
   try {
@@ -368,6 +414,9 @@ test("idle Body without a reply gets one reminder; busy Brain gets none until it
 
     await promptHook({ sessionID: "ses_body_1" })
     await idleHook({ sessionID: "ses_body_1", background: [] })
+    // Idle alone is not enough: the watchdog waits for the execution to actually settle.
+    expect(h.prompts).toHaveLength(1)
+    await executionSucceeded(h, "ses_body_1")
     await flushPrompts(h.prompts, 2)
     expect(h.prompts).toHaveLength(2)
     expect(h.prompts[1]).toEqual({ sessionID: "ses_body_1", text: BODY_SYNC_REMINDER, delivery: "queue" })
@@ -375,6 +424,7 @@ test("idle Body without a reply gets one reminder; busy Brain gets none until it
     // A second idle without Brain ever becoming busy must not loop reminders.
     await promptHook({ sessionID: "ses_body_1" })
     await idleHook({ sessionID: "ses_body_1", background: [] })
+    await executionSucceeded(h, "ses_body_1")
     await Bun.sleep(20)
     expect(h.prompts).toHaveLength(2)
 
@@ -382,14 +432,47 @@ test("idle Body without a reply gets one reminder; busy Brain gets none until it
     h.setBrainBusy(true)
     await promptHook({ sessionID: "ses_body_1" })
     await idleHook({ sessionID: "ses_body_1", background: [] })
+    await executionSucceeded(h, "ses_body_1")
     await Bun.sleep(20)
     expect(h.prompts).toHaveLength(2)
     h.setBrainBusy(false)
     await promptHook({ sessionID: "ses_body_1" })
     await idleHook({ sessionID: "ses_body_1", background: [] })
+    await executionSucceeded(h, "ses_body_1")
     await flushPrompts(h.prompts, 3)
     expect(h.prompts).toHaveLength(3)
     expect(h.prompts[2].text).toBe(BODY_SYNC_REMINDER)
+  } finally {
+    await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("Body watchdog waits for pending inbox input before reminding", async () => {
+  const h = await harness()
+  try {
+    const ask = h.tools.get(ASK_BODY_TOOL)
+    await ask.execute({ message: "TASK" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
+    const promptHook = h.hooks.get("prompt")!
+    const idleHook = h.hooks.get("experimental.idle")!
+
+    await promptHook({ sessionID: "ses_body_1" })
+    await idleHook({ sessionID: "ses_body_1", background: [] })
+    await h.emitEvent({
+      type: "session.inbox.enqueued",
+      data: { sessionID: "ses_body_1", inboxID: "inbox-1", item: { type: "user", delivery: "queue" } },
+    })
+    await executionSucceeded(h, "ses_body_1")
+    await yieldEventLoop()
+    expect(h.prompts).toHaveLength(1)
+
+    await h.emitEvent({ type: "session.inbox.delivered", data: { sessionID: "ses_body_1", inboxID: "inbox-1" } })
+    await promptHook({ sessionID: "ses_body_1" })
+    await idleHook({ sessionID: "ses_body_1", background: [] })
+    await executionSucceeded(h, "ses_body_1")
+    await flushPrompts(h.prompts, 2)
+    expect(h.prompts).toHaveLength(2)
+    expect(h.prompts[1].text).toBe(BODY_SYNC_REMINDER)
   } finally {
     await h.cleanup()
     await rm(h.workspace, { recursive: true, force: true })

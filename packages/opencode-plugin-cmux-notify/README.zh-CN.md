@@ -10,7 +10,9 @@ OpenCode server，而通知不会串台。
 cmux 自带的 OpenCode 集成在 OpenCode 进入 idle 状态时就报告完成。这个状态可能在后台 Shell、图片任务或子代理仍在运行时出现。
 本插件会等待被监视的后台任务结束后再报告成功：
 
-- 成功使用实验性的 `experimental.idle` 会话钩子，并读取它提供的后台任务列表；
+- 实验性的 `experimental.idle` 会话钩子用于记录 OpenCode 报告的后台任务；
+- `session.execution.succeeded` 确认整个执行真正结束后才发送成功通知；官方 queue 和 Delayed Queue 的后续消息会让执行继续，因此不会提前报告完成；
+- `session.inbox.enqueued` / `session.inbox.delivered` / `session.inbox.cancelled` 跟踪待处理输入，有排队输入时不发成功通知；
 - 失败和中断使用 `session.execution.failed` / `session.execution.interrupted`，因为 OpenCode 在这两种情况下不会执行 idle 钩子；
 - Agent 提问使用 `form.created`（仅 `metadata.kind === "question"` 的表单），在回合等待回答时立即通知。
 
@@ -38,7 +40,7 @@ server 进程属于 service。通过 Unicorn 使用时，在服务端和 TUI 端
 
 | 一轮的结果 | 触发事件 | 正文 |
 | --- | --- | --- |
-| 成功 | 后台任务清空后的 idle 钩子 | `Task completed` |
+| 成功 | 后台任务清空且无待处理输入后的 `session.execution.succeeded` | `Task completed` |
 | 失败 | `session.execution.failed` | `Execution failed: <错误信息>` |
 | 中断 | `session.execution.interrupted` | `Interrupted (<原因>)` |
 | Agent 提问 | `form.created`（`metadata.kind === "question"`） | `Waiting for your answer` |
@@ -46,7 +48,7 @@ server 进程属于 service。通过 Unicorn 使用时，在服务端和 TUI 端
 标题默认是 `OpenCode`。副标题是会话标题；没有标题时使用工作目录名。默认发送到 TUI 的 surface，因此会显示在对应的
 cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 
-每个提问表单只通知一次。回答或关闭提问不会撤回已发送的通知，本轮最终完成时仍会单独发送完成通知。子代理创建的子会话从不发送通知（包括它们自己的提问）；只有父会话在它们全部结束后才发送。
+OpenCode 官方 queue 或 Delayed Queue 自动续跑的消息不会在中间回合发送完成通知：只有最后一条排队消息也结束后才发送一次 `Task completed`。暂停的 Delayed Queue 不会自动续跑，因此仍会正常报告完成。每个提问表单只通知一次。回答或关闭提问不会撤回已发送的通知，本轮最终完成时仍会单独发送完成通知。子代理创建的子会话从不发送通知（包括它们自己的提问）；只有父会话在它们全部结束后才发送。
 
 ## 静默会话
 
@@ -83,7 +85,7 @@ cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 - `target`：`surface`（默认）挂到 TUI 的 surface/pane；`workspace` 改为只发送 Workspace 级通知。
 - `notifyOnQuestion`：设为 `false` 时，Agent 提问不通知；其它通知不受影响。
 - `interruptReasons`：默认不包含 `shutdown`，因为重启会继续这一轮。需要时加入 `shutdown`。
-- `waitForBackground`：设为 `false` 时，idle 边界立即发送成功通知，不等待后台任务。
+- `waitForBackground`：设为 `false` 时不再等待被监视的后台任务；成功通知仍要等执行真正结束且没有待处理的排队输入。
 - `waitKinds`：会延迟成功通知的后台任务类型。
 - `waitDescendants`：同时等待子会话拥有的后台任务。
 - `includeError`：失败通知是否包含错误文本。
