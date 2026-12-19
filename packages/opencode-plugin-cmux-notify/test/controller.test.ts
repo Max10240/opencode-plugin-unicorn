@@ -102,20 +102,29 @@ function job(overrides: Partial<BackgroundJob> = {}): BackgroundJob {
   return { id: "job-1", sessionID: "s1", kind: "shell", status: "running", ...overrides }
 }
 
-test("reports success at the idle boundary", async () => {
+test("reports success only after the idle boundary and execution succeeded", async () => {
   const fx = fixture()
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [])
-  expect(fx.calls).toEqual(["success:s1"])
+  expect(fx.calls).toEqual([])
   expect(fx.scheduler.size).toBe(0)
+
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual(["success:s1"])
+  await fx.controller.onExecutionSucceeded("s1")
+  await fx.controller.onIdle("s1", [])
+  expect(fx.calls).toEqual(["success:s1"])
 })
 
-test("waits for the session's own background shell", async () => {
+test("waits for the session's own background shell even after execution succeeds", async () => {
   const fx = fixture()
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [shell("s1")])
   expect(fx.calls).toEqual([])
   expect(fx.scheduler.size).toBe(1)
+
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual([])
 
   await fx.controller.onJob(job())
   expect(await fx.scheduler.runNext()).toBe(true)
@@ -135,6 +144,8 @@ test("waits for descendant-owned work and rechecks when it finishes", async () =
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [shell("child")])
   expect(fx.calls).toEqual([])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual([])
 
   await fx.controller.onJob(job({ id: "child-job", sessionID: "child" }))
   await fx.scheduler.runNext()
@@ -149,6 +160,7 @@ test("a disallowed session never creates a turn", async () => {
   const fx = fixture({ allowed: false })
   await fx.controller.onPrompt("child")
   await fx.controller.onIdle("child", [])
+  await fx.controller.onExecutionSucceeded("child")
   expect(fx.calls).toEqual([])
   expect(fx.controller.hasState("child")).toBe(false)
 })
@@ -159,6 +171,7 @@ test("reports failure immediately and never reports success for that turn", asyn
   await fx.controller.onExecutionFailed("s1", { message: "provider exploded" })
   expect(fx.calls).toEqual(["failure:s1:provider exploded"])
   await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual(["failure:s1:provider exploded"])
 })
 
@@ -167,6 +180,7 @@ test("reports only selected interrupt reasons", async () => {
   await fx.controller.onPrompt("s1")
   await fx.controller.onExecutionInterrupted("s1", "shutdown")
   await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual([])
 
   await fx.controller.onPrompt("s2")
@@ -174,11 +188,13 @@ test("reports only selected interrupt reasons", async () => {
   expect(fx.calls).toEqual(["interrupt:s2:user"])
 })
 
-test("does not notify twice for repeated idle boundaries", async () => {
+test("does not notify twice for repeated idle or succeeded boundaries", async () => {
   const fx = fixture()
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [])
   await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual(["success:s1"])
 })
 
@@ -186,6 +202,8 @@ test("ignores background kinds that are not watched", async () => {
   const fx = fixture({ waitKinds: ["shell"] })
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [{ kind: "subagent", sessionID: "s1", childSessionID: "child" }])
+  expect(fx.calls).toEqual([])
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual(["success:s1"])
 })
 
@@ -193,6 +211,9 @@ test("respects waitForBackground false", async () => {
   const fx = fixture({ waitForBackground: false })
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [shell("s1")])
+  expect(fx.calls).toEqual([])
+  expect(fx.scheduler.size).toBe(0)
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual(["success:s1"])
 })
 
@@ -200,12 +221,14 @@ test("a new prompt resets a settled turn", async () => {
   const fx = fixture()
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
   await fx.controller.onPrompt("s1")
   await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual(["success:s1", "success:s1"])
 })
 
-test("a busy session keeps a pending success waiting", async () => {
+test("a busy session keeps a pending background success waiting", async () => {
   let busy = true
   const calls: string[] = []
   const scheduler = new Scheduler()
@@ -234,6 +257,7 @@ test("a busy session keeps a pending success waiting", async () => {
   })
   await controller.onPrompt("s1")
   await controller.onIdle("s1", [shell("s1")])
+  await controller.onExecutionSucceeded("s1")
   await scheduler.runNext()
   expect(calls).toEqual([])
   busy = false
@@ -251,11 +275,13 @@ test("dispose clears timers and state", async () => {
   expect(fx.controller.hasState("s1")).toBe(false)
 })
 
-test("seeded busy sessions notify when they later idle", async () => {
+test("seeded busy sessions notify when they later idle and succeed", async () => {
   const fx = fixture()
   await fx.controller.seed("s1")
   expect(fx.scheduler.size).toBe(0)
   await fx.controller.onIdle("s1", [])
+  expect(fx.calls).toEqual([])
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual(["success:s1"])
 })
 
@@ -268,6 +294,7 @@ test("reports each question immediately and does not hold back turn completion",
   await fx.controller.onPrompt("s1")
   await fx.controller.onQuestion("s1", "form-2")
   await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
   expect(fx.calls).toEqual(["question:s1", "question:s1", "success:s1"])
 })
 
@@ -289,4 +316,96 @@ test("question notifications honor notifyOnQuestion, ownership, and session clea
   await fx.controller.onSessionDeleted("s1")
   await fx.controller.onQuestion("s1", "form-1")
   expect(fx.calls).toEqual(["question:s1", "question:s1", "question:s1"])
+})
+
+test("a follow-up admitted during the idle boundary waits for the final execution", async () => {
+  const fx = fixture()
+  await fx.controller.onPrompt("s1")
+  // Delayed Queue's idle hook admits the next prompt before cmux-notify's idle hook runs.
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onIdle("s1", [])
+  expect(fx.calls).toEqual([])
+  // No execution.succeeded is published for this boundary because the follow-up continues it.
+  await fx.controller.onIdle("s1", [])
+  expect(fx.calls).toEqual([])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual(["success:s1"])
+})
+
+test("pending official inbox prompts suppress success until delivered", async () => {
+  const fx = fixture()
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onInboxEnqueued("s1", "inbox-1", { type: "user", delivery: "queue" })
+  await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual([])
+
+  await fx.controller.onInboxRemoved("s1", "inbox-1")
+  await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual(["success:s1"])
+})
+
+test("inbox cancellation clears pending input and non-prompt controls are ignored", async () => {
+  const fx = fixture()
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onInboxEnqueued("s1", "control-1", { type: "compaction", delivery: "queue" })
+  await fx.controller.onInboxEnqueued("s1", "inbox-1", { type: "user", delivery: "queue" })
+  await fx.controller.onInboxRemoved("s1", "inbox-1")
+  await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual(["success:s1"])
+})
+
+test("background waiting survives execution success and is cancelled by a new prompt", async () => {
+  const fx = fixture()
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onIdle("s1", [shell("s1")])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual([])
+  expect(fx.scheduler.size).toBe(1)
+
+  // A new turn clears the stale background wait and waits for its own final execution.
+  await fx.controller.onPrompt("s1")
+  expect(fx.scheduler.size).toBe(0)
+  await fx.controller.onIdle("s1", [])
+  expect(fx.calls).toEqual([])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual(["success:s1"])
+})
+
+test("a background recheck waits for pending inbox input", async () => {
+  const fx = fixture()
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onIdle("s1", [shell("s1")])
+  await fx.controller.onInboxEnqueued("s1", "inbox-1", { type: "user", delivery: "queue" })
+  expect(await fx.scheduler.runNext()).toBe(true)
+  expect(fx.calls).toEqual([])
+  expect(fx.scheduler.size).toBe(1)
+
+  await fx.controller.onInboxRemoved("s1", "inbox-1")
+  expect(await fx.scheduler.runNext()).toBe(true)
+  expect(fx.calls).toEqual(["success:s1"])
+})
+
+test("session deletion clears pending inbox input", async () => {
+  const fx = fixture()
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onInboxEnqueued("s1", "inbox-1", { type: "user", delivery: "queue" })
+  await fx.controller.onSessionDeleted("s1")
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual(["success:s1"])
+})
+
+test("disabled success notifications still settle the turn", async () => {
+  const fx = fixture({ notifyOnSuccess: false })
+  await fx.controller.onPrompt("s1")
+  await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
+  await fx.controller.onIdle("s1", [])
+  await fx.controller.onExecutionSucceeded("s1")
+  expect(fx.calls).toEqual([])
+  expect(fx.errors).toEqual([])
 })

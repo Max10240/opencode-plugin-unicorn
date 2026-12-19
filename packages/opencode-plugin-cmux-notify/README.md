@@ -11,7 +11,11 @@ cmux's own OpenCode integration reports a turn as soon as OpenCode's idle state 
 background shell, image job, or subagent is still working. This plugin waits for the watched background work to drain
 before it reports success. It uses:
 
-- the experimental `experimental.idle` session hook for success, with the background list OpenCode provides;
+- the experimental `experimental.idle` session hook to record the background work OpenCode reports;
+- `session.execution.succeeded` to post success only after the whole execution settles; official queue and Delayed
+  Queue follow-ups keep that execution alive, so no intermediate completion is reported;
+- `session.inbox.enqueued` / `session.inbox.delivered` / `session.inbox.cancelled` to track pending prompt input and
+  suppress success while input is waiting;
 - `session.execution.failed` / `session.execution.interrupted` for failure and interruption, because OpenCode does not
   run the idle hook after either; and
 - `form.created` for Agent questions (`metadata.kind === "question"`), so the notification is posted immediately while
@@ -42,7 +46,7 @@ Both sides are needed for exact TUI pane targeting. The TUI process is the only 
 
 | Turn outcome | Event | Body |
 | --- | --- | --- |
-| Success | idle hook after watched background work drains | `Task completed` |
+| Success | `session.execution.succeeded` after watched background work drains and pending input is cleared | `Task completed` |
 | Failure | `session.execution.failed` | `Execution failed: <message>` |
 | Interruption | `session.execution.interrupted` | `Interrupted (<reason>)` |
 | Question pending | `form.created` with `metadata.kind === "question"` | `Waiting for your answer` |
@@ -51,9 +55,12 @@ The title defaults to `OpenCode`. The subtitle is the session title, or the work
 title. The notification targets the TUI surface by default, so it appears on the corresponding cmux tab/pane; set
 `target: "workspace"` for a workspace-level notification.
 
-Each question form notifies once. Answering or dismissing it does not withdraw that notification, and the turn's
-completion is still reported separately when it finishes. Child sessions created by subagents never notify, including
-for their own questions; only the parent's completion does, after they drain.
+Messages automatically continued by OpenCode's official queue or Delayed Queue do not trigger intermediate
+completion notifications: one `Task completed` is posted after the last queued turn ends. A paused Delayed Queue does
+not continue automatically, so completion is still reported. Each question form notifies once. Answering or
+dismissing it does not withdraw that notification, and the turn's completion is still reported separately when it
+finishes. Child sessions created by subagents never notify, including for their own questions; only the parent's
+completion does, after they drain.
 
 ## Muted sessions
 
@@ -90,7 +97,7 @@ A session whose metadata sets `cmuxNotify` to `"muted"` never posts a notificati
 - `target`: `surface` (default) attaches the notification to the TUI surface/pane. `workspace` posts one workspace-level notification instead.
 - `notifyOnQuestion`: set to `false` to skip notifications when the Agent asks a question; other notifications are unaffected.
 - `interruptReasons`: defaults exclude `shutdown` because a restart resumes the turn. Add `shutdown` to notify for it.
-- `waitForBackground`: set to `false` to post success at the idle boundary even while background work runs.
+- `waitForBackground`: set to `false` to stop waiting for watched background work; success still waits for the execution to succeed with no pending queued input.
 - `waitKinds`: background kinds that delay the success notification.
 - `waitDescendants`: also wait for work owned by child sessions.
 - `includeError`: include the execution error text in failure notifications.

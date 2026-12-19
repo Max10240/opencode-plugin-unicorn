@@ -85,6 +85,66 @@ printf '%s\\0' "$@" '' >> '${quotedLog}'
   }
 }
 
+async function createCombinedHarness(): Promise<Harness> {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "cmux-notify-combined-"))
+  const log = path.join(directory, "notifications.bin")
+  const mapping = path.join(directory, "current.json")
+  const quotedLog = log.replaceAll("'", "'\\''")
+  const binary = path.join(directory, "cmux")
+  await writeFile(
+    binary,
+    `#!/bin/sh\nif [ "$1" = "current" ]; then exit 0; fi\nprintf '%s\\0' "$@" '' >> '${quotedLog}'\n`,
+    "utf8",
+  )
+  await chmod(binary, 0o755)
+
+  const e2e = await createOpenCodeE2E({
+    plugin: "unicorn",
+    pluginOptions: {
+      features: {
+        recommendedOpencodeConfig: false,
+        god: false,
+        brainBody: false,
+        sendMessageAcrossSessions: false,
+        imageGen: false,
+        notepad: false,
+        showImg: false,
+        promptSearch: false,
+        sensitiveEncrypt: false,
+        sensitiveProtection: false,
+        sessionSearch: false,
+        nonBlocking: false,
+        sessionCost: false,
+        infiniteLoop: false,
+        delayedQueue: true,
+        retry: false,
+        recall: false,
+        memories: false,
+        collapseTranscript: false,
+        sessionRecord: false,
+        cmuxNotify: true,
+        ttft: false,
+      },
+      cmuxNotify: {
+        binary,
+        recheckMs: 500,
+        interruptReasons: ["user", "shutdown", "superseded", "inactivity"],
+      },
+      delayedQueue: { recheckMs: 1_000 },
+    },
+    env: { CMUX_WORKSPACE_ID: "workspace-combined" },
+  })
+  return {
+    e2e,
+    log,
+    mapping,
+    close: async () => {
+      await e2e.close()
+      await rm(directory, { recursive: true, force: true })
+    },
+  }
+}
+
 function locationQuery(e2e: E2E) {
   return `?location[directory]=${encodeURIComponent(e2e.workspace)}`
 }
@@ -383,27 +443,232 @@ test.serial("never notifies for a subagent's question", async () => {
   }
 })
 
-test.serial("notifies once when a queued prompt follows a running turn", async () => {
+test.serial("waits for an official queued turn to finish before notifying once", async () => {
   const harness = lease(shared)
   try {
     await clearNotifications(harness.log)
     const sessionID = await createSession(harness.e2e, "Cmux-Queued-E2E")
+    const queuedMarker = path.join(harness.e2e.workspace, `cmux-queued-${crypto.randomUUID()}.marker`)
+    const queuedToolID = `call_cmux_queued_${crypto.randomUUID().slice(0, 8)}`
+    const queuedCommand = `i=0; while [ $i -lt 600 ]; do [ -f "${queuedMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo QUEUED_HOLD_DONE`
     harness.e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_CMUX_QUEUED", sequenceIndex: 0 },
-      response: { content: "QUEUED_OK" },
+      response: {
+        toolCalls: [
+          {
+            id: queuedToolID,
+            name: "shell",
+            arguments: JSON.stringify({ command: queuedCommand }),
+          },
+        ],
+      },
     })
+    harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: queuedToolID }, response: { content: "QUEUED_OK" } })
     const release = await hold(harness.e2e, sessionID, "E2E_CMUX_QUEUED_HOLD", "HOLD_OK")
     await waitFor(() => busy(harness.e2e, sessionID), "held turn did not start")
     await api(harness.e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_CMUX_QUEUED", delivery: "queue" })
     await release()
 
+    await waitFor(
+      async () => harness.e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body ?? "").includes("E2E_CMUX_QUEUED")),
+      "official queued turn did not start",
+      30_000,
+    )
+    expect(await notificationsFor(harness.log, "Cmux-Queued-E2E")).toHaveLength(0)
+
+    await writeFile(queuedMarker, "ready")
     await waitForNotification(harness.log, "Cmux-Queued-E2E", "queued turn notification was not posted", 35_000)
     const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(
       harness.e2e,
       `/api/experimental/session/${sessionID}/export`,
     )
     expect(JSON.stringify(exported.data.messages)).toContain("QUEUED_OK")
-    expect(await notificationsFor(harness.log, "Cmux-Queued-E2E")).toHaveLength(1)
+    const notifications = await notificationsFor(harness.log, "Cmux-Queued-E2E")
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0]?.["--body"]).toBe("Task completed")
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("waits for all delayed queue turns before notifying once", async () => {
+  const harness = await createCombinedHarness()
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-Delayed-E2E")
+    const turns = [
+      { user: "E2E_CMUX_DELAYED_FIRST", done: "FIRST_DONE" },
+      { user: "E2E_CMUX_DELAYED_MIDDLE", done: "MIDDLE_DONE" },
+      { user: "E2E_CMUX_DELAYED_LAST", done: "LAST_DONE" },
+    ]
+    const markers = turns.map((_, index) => path.join(harness.e2e.workspace, `cmux-turn-${index}-${crypto.randomUUID()}.marker`))
+    for (const [index, turn] of turns.entries()) {
+      const toolID = `call_cmux_turn_${index}_${crypto.randomUUID().slice(0, 8)}`
+      const command = `i=0; while [ $i -lt 600 ]; do [ -f "${markers[index]}" ] && break; sleep 0.05; i=$((i+1)); done; echo TURN_DONE`
+      harness.e2e.proxy.mock.prependFixture({
+        match: { userMessage: turn.user, sequenceIndex: 0 },
+        response: { toolCalls: [{ id: toolID, name: "shell", arguments: JSON.stringify({ command }) }] },
+      })
+      harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content: turn.done } })
+    }
+
+    await api(harness.e2e, `/api/session/${sessionID}/prompt`, { text: turns[0]!.user, delivery: "queue" })
+    await waitFor(
+      async () => harness.e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body ?? "").includes(turns[0]!.user)),
+      "first delayed-queue turn did not start",
+      30_000,
+    )
+    for (const turn of turns.slice(1)) {
+      const queued = await api<{ output?: { items?: unknown[] } }>(
+        harness.e2e,
+        `/api/rpc/max10240.delayed-queue/enqueue${locationQuery(harness.e2e)}`,
+        { input: { sessionID, text: turn.user } },
+      )
+      expect(queued.output?.items?.length).toBeGreaterThan(0)
+    }
+
+    await writeFile(markers[0]!, "ready")
+    await waitFor(
+      async () => harness.e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body ?? "").includes(turns[1]!.user)),
+      "first delayed queue follow-up turn did not start",
+      30_000,
+    )
+    expect(await notificationsFor(harness.log, "Cmux-Delayed-E2E")).toHaveLength(0)
+
+    await writeFile(markers[1]!, "ready")
+    await waitFor(
+      async () => harness.e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body ?? "").includes(turns[2]!.user)),
+      "second delayed queue follow-up turn did not start",
+      30_000,
+    )
+    expect(await notificationsFor(harness.log, "Cmux-Delayed-E2E")).toHaveLength(0)
+
+    await writeFile(markers[2]!, "ready")
+    await waitForNotification(harness.log, "Cmux-Delayed-E2E", "final delayed-queue turn was not notified", 35_000)
+    const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(
+      harness.e2e,
+      `/api/experimental/session/${sessionID}/export`,
+    )
+    expect(JSON.stringify(exported.data.messages)).toContain("LAST_DONE")
+    const notifications = await notificationsFor(harness.log, "Cmux-Delayed-E2E")
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0]).toMatchObject({
+      "--body": "Task completed",
+      "--workspace": "workspace-combined",
+    })
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("waits for background work and then delayed queue turns before notifying", async () => {
+  const harness = await createCombinedHarness()
+  try {
+    await clearNotifications(harness.log)
+    const fullMode = await fullCodeMode(harness.e2e)
+    const sessionID = await createSession(harness.e2e, "Cmux-Delayed-Background")
+    const bgMarker = path.join(harness.e2e.workspace, `cmux-dq-bg-${crypto.randomUUID()}.marker`)
+    const delayedMarker = path.join(harness.e2e.workspace, `cmux-dq-next-${crypto.randomUUID()}.marker`)
+    const bgCommand = `i=0; while [ $i -lt 600 ]; do [ -f "${bgMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo CMUX_DQ_BG_DONE`
+    const delayedToolID = `call_cmux_dq_next_${crypto.randomUUID().slice(0, 8)}`
+    const delayedCommand = `i=0; while [ $i -lt 600 ]; do [ -f "${delayedMarker}" ] && break; sleep 0.05; i=$((i+1)); done; echo CMUX_DQ_NEXT_DONE`
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_DQ_BG", sequenceIndex: 0 },
+      response: {
+        toolCalls: [
+          fullMode
+            ? {
+                id: "call_cmux_dq_bg",
+                name: "execute",
+                arguments: JSON.stringify({
+                  code: `await tools.shell({ command: ${JSON.stringify(bgCommand)} }); return "CMUX_DQ_BG_DONE"`,
+                  background: true,
+                }),
+              }
+            : {
+                id: "call_cmux_dq_bg",
+                name: "shell",
+                arguments: JSON.stringify({ command: bgCommand, background: true }),
+              },
+        ],
+      },
+    })
+    harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_cmux_dq_bg" }, response: { content: "BG_STARTED" } })
+    harness.e2e.proxy.mock.prependFixture({ match: { userMessage: /CMUX_DQ_BG_DONE/ }, response: { content: "BG_NOTICE_OK" } })
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_DQ_BG_DELIVERED", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: delayedToolID, name: "shell", arguments: JSON.stringify({ command: delayedCommand }) }] },
+    })
+    harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: delayedToolID }, response: { content: "CMUX_DQ_NEXT_DONE" } })
+
+    await api(harness.e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_CMUX_DQ_BG", delivery: "queue" })
+    await waitFor(async () => {
+      const jobs = await api<{ data: Array<Record<string, any>> }>(
+        harness.e2e,
+        `/api/experimental/job${locationQuery(harness.e2e)}&sessionID=${sessionID}`,
+      )
+      return jobs.data.some((job) => job.kind === (fullMode ? "codemode" : "shell") && job.status === "running")
+    }, "background work was not registered", 15_000)
+    const queued = await api<{ output?: { items?: unknown[] } }>(
+      harness.e2e,
+      `/api/rpc/max10240.delayed-queue/enqueue${locationQuery(harness.e2e)}`,
+      { input: { sessionID, text: "E2E_CMUX_DQ_BG_DELIVERED" } },
+    )
+    expect(queued.output?.items).toHaveLength(1)
+
+    await writeFile(bgMarker, "ready")
+    await waitFor(
+      async () => harness.e2e.proxy.mock.getRequests().some((request) => JSON.stringify(request.body ?? "").includes("E2E_CMUX_DQ_BG_DELIVERED")),
+      "delayed message after background work did not start",
+      30_000,
+    )
+    expect(await notificationsFor(harness.log, "Cmux-Delayed-Background")).toHaveLength(0)
+
+    await writeFile(delayedMarker, "ready")
+    await waitForNotification(harness.log, "Cmux-Delayed-Background", "final background delayed-queue turn was not notified", 35_000)
+    const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(
+      harness.e2e,
+      `/api/experimental/session/${sessionID}/export`,
+    )
+    expect(JSON.stringify(exported.data.messages)).toContain("CMUX_DQ_NEXT_DONE")
+    const notifications = await notificationsFor(harness.log, "Cmux-Delayed-Background")
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0]?.["--body"]).toBe("Task completed")
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("notifies completion when a delayed queue is paused and will not continue", async () => {
+  const harness = await createCombinedHarness()
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-Delayed-Paused")
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_PAUSED_DELAYED", sequenceIndex: 0 },
+      response: { content: "PAUSED_DELAYED_SHOULD_NOT_RUN" },
+    })
+    const release = await hold(harness.e2e, sessionID, "E2E_CMUX_PAUSED_HOLD", "HOLD_OK")
+    await waitFor(() => busy(harness.e2e, sessionID), "held turn did not start")
+    const rpc = (method: string, input: Record<string, unknown>) =>
+      api<{ output?: unknown }>(
+        harness.e2e,
+        `/api/rpc/max10240.delayed-queue/${method}${locationQuery(harness.e2e)}`,
+        { input: { sessionID, ...input } },
+      )
+    await rpc("enqueue", { text: "E2E_CMUX_PAUSED_DELAYED" })
+    await rpc("pause", {})
+    await release()
+
+    await waitForNotification(harness.log, "Cmux-Delayed-Paused", "paused delayed queue completion was not notified", 35_000)
+    const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(
+      harness.e2e,
+      `/api/experimental/session/${sessionID}/export`,
+    )
+    expect(JSON.stringify(exported.data.messages)).not.toContain("PAUSED_DELAYED_SHOULD_NOT_RUN")
+    const notifications = await notificationsFor(harness.log, "Cmux-Delayed-Paused")
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0]?.["--body"]).toBe("Task completed")
   } finally {
     await harness.close()
   }

@@ -21,6 +21,11 @@ export type CmuxNotifyTimers = {
   clearTimeout(timer: unknown): void
 }
 
+export type CmuxNotifyInboxItem = {
+  readonly type?: string
+  readonly delivery?: string
+}
+
 export type CmuxNotifyControllerOptions = {
   readonly recheckMs: number
   readonly waitForBackground: boolean
@@ -55,14 +60,16 @@ type State = {
 }
 
 /**
- * Tracks one user turn per session. Success is reported at the `experimental.idle` boundary, after
- * every watched background job owned by the session (or a descendant) drains. Failure and
- * interruption are reported from execution events, because OpenCode does not run the idle hook
+ * Tracks one user turn per session. The `experimental.idle` hook records watched background work
+ * and decides whether success must wait for it to drain; success itself is reported only when
+ * `session.execution.succeeded` confirms the execution ended with no pending prompt input. Failure
+ * and interruption are reported from execution events, because OpenCode does not run the idle hook
  * after either. Questions are reported immediately when the form is created.
  */
 export class CmuxNotifyController {
   private readonly states = new Map<string, State>()
   private readonly jobs = new Map<string, BackgroundJob>()
+  private readonly pendingInbox = new Map<string, Set<string>>()
   private readonly questions = new Map<string, string>()
   private readonly parents = new Map<string, string | null>()
   private readonly locks = new Map<string, Promise<unknown>>()
@@ -142,7 +149,44 @@ export class CmuxNotifyController {
         this.arm(state)
         return
       }
+      state.waiting = false
+      state.waitingSince = undefined
+      this.cancel(state)
+    })
+  }
+
+  /** Success is reported only after the runner settles the whole execution, not at each idle boundary. */
+  onExecutionSucceeded(sessionID: string): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    return this.withLock(sessionID, async () => {
+      const state = this.states.get(sessionID)
+      if (!state || !state.active || state.settled || state.waiting) return
+      if (this.hasPendingInbox(sessionID)) return
       await this.notifySuccess(state)
+    })
+  }
+
+  /** Inbox prompt input admitted by any client or plugin; cleared when delivered or cancelled. */
+  onInboxEnqueued(sessionID: string, inboxID: string, item: CmuxNotifyInboxItem): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    if (item.type !== "user" && item.type !== "synthetic") return Promise.resolve()
+    return this.withLock(sessionID, async () => {
+      let pending = this.pendingInbox.get(sessionID)
+      if (pending === undefined) {
+        pending = new Set()
+        this.pendingInbox.set(sessionID, pending)
+      }
+      pending.add(inboxID)
+    })
+  }
+
+  onInboxRemoved(sessionID: string, inboxID: string): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    return this.withLock(sessionID, async () => {
+      const pending = this.pendingInbox.get(sessionID)
+      if (pending === undefined) return
+      pending.delete(inboxID)
+      if (pending.size === 0) this.pendingInbox.delete(sessionID)
     })
   }
 
@@ -235,6 +279,7 @@ export class CmuxNotifyController {
     for (const state of this.states.values()) this.cancel(state)
     this.states.clear()
     this.jobs.clear()
+    this.pendingInbox.clear()
     this.questions.clear()
     this.parents.clear()
   }
@@ -310,8 +355,17 @@ export class CmuxNotifyController {
         this.arm(state)
         return
       }
+      if (this.hasPendingInbox(sessionID)) {
+        this.arm(state)
+        return
+      }
       await this.notifySuccess(state)
     })
+  }
+
+  private hasPendingInbox(sessionID: string): boolean {
+    const pending = this.pendingInbox.get(sessionID)
+    return pending !== undefined && pending.size > 0
   }
 
   private async hasRelevantBackground(sessionID: string, background: readonly BackgroundWork[]): Promise<boolean> {
@@ -376,6 +430,7 @@ export class CmuxNotifyController {
     for (const [id, job] of this.jobs) {
       if (job.sessionID === sessionID || job.childSessionID === sessionID) this.jobs.delete(id)
     }
+    this.pendingInbox.delete(sessionID)
     for (const [formID, owner] of this.questions) {
       if (owner === sessionID) this.questions.delete(formID)
     }

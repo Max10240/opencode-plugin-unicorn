@@ -190,11 +190,10 @@ export async function setupCmuxNotify(context: PluginContext) {
     let idleHook: HookRegistration | undefined
     let promptHook: HookRegistration | undefined
     try {
-      idleHook = await context.session.hook("experimental.idle", (event) => {
+      idleHook = await context.session.hook("experimental.idle", async (event) => {
         try {
-          void controller.onIdle(event.sessionID, event.background.map(toBackground)).catch((error) => {
-            console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
-          })
+          // Record background waiting before the runner can publish execution.succeeded.
+          await controller.onIdle(event.sessionID, event.background.map(toBackground))
         } catch (error) {
           console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
         }
@@ -407,6 +406,36 @@ async function watchEvents(
         if (!sessionID) continue
         if (type === "session.execution.started") {
           void controller.onExecutionStarted(sessionID)
+          continue
+        }
+        if (type === "session.execution.succeeded") {
+          void controller.onExecutionSucceeded(sessionID).catch((error) => {
+            console.warn(`Cmux notify execution success handling failed for ${sessionID}: ${message(error)}`)
+          })
+          continue
+        }
+        if (type === "session.inbox.enqueued") {
+          const inboxID = typeof data.inboxID === "string" ? data.inboxID : undefined
+          const item = isRecord(data.item) ? data.item : undefined
+          if (inboxID !== undefined) {
+            void controller
+              .onInboxEnqueued(sessionID, inboxID, {
+                ...(typeof item?.type === "string" ? { type: item.type } : {}),
+                ...(typeof item?.delivery === "string" ? { delivery: item.delivery } : {}),
+              })
+              .catch((error) => {
+                console.warn(`Cmux notify inbox enqueue handling failed for ${sessionID}: ${message(error)}`)
+              })
+          }
+          continue
+        }
+        if (type === "session.inbox.delivered" || type === "session.inbox.cancelled") {
+          const inboxID = typeof data.inboxID === "string" ? data.inboxID : undefined
+          if (inboxID !== undefined) {
+            void controller.onInboxRemoved(sessionID, inboxID).catch((error) => {
+              console.warn(`Cmux notify inbox removal handling failed for ${sessionID}: ${message(error)}`)
+            })
+          }
           continue
         }
         if (type === "session.execution.failed") {
