@@ -25,7 +25,13 @@ function fixture(options: {
   parentID?: string
   pluginOptions?: Record<string, unknown>
 } = {}) {
-  const state = { hooks: 0, rpcDisposed: 0, idleDisposed: 0, promptDisposed: 0 }
+  const state = {
+    hooks: 0,
+    rpcDisposed: 0,
+    idleDisposed: 0,
+    promptDisposed: 0,
+    emitted: [] as Array<{ name: string; payload: unknown }>,
+  }
   let handlers: Handlers = {}
   const queue: Record<string, unknown>[] = []
   let wake: (() => void) | undefined
@@ -75,6 +81,11 @@ function fixture(options: {
         return {
           dispose: async () => {
             state.rpcDisposed++
+          },
+          events: {
+            emit: async (name: string, payload: unknown) => {
+              state.emitted.push({ name, payload })
+            },
           },
         }
       },
@@ -200,7 +211,7 @@ test("notifies once for each question form and ignores other forms", async () =>
         .map((record) => record.split("\0").filter(Boolean))
         .filter((args) => args[0] === "notify")
     const deadline = Date.now() + 5_000
-    while ((await records()).length < 2 && Date.now() < deadline) await Bun.sleep(10)
+    while (((await records()).length < 2 || fx.state.emitted.length < 2) && Date.now() < deadline) await Bun.sleep(10)
     const notifications = await records()
     expect(notifications).toHaveLength(2)
     expect(notifications.map((args) => args[args.indexOf("--body") + 1])).toEqual([
@@ -210,6 +221,10 @@ test("notifies once for each question form and ignores other forms", async () =>
     expect(notifications.map((args) => args[args.indexOf("--workspace") + 1])).toEqual([
       "workspace-server",
       "workspace-server",
+    ])
+    expect(fx.state.emitted).toEqual([
+      { name: "notified", payload: { sessionID: "ses_1", workspace: "workspace-server" } },
+      { name: "notified", payload: { sessionID: "ses_1", workspace: "workspace-server" } },
     ])
   } finally {
     await cleanup()

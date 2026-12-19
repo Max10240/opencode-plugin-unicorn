@@ -183,6 +183,10 @@ test("keeps a background tab's completion on the TUI surface", async () => {
     const [notification] = await notifications("Cmux-TuiTabs-A")
     expect(notification).toMatchObject({ "--workspace": WORKSPACE, "--surface": SURFACE })
 
+    // The TUI is showing the other tab. Its next focus event jumps to the session that notified.
+    tui.type("\u001b[O\u001b[I")
+    await tui.waitFor("BACKGROUND_OK", "focusing the TUI did not jump to the notified session", 30_000)
+
     // Exiting the TUI releases every target it owned.
     tui.send(["C-c"])
     await waitFor(

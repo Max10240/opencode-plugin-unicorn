@@ -48,6 +48,8 @@ server 进程属于 service。通过 Unicorn 使用时，在服务端和 TUI 端
 标题默认是 `OpenCode`。副标题是会话标题；没有标题时使用工作目录名。默认发送到 TUI 的 surface，因此会显示在对应的
 cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 
+通知成功发出后，会通过 RPC 事件通知对应的 TUI；该 TUI 下次获得焦点时自动切到最新一条通知对应的 Session tab（禁用 tab 时回退到 Session 路由）。TUI 当前已经聚焦时会等待下一次焦点事件，不会立刻打断；设 `jumpOnNotify: false` 可关闭。
+
 OpenCode 官方 queue 或 Delayed Queue 自动续跑的消息不会在中间回合发送完成通知：只有最后一条排队消息也结束后才发送一次 `Task completed`。暂停的 Delayed Queue 不会自动续跑，因此仍会正常报告完成。每个提问表单只通知一次。回答或关闭提问不会撤回已发送的通知，本轮最终完成时仍会单独发送完成通知。子代理创建的子会话从不发送通知（包括它们自己的提问）；只有父会话在它们全部结束后才发送。
 
 ## 静默会话
@@ -65,6 +67,7 @@ OpenCode 官方 queue 或 Delayed Queue 自动续跑的消息不会在中间回�
     "notifyOnFailure": true,
     "notifyOnInterrupt": true,
     "notifyOnQuestion": true,
+    "jumpOnNotify": true,
     "interruptReasons": ["user", "superseded", "inactivity"],
     "waitForBackground": true,
     "waitKinds": ["shell", "subagent", "image", "video", "codemode"],
@@ -84,6 +87,7 @@ OpenCode 官方 queue 或 Delayed Queue 自动续跑的消息不会在中间回�
 
 - `target`：`surface`（默认）挂到 TUI 的 surface/pane；`workspace` 改为只发送 Workspace 级通知。
 - `notifyOnQuestion`：设为 `false` 时，Agent 提问不通知；其它通知不受影响。
+- `jumpOnNotify`：默认 `true`。通知成功发出后，对应的 TUI 在下次获得焦点（例如从其它 Workspace 切回或点击 cmux 通知）时，会自动切到最新一条通知对应的 Session tab，覆盖任务完成、失败、中断和 Agent 提问。离开期间多条通知以最新一条为准；TUI 已经聚焦时不会立刻打断，等下次聚焦事件再跳。设为 `false` 可关闭自动跳转；服务端和 TUI 入口都会读取该选项。
 - `interruptReasons`：默认不包含 `shutdown`，因为重启会继续这一轮。需要时加入 `shutdown`。
 - `waitForBackground`：设为 `false` 时不再等待被监视的后台任务；成功通知仍要等执行真正结束且没有待处理的排队输入。
 - `waitKinds`：会延迟成功通知的后台任务类型。

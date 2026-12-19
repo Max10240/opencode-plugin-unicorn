@@ -19,6 +19,7 @@ export type CmuxNotifyOptions = {
   readonly notifyOnFailure: boolean
   readonly notifyOnInterrupt: boolean
   readonly notifyOnQuestion: boolean
+  readonly jumpOnNotify: boolean
   /** Interrupt reasons that produce a notification. `shutdown` is a restart and is off by default. */
   readonly interruptReasons: readonly InterruptReason[]
   readonly waitForBackground: boolean
@@ -47,6 +48,7 @@ export function parseCmuxNotifyOptions(raw: Readonly<Record<string, unknown>> = 
     notifyOnFailure: readBoolean(raw.notifyOnFailure, "notifyOnFailure", true),
     notifyOnInterrupt: readBoolean(raw.notifyOnInterrupt, "notifyOnInterrupt", true),
     notifyOnQuestion: readBoolean(raw.notifyOnQuestion, "notifyOnQuestion", true),
+    jumpOnNotify: readBoolean(raw.jumpOnNotify, "jumpOnNotify", true),
     interruptReasons: readReasons(raw.interruptReasons),
     waitForBackground: readBoolean(raw.waitForBackground, "waitForBackground", true),
     waitKinds: readKinds(raw.waitKinds),

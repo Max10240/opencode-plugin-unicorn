@@ -18,7 +18,21 @@ const target = {
 
 export const CmuxNotifyRpc = Rpc.define({
   id: "max10240.cmux-notify",
-  events: {},
+  events: {
+    notified: {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspace: { type: "string" },
+          surface: { type: "string" },
+          pid: { type: "number" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+    },
+  },
   methods: {
     register: {
       input: {
