@@ -114,8 +114,7 @@ test("shows the combined total with exact and estimated parts", async () => {
     captured: { allowance: 0.036, listCost: 0.06, cost: 0, count: 1, firstCapturedAt: 1_000 },
   })
   try {
-    await view.waitFor(() => view.app.captureCharFrame().includes("($0.036 exact + $0.012 est)"), "mixed total was not shown")
-    expect(view.app.captureCharFrame()).toContain("≈ $0.048")
+    await view.waitFor(() => view.app.captureCharFrame().includes("≈$0.048 (+$0.012 est)"), "mixed total was not shown")
   } finally {
     view.cleanup()
     view.app.renderer.destroy()
@@ -138,8 +137,7 @@ test("root footer includes subagent child captures and estimates", async () => {
     },
   })
   try {
-    await view.waitFor(() => view.app.captureCharFrame().includes("($0.046 exact + $0.012 est)"), "family total was not shown")
-    expect(view.app.captureCharFrame()).toContain("≈ $0.058")
+    await view.waitFor(() => view.app.captureCharFrame().includes("≈$0.058 (+$0.012 est)"), "family total was not shown")
   } finally {
     view.cleanup()
     view.app.renderer.destroy()
@@ -149,7 +147,7 @@ test("root footer includes subagent child captures and estimates", async () => {
 test("shows estimated only for historical sessions and nothing when official cost exists", async () => {
   const estimated = await renderFooter({ messages: [assistant("old", 500)], official: 0, captured: ZERO })
   try {
-    await estimated.waitFor(() => estimated.app.captureCharFrame().includes("≈ $0.012 est"), "estimated amount was not shown")
+    await estimated.waitFor(() => estimated.app.captureCharFrame().includes("≈$0.012 est"), "estimated amount was not shown")
   } finally {
     estimated.cleanup()
     estimated.app.renderer.destroy()

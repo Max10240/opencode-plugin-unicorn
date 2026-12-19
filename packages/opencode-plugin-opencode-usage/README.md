@@ -13,7 +13,7 @@ footer shows this session's consumed amount instead:
 - Requests without caller-reported cost fields (older history, ChatGPT/Claude/Google subscription logins) are
   recomputed from stored tokens at catalog prices and labeled `est`; the peak multiplier is not applied to
   estimates. When both exist, the footer shows the approximate total first, then the split, e.g.
-  `≈ $0.048 ($0.036 exact + $0.012 est)`.
+  `≈$0.048 (+$0.012 est)`, where the parenthesized part is the estimated portion.
 
 Switching models keeps accumulating per message; compaction calls count too; reverting does not refund captured
 allowance; a fork starts at zero.
