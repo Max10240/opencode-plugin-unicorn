@@ -103,7 +103,7 @@ export function formatBrainTask(message: string, sharedDirectory: string): strin
 ${message}
 
 ---
-Reply to your Brain with the reply_to_brain tool.
+Reply to your Brain with the reply_to_brain tool (answer every pending request together in this reply, not one by one).
 Tip: If any files need your Brain's review, place them in ${sharedDirectory}; if none, ignore this.`
 }
 
