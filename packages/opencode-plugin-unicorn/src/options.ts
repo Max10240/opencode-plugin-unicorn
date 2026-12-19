@@ -1,6 +1,7 @@
 export interface UnicornOptions {
   readonly recommendedOpencodeConfig?: Readonly<Record<string, unknown>>
   readonly god?: Readonly<Record<string, unknown>>
+  readonly brainBody?: Readonly<Record<string, unknown>>
   readonly sendMessageAcrossSessions?: Readonly<Record<string, unknown>>
   readonly imageGen?: Readonly<Record<string, unknown>>
   readonly notepad?: Readonly<Record<string, unknown>>
@@ -23,6 +24,7 @@ export interface UnicornOptions {
   readonly features?: {
     readonly recommendedOpencodeConfig?: boolean
     readonly god?: boolean
+    readonly brainBody?: boolean
     readonly sendMessageAcrossSessions?: boolean
     readonly imageGen?: boolean
     readonly notepad?: boolean
@@ -65,6 +67,11 @@ export function godFeatureEnabled(options: Readonly<Record<string, unknown>>): b
   if (isRecord(features) && features.god === false) return false
   if (isRecord(features) && features.god === true) return true
   return isRecord(options.god)
+}
+
+export function brainBodyFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {
+  const features = options.features
+  return !isRecord(features) || features.brainBody !== false
 }
 
 export function sendMessageAcrossSessionsFeatureEnabled(options: Readonly<Record<string, unknown>>): boolean {

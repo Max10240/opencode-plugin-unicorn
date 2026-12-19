@@ -8,7 +8,7 @@ import {
   type CmuxNotifyOptions,
 } from "./options.js"
 import { ProjectTargetRegistry, type TargetStorage } from "./registry.js"
-import { cmuxBinary, isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "./session.js"
+import { cmuxBinary, isBusy, isNotificationMuted, ownsSession, resolveCmuxTarget, sessionSubtitle } from "./session.js"
 import { CmuxNotifyRpc } from "./rpc.js"
 import { TuiTargetStore } from "./targets.js"
 
@@ -21,6 +21,7 @@ type ActiveHooks = { readonly idle: HookRegistration; readonly prompt: HookRegis
 
 const MAX_SEED_PAGES = 10
 const SEED_PAGE_SIZE = 200
+const QUESTION_BODY = "Waiting for your answer"
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -94,6 +95,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     // Subagent (child) sessions never notify for their own turns; the parent's notification
     // still waits for them to drain.
     if (info.parentID != null) return false
+    if (isNotificationMuted(info)) return false
     if (fallback === undefined && !(await hasTarget(sessionID, info))) return false
     return true
   }
@@ -136,6 +138,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     if (info === undefined || !ownsSession(context.location, info)) return
     // Final choke point: a subagent session must never reach cmux, however it got here.
     if (info.parentID != null) return
+    if (isNotificationMuted(info)) return
     const target = await resolveSessionTarget(sessionID, info)
     if (target === undefined) return
     const result = await notifyCmux({
@@ -160,6 +163,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     notifyOnSuccess: options.notifyOnSuccess,
     notifyOnFailure: options.notifyOnFailure,
     notifyOnInterrupt: options.notifyOnInterrupt,
+    notifyOnQuestion: options.notifyOnQuestion,
     interruptReasons: options.interruptReasons,
     now: () => Date.now(),
     isBusy: async (sessionID) => {
@@ -174,6 +178,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     notifySuccess: (sessionID) => send(sessionID, "Task completed"),
     notifyFailure: (sessionID, error) => send(sessionID, failureBody(error, options.includeError)),
     notifyInterrupt: (sessionID, reason) => send(sessionID, `Interrupted (${reason})`),
+    notifyQuestion: (sessionID) => send(sessionID, QUESTION_BODY),
     onError: (error, sessionID) => console.warn(`Cmux notify failed for ${sessionID}: ${message(error)}`),
   })
 
@@ -373,6 +378,28 @@ async function watchEvents(
           const job = toJob(data.info)
           if (job) {
             void controller.onJob(job).catch((error) => console.warn(`Cmux notify job handling failed: ${message(error)}`))
+          }
+          continue
+        }
+        if (type === "form.created") {
+          const form = isRecord(data.form) ? data.form : undefined
+          const formID = typeof form?.id === "string" ? form.id : undefined
+          const formSessionID = typeof form?.sessionID === "string" ? form.sessionID : undefined
+          const metadata = isRecord(form?.metadata) ? form.metadata : undefined
+          if (formID !== undefined && formSessionID !== undefined && metadata?.kind === "question") {
+            void controller.onQuestion(formSessionID, formID).catch((error) => {
+              console.warn(`Cmux notify question handling failed for ${formSessionID}: ${message(error)}`)
+            })
+          }
+          continue
+        }
+        if (type === "form.replied" || type === "form.cancelled") {
+          const formID = typeof data.id === "string" ? data.id : undefined
+          const formSessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+          if (formID !== undefined && formSessionID !== undefined) {
+            void controller.onQuestionSettled(formSessionID, formID).catch((error) => {
+              console.warn(`Cmux notify question cleanup failed for ${formSessionID}: ${message(error)}`)
+            })
           }
           continue
         }

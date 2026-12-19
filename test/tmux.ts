@@ -1,4 +1,4 @@
-type Result = { exitCode: number; stdout: Buffer; stderr: Buffer }
+type Result = { exitCode: number | null; stdout: Buffer; stderr: Buffer }
 
 export function createTmux(
   run: (args: string[]) => Result = (args) => Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" }),

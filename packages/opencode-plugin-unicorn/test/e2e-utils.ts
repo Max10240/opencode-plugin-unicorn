@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -189,18 +189,20 @@ export async function createOpenCodeE2E(
         ...(options.imageGenEnabled === undefined ? {} : { imageGen: options.imageGenEnabled }),
       }
   const pluginOptions = { ...(Object.keys(features).length === 0 ? {} : { features }), ...options.pluginOptions }
+  const pluginPackagePath =
+    options.pluginPackage ?? (options.plugin === "image-gen"
+      ? path.resolve(import.meta.dir, "../../opencode-plugin-image-gen")
+      : options.plugin === "sensitive-encrypt"
+        ? path.resolve(import.meta.dir, "../../opencode-plugin-sensitive-encrypt")
+        : options.plugin === "session-record"
+          ? path.resolve(import.meta.dir, "../../opencode-plugin-session-record")
+          : path.resolve(import.meta.dir, ".."))
+  await assertDistFresh(pluginPackagePath)
   const config = {
     $schema: "https://opencode.ai/config.json",
     plugins: [
       {
-        package:
-          options.pluginPackage ?? (options.plugin === "image-gen"
-            ? path.resolve(import.meta.dir, "../../opencode-plugin-image-gen")
-            : options.plugin === "sensitive-encrypt"
-              ? path.resolve(import.meta.dir, "../../opencode-plugin-sensitive-encrypt")
-              : options.plugin === "session-record"
-                ? path.resolve(import.meta.dir, "../../opencode-plugin-session-record")
-                : path.resolve(import.meta.dir, "..")),
+        package: pluginPackagePath,
         ...(Object.keys(pluginOptions).length === 0 ? {} : { options: pluginOptions }),
       },
     ],
@@ -462,6 +464,56 @@ async function startMockProvider(): Promise<MockProvider> {
       return mock.getRequests().filter((entry) => entry.path.endsWith("/images/edits")).length
     },
     close: () => mock.stop(),
+  }
+}
+
+const distGuardIgnored = new Set(["node_modules", "dist", "coverage", "test", ".turbo"])
+
+/**
+ * The test server loads plugin packages through their dist exports. Fail fast when the package
+ * sources are newer than the newest dist file instead of silently testing stale code.
+ * Packed installs (no adjacent sources) are left alone.
+ */
+async function assertDistFresh(packagePath: string): Promise<void> {
+  const root = path.basename(packagePath) === "dist" ? path.dirname(packagePath) : packagePath
+  const newest = async (directory: string): Promise<number> => {
+    let result = 0
+    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      if (distGuardIgnored.has(entry.name)) continue
+      const file = path.join(directory, entry.name)
+      if (entry.isDirectory()) result = Math.max(result, await newest(file))
+      else if (entry.isFile()) result = Math.max(result, (await stat(file)).mtimeMs)
+    }
+    return result
+  }
+  const newestDist = async (directory: string): Promise<number> => {
+    let result = 0
+    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      const file = path.join(directory, entry.name)
+      if (entry.isDirectory()) result = Math.max(result, await newestDist(file))
+      else if (entry.isFile() && entry.name.endsWith(".js")) result = Math.max(result, (await stat(file)).mtimeMs)
+    }
+    return result
+  }
+  const dist = path.join(root, "dist")
+  const srcDir = path.join(root, "src")
+  if ((await stat(srcDir).catch(() => undefined)) === undefined) return
+  let sourceMtime = await newest(srcDir)
+  for (const name of ["index.ts", "tui.ts", "tui.tsx", "build.mjs", "package.json"]) {
+    const file = path.join(root, name)
+    sourceMtime = Math.max(sourceMtime, (await stat(file).catch(() => undefined))?.mtimeMs ?? 0)
+  }
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isFile() && entry.name.startsWith("tsconfig") && entry.name.endsWith(".json")) {
+      sourceMtime = Math.max(sourceMtime, (await stat(path.join(root, entry.name))).mtimeMs)
+    }
+  }
+  if (sourceMtime === 0) return
+  const distMtime = await newestDist(dist)
+  if (distMtime === 0 || sourceMtime > distMtime) {
+    throw new Error(
+      `Stale/missing build output for ${path.basename(root)}: test servers load dist, not src. Run bun run build at the repository root first.`,
+    )
   }
 }
 

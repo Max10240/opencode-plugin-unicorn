@@ -2,10 +2,11 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@max10240/opencode-plugin-cmux-notify",
   "version": "1.0.67",
-  "description": "Post a cmux notification when an OpenCode turn finishes, fails, or is interrupted",
+  "description": "Post a cmux notification when an OpenCode turn finishes, fails, is interrupted, or asks a question",
   "type": "module",
   "exports": {
     ".": "./dist/src/index.js",
+    "./controller": "./dist/src/controller.js",
     "./tui": "./dist/src/tui.js"
   },
   "scripts": {

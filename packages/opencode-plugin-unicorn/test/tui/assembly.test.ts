@@ -10,8 +10,8 @@ test("TUI assembly honors both the Unicorn feature gate and show-img's own neste
       let slots = 0
       const context = {
         options: {
-          features: { sessionRecord: false, promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false, ttft: false, sessionCost: false },
-          showImg: { features: { showImg: nested } },
+          features: { brainBody: false, sessionRecord: false, promptSearch: false, sessionSearch: false, showImg: feature, nonBlocking: false, infiniteLoop: false, delayedQueue: false, retry: false, recall: false, ttft: false, sessionCost: false },
+          showImg: { features: { brainBody: false, showImg: nested } },
         },
         ui: { slot: () => { slots++; return () => { slots-- } } },
         keymap: { layer: () => {} },
@@ -30,7 +30,7 @@ test("collapse transcript is wired through Unicorn's independent TUI feature gat
     let slots = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -74,7 +74,7 @@ test("ttft is wired through Unicorn's independent TUI feature gate", async () =>
     let slots = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -111,7 +111,7 @@ test("memories TUI honors its independent feature gate", async () => {
     let slots = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -147,7 +147,7 @@ test("recall TUI honors its independent feature gate", async () => {
     let slots = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -183,7 +183,7 @@ test("session cost is wired through Unicorn's independent TUI feature gate", asy
     let slots = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -224,7 +224,7 @@ test("dead loop is wired through Unicorn's independent TUI feature gate", async 
     let layers = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -256,7 +256,7 @@ test("non-blocking is wired through Unicorn's independent feature gate", async (
     let subscriptions = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -313,7 +313,7 @@ test("retry is wired through Unicorn's independent TUI feature gate", async () =
     let layers = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,
@@ -346,7 +346,7 @@ test("delayed queue is wired through Unicorn's independent TUI feature gate", as
     let slots = 0
     const context = {
       options: {
-        features: {
+        features: { brainBody: false,
           recommendedOpencodeConfig: false,
           sessionRecord: false,
           sendMessageAcrossSessions: false,

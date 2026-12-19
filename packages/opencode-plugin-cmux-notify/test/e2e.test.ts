@@ -71,6 +71,7 @@ printf '%s\\0' "$@" '' >> '${quotedLog}'
     ...(options.beforeStart === undefined ? {} : { beforeStart: options.beforeStart }),
     configure: (config) => {
       config.agents["cmux-child"] = { model: "openai/gpt-5.6-luna", mode: "subagent" }
+      config.permissions = { question: "allow" }
     },
   })
   return {
@@ -208,6 +209,39 @@ async function hold(e2e: E2E, sessionID: string, userMessage: string, content: s
   return () => writeFile(marker, "ready")
 }
 
+type SessionForm = { id: string; sessionID: string; metadata?: { kind?: string } }
+
+async function sessionForms(e2e: E2E, sessionID: string): Promise<SessionForm[]> {
+  const response = await api<{ data: SessionForm[] }>(e2e, `/api/session/${sessionID}/form`)
+  return response.data
+}
+
+function questionFixture(toolID: string, userMessage: string) {
+  return {
+    match: { userMessage, sequenceIndex: 0 },
+    response: {
+      toolCalls: [
+        {
+          id: toolID,
+          name: "question",
+          arguments: JSON.stringify({
+            questions: [
+              {
+                header: "E2E question header",
+                question: "Which option should I take?",
+                options: [
+                  { label: "Option A", description: "First option" },
+                  { label: "Option B", description: "Second option" },
+                ],
+              },
+            ],
+          }),
+        },
+      ],
+    },
+  }
+}
+
 test.serial("posts one workspace notification when a turn completes", async () => {
   const harness = lease(shared)
   try {
@@ -229,6 +263,121 @@ test.serial("posts one workspace notification when a turn completes", async () =
     })
     expect(notification?.["--surface"]).toBeUndefined()
     expect(await notificationsFor(harness.log, "Cmux-Success-E2E")).toHaveLength(1)
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("notifies when an agent asks a question and still notifies when the turn completes", async () => {
+  const harness = lease(shared)
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-Question-E2E")
+    const toolID = `call_cmux_question_${crypto.randomUUID().slice(0, 8)}`
+    harness.e2e.proxy.mock.prependFixture(questionFixture(toolID, "E2E_CMUX_QUESTION"))
+    harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content: "QUESTION_ANSWERED_OK" } })
+    await api(harness.e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_CMUX_QUESTION", delivery: "queue" })
+    await waitFor(async () => (await sessionForms(harness.e2e, sessionID)).length > 0, "question form was not created", 20_000)
+    await waitForNotification(harness.log, "Cmux-Question-E2E", "question notification was not posted")
+
+    const waiting = await notificationsFor(harness.log, "Cmux-Question-E2E")
+    expect(waiting).toHaveLength(1)
+    expect(waiting[0]).toMatchObject({
+      "--title": "OpenCode",
+      "--body": "Waiting for your answer",
+      "--workspace": "workspace-e2e",
+      "--desktop": "true",
+    })
+    expect(waiting[0]?.["--surface"]).toBeUndefined()
+    expect(await readNotifications(harness.log)).toHaveLength(1)
+
+    const [form] = await sessionForms(harness.e2e, sessionID)
+    expect(form).toBeDefined()
+    await api(harness.e2e, `/api/session/${sessionID}/form/${form!.id}/reply`, { answer: { q0: "Option A" } })
+    await waitFor(
+      async () => (await notificationsFor(harness.log, "Cmux-Question-E2E")).some((entry) => entry["--body"] === "Task completed"),
+      "completion notification after answering the question was not posted",
+      30_000,
+    )
+    expect((await notificationsFor(harness.log, "Cmux-Question-E2E")).map((entry) => entry["--body"])).toEqual([
+      "Waiting for your answer",
+      "Task completed",
+    ])
+  } finally {
+    await harness.close()
+  }
+})
+
+test.serial("never notifies for a subagent's question", async () => {
+  const harness = await createHarness({ env: { CMUX_WORKSPACE_ID: "workspace-child-question" } })
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-Child-Question-E2E")
+    const subagentCallID = `call_cmux_child_question_${crypto.randomUUID().slice(0, 8)}`
+    const questionToolID = `call_cmux_child_question_tool_${crypto.randomUUID().slice(0, 8)}`
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_CHILD_QUESTION_PARENT", sequenceIndex: 0 },
+      response: {
+        toolCalls: [
+          {
+            id: subagentCallID,
+            name: "subagent",
+            arguments: JSON.stringify({
+              agent: "cmux-child",
+              description: "Cmux child question",
+              prompt: "E2E_CMUX_CHILD_QUESTION_PROMPT",
+            }),
+          },
+        ],
+      },
+    })
+    harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: subagentCallID }, response: { content: "PARENT_DONE" } })
+    harness.e2e.proxy.mock.prependFixture({
+      match: { userMessage: /E2E_CMUX_CHILD_QUESTION_PROMPT/ },
+      response: {
+        toolCalls: [
+          {
+            id: questionToolID,
+            name: "question",
+            arguments: JSON.stringify({
+              questions: [
+                {
+                  header: "Child question header",
+                  question: "Which child option should I take?",
+                  options: [
+                    { label: "Option A", description: "First option" },
+                    { label: "Option B", description: "Second option" },
+                  ],
+                },
+              ],
+            }),
+          },
+        ],
+      },
+    })
+    harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: questionToolID }, response: { content: "CHILD_DONE" } })
+    await api(harness.e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_CMUX_CHILD_QUESTION_PARENT", delivery: "queue" })
+    const childSession = async () => {
+      const response = await api<{ data: Array<{ id: string; parentID?: string }> }>(
+        harness.e2e,
+        `/api/session?parentID=${sessionID}`,
+      )
+      return response.data.find((item) => item.id !== sessionID && item.parentID === sessionID)
+    }
+    await waitFor(async () => (await childSession()) !== undefined, "subagent session was not created", 30_000)
+    const child = await childSession()
+    const childQuestion = async () => {
+      const forms = await sessionForms(harness.e2e, child!.id)
+      return forms.find((form) => form.metadata?.kind === "question")
+    }
+    await waitFor(async () => (await childQuestion()) !== undefined, "subagent question form was not created", 30_000)
+    const form = await childQuestion()
+    expect(form).toBeDefined()
+    await api(harness.e2e, `/api/session/${child!.id}/form/${form!.id}/reply`, { answer: { q0: "Option A" } })
+    await waitForNotification(harness.log, "Cmux-Child-Question-E2E", "parent completion after the subagent question was not posted", 35_000)
+    const all = await readNotifications(harness.log)
+    expect(all.map((entry) => entry["--body"])).toEqual(["Task completed"])
+    expect(all[0]?.["--workspace"]).toBe("workspace-child-question")
   } finally {
     await harness.close()
   }
@@ -737,6 +886,33 @@ test.serial("never notifies for a subagent child session", async () => {
   }
 })
 
+test.serial("honors notifyOnQuestion false without affecting completion notifications", async () => {
+  const harness = await createHarness({
+    env: { CMUX_WORKSPACE_ID: "workspace-question-disabled" },
+    pluginOptions: { notifyOnQuestion: false },
+  })
+  try {
+    await clearNotifications(harness.log)
+    const sessionID = await createSession(harness.e2e, "Cmux-Question-Disabled")
+    const toolID = `call_cmux_question_disabled_${crypto.randomUUID().slice(0, 8)}`
+    harness.e2e.proxy.mock.prependFixture(questionFixture(toolID, "E2E_CMUX_QUESTION_DISABLED"))
+    harness.e2e.proxy.mock.prependFixture({ match: { toolCallId: toolID }, response: { content: "QUESTION_DISABLED_ANSWERED" } })
+    await api(harness.e2e, `/api/session/${sessionID}/prompt`, { text: "E2E_CMUX_QUESTION_DISABLED", delivery: "queue" })
+    await waitFor(async () => (await sessionForms(harness.e2e, sessionID)).length > 0, "question form was not created", 20_000)
+    const [form] = await sessionForms(harness.e2e, sessionID)
+    await api(harness.e2e, `/api/session/${sessionID}/form/${form!.id}/reply`, { answer: { q0: "Option A" } })
+    await waitFor(
+      async () => (await notificationsFor(harness.log, "Cmux-Question-Disabled")).some((entry) => entry["--body"] === "Task completed"),
+      "completion notification was not posted",
+      30_000,
+    )
+    const all = await notificationsFor(harness.log, "Cmux-Question-Disabled")
+    expect(all.map((entry) => entry["--body"])).toEqual(["Task completed"])
+  } finally {
+    await harness.close()
+  }
+})
+
 test.serial("omits the error text when includeError is false", async () => {
   const harness = await createHarness({
     env: { CMUX_WORKSPACE_ID: "workspace-no-error" },
@@ -1157,4 +1333,24 @@ test.serial("does not post outside cmux when no target is known", async () => {
   } finally {
     await harness.close()
   }
+})
+
+test.serial("does not notify for a session muted in metadata", async () => {
+  const harness = lease(shared)
+  const created = await api<{ data: { id: string } }>(harness.e2e, "/api/session", {
+    title: "Cmux-Muted-E2E",
+    agent: "compaction-e2e",
+    model: { providerID: "openai", id: "gpt-5.6-luna" },
+    location: { directory: harness.e2e.workspace },
+    metadata: { cmuxNotify: "muted" },
+  })
+  const sessionID = created.data.id
+  harness.e2e.proxy.mock.prependFixture({
+    match: { userMessage: "E2E_CMUX_MUTED", sequenceIndex: 0 },
+    response: { content: "MUTED_OK" },
+  })
+  await prompt(harness.e2e, sessionID, "E2E_CMUX_MUTED")
+  await waitFor(() => settled(harness.e2e, sessionID), "muted turn did not settle")
+  const entries = (await readNotifications(harness.log)).filter((entry) => entry["--subtitle"] === "Cmux-Muted-E2E")
+  expect(entries).toHaveLength(0)
 })

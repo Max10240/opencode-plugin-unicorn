@@ -115,11 +115,27 @@ async function prepareFiles(workspace: string, names: readonly string[], lines: 
   return (name: string) => path.join(notes, `${name}.md`)
 }
 
-function addReadFixtures(mock: { prependFixture: (fixture: any) => unknown }, steps: readonly string[], file: (name: string) => string) {
+function exactLastUserPrompt(expected: string) {
+  return (request: any) => {
+    const messages = (request?.messages ?? []) as Array<{ role?: string; content?: unknown }>
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]!.role !== "user") continue
+      const content = messages[index]!.content
+      const text = typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.map((part: any) => (typeof part?.text === "string" ? part.text : "")).join("")
+          : ""
+      return text === expected
+    }
+    return false
+  }
+}
+function addReadFixtures(mock: { prependFixture: (fixture: any) => unknown }, steps: readonly string[], file: (name: string) => string, firstPrompt: string) {
   const first = steps[0]!
   const calls = steps.map((name) => `call_${name}`)
   mock.prependFixture({
-    match: { userMessage: first },
+    match: { predicate: exactLastUserPrompt(firstPrompt) },
     response: { toolCalls: [{ id: calls[0], name: "read", arguments: JSON.stringify({ path: file(first) }) }] },
   })
   for (let index = 1; index < steps.length; index += 1) {
@@ -160,9 +176,9 @@ test("mid-turn compaction updates Recall and keeps Memories, without losing pre-
     const file = await prepareFiles(e2e.workspace, [...seed, ...trigger, ...tail], 40)
     const long = await prepareFiles(e2e.workspace, trigger, 220)
     const tailFile = await prepareFiles(e2e.workspace, tail, 40)
-    for (const name of seed) addReadFixtures(e2e.proxy.mock, [name], file)
-    addReadFixtures(e2e.proxy.mock, trigger, long)
-    for (const name of tail) addReadFixtures(e2e.proxy.mock, [name], tailFile)
+    for (const name of seed) addReadFixtures(e2e.proxy.mock, [name], file, "TURN_" + name + " read notes/" + name + ".md")
+    addReadFixtures(e2e.proxy.mock, trigger, long, "TURN_05 read notes/05.md through notes/16.md one at a time")
+    for (const name of tail) addReadFixtures(e2e.proxy.mock, [name], tailFile, "TURN_" + name + " read notes/" + name + ".md")
 
     const sessionID = await createSession(e2e, "Active-Compaction")
     await waitForRecord(e2e)

@@ -1,6 +1,6 @@
 # opencode-plugin-cmux-notify
 
-Post a cmux notification when an OpenCode turn actually finishes, fails, or is interrupted.
+Post a cmux notification when an OpenCode turn actually finishes, fails, is interrupted, or asks the user a question.
 
 The notification is addressed to the cmux workspace and surface of the TUI that displays the Session, so several
 workspaces and panes can run OpenCode against one shared server without their notifications crossing over.
@@ -11,9 +11,11 @@ cmux's own OpenCode integration reports a turn as soon as OpenCode's idle state 
 background shell, image job, or subagent is still working. This plugin waits for the watched background work to drain
 before it reports success. It uses:
 
-- the experimental `experimental.idle` session hook for success, with the background list OpenCode provides; and
+- the experimental `experimental.idle` session hook for success, with the background list OpenCode provides;
 - `session.execution.failed` / `session.execution.interrupted` for failure and interruption, because OpenCode does not
-  run the idle hook after either.
+  run the idle hook after either; and
+- `form.created` for Agent questions (`metadata.kind === "question"`), so the notification is posted immediately while
+  the turn waits for the answer.
 
 ## Usage
 
@@ -43,12 +45,20 @@ Both sides are needed for exact TUI pane targeting. The TUI process is the only 
 | Success | idle hook after watched background work drains | `Task completed` |
 | Failure | `session.execution.failed` | `Execution failed: <message>` |
 | Interruption | `session.execution.interrupted` | `Interrupted (<reason>)` |
+| Question pending | `form.created` with `metadata.kind === "question"` | `Waiting for your answer` |
 
 The title defaults to `OpenCode`. The subtitle is the session title, or the workspace folder when the session has no
 title. The notification targets the TUI surface by default, so it appears on the corresponding cmux tab/pane; set
 `target: "workspace"` for a workspace-level notification.
 
-Child sessions created by subagents never notify; only the parent's completion does, after they drain.
+Each question form notifies once. Answering or dismissing it does not withdraw that notification, and the turn's
+completion is still reported separately when it finishes. Child sessions created by subagents never notify, including
+for their own questions; only the parent's completion does, after they drain.
+
+## Muted sessions
+
+A session whose metadata sets `cmuxNotify` to `"muted"` never posts a notification, on success, failure, or interruption. This is the convention for background sessions that do not need the user's attention (for example, the Body session created by the brain-body plugin). Set it at session creation via session metadata.
+
 
 ## Options
 
@@ -59,6 +69,7 @@ Child sessions created by subagents never notify; only the parent's completion d
     "notifyOnSuccess": true,
     "notifyOnFailure": true,
     "notifyOnInterrupt": true,
+    "notifyOnQuestion": true,
     "interruptReasons": ["user", "superseded", "inactivity"],
     "waitForBackground": true,
     "waitKinds": ["shell", "subagent", "image", "video", "codemode"],
@@ -77,6 +88,7 @@ Child sessions created by subagents never notify; only the parent's completion d
 ```
 
 - `target`: `surface` (default) attaches the notification to the TUI surface/pane. `workspace` posts one workspace-level notification instead.
+- `notifyOnQuestion`: set to `false` to skip notifications when the Agent asks a question; other notifications are unaffected.
 - `interruptReasons`: defaults exclude `shutdown` because a restart resumes the turn. Add `shutdown` to notify for it.
 - `waitForBackground`: set to `false` to post success at the idle boundary even while background work runs.
 - `waitKinds`: background kinds that delay the success notification.

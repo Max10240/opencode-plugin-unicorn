@@ -29,6 +29,7 @@ export type CmuxNotifyControllerOptions = {
   readonly notifyOnSuccess: boolean
   readonly notifyOnFailure: boolean
   readonly notifyOnInterrupt: boolean
+  readonly notifyOnQuestion: boolean
   readonly interruptReasons: readonly string[]
   readonly now: () => number
   readonly timers?: CmuxNotifyTimers
@@ -38,6 +39,7 @@ export type CmuxNotifyControllerOptions = {
   readonly notifySuccess: (sessionID: string) => Promise<void>
   readonly notifyFailure: (sessionID: string, error: { readonly type?: string; readonly message?: string } | undefined) => Promise<void>
   readonly notifyInterrupt: (sessionID: string, reason: string) => Promise<void>
+  readonly notifyQuestion: (sessionID: string) => Promise<void>
   readonly onError: (error: unknown, sessionID: string) => void
 }
 
@@ -56,11 +58,12 @@ type State = {
  * Tracks one user turn per session. Success is reported at the `experimental.idle` boundary, after
  * every watched background job owned by the session (or a descendant) drains. Failure and
  * interruption are reported from execution events, because OpenCode does not run the idle hook
- * after either.
+ * after either. Questions are reported immediately when the form is created.
  */
 export class CmuxNotifyController {
   private readonly states = new Map<string, State>()
   private readonly jobs = new Map<string, BackgroundJob>()
+  private readonly questions = new Map<string, string>()
   private readonly parents = new Map<string, string | null>()
   private readonly locks = new Map<string, Promise<unknown>>()
   private readonly waitKinds: Set<string>
@@ -176,6 +179,28 @@ export class CmuxNotifyController {
     })
   }
 
+  /** Notify once per question form; answering or dismissing it later does not withdraw or repeat the notification. */
+  onQuestion(sessionID: string, formID: string): Promise<void> {
+    if (this.disposed || !this.options.notifyOnQuestion) return Promise.resolve()
+    return this.withLock(sessionID, async () => {
+      if (!(await this.allowed(sessionID))) return
+      if (this.questions.has(formID)) return
+      this.questions.set(formID, sessionID)
+      try {
+        await this.options.notifyQuestion(sessionID)
+      } catch (error) {
+        this.options.onError(error, sessionID)
+      }
+    })
+  }
+
+  onQuestionSettled(sessionID: string, formID: string): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    return this.withLock(sessionID, async () => {
+      if (this.questions.get(formID) === sessionID) this.questions.delete(formID)
+    })
+  }
+
   onJob(job: BackgroundJob): Promise<void> {
     if (this.disposed) return Promise.resolve()
     return this.withLock(`job:${job.id}`, async () => {
@@ -210,6 +235,7 @@ export class CmuxNotifyController {
     for (const state of this.states.values()) this.cancel(state)
     this.states.clear()
     this.jobs.clear()
+    this.questions.clear()
     this.parents.clear()
   }
 
@@ -349,6 +375,9 @@ export class CmuxNotifyController {
     this.states.delete(sessionID)
     for (const [id, job] of this.jobs) {
       if (job.sessionID === sessionID || job.childSessionID === sessionID) this.jobs.delete(id)
+    }
+    for (const [formID, owner] of this.questions) {
+      if (owner === sessionID) this.questions.delete(formID)
     }
     this.parents.delete(sessionID)
   }

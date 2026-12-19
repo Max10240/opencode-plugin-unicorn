@@ -64,6 +64,7 @@ TUI 连接远程 server 时，两端都要安装 Unicorn：server 配置控制 s
 | 功能 | 开关 | 作用 |
 | --- | --- | --- |
 | God agent | `features.god` | 注册 `god` agent（需显式启用），按 model ID 选择 system prompt |
+| Brain / Body | `features.brainBody` | 注册只负责决策的 `brain` agent，指挥专属 Body 会话并审阅共享文件 |
 | 延迟队列 | `features.delayedQueue` | 消息先入队，等会话空闲且所有被监听的后台工作结束后再执行 |
 | 自动后台 | `features.nonBlocking` | 把长时间运行的 Bash 和 subagent 转入后台，让你继续工作 |
 | Prompt 检索 | `features.promptSearch` | 搜索所有历史 session 的 prompt，并插入而不发送 |
@@ -78,7 +79,7 @@ TUI 连接远程 server 时，两端都要安装 Unicorn：server 配置控制 s
 | Important memories | `features.memories` | 把用户选中的回合收录到独立 Session Instruction；保留用户和 Agent 文本，超过 64K 字符时回退为 A ID，并提供可点击 Footer 面板 |
 | 折叠对话记录 | `features.collapseTranscript` | 用一个提示把对话里所有展开的思考和工具分组一起收起 |
 | 会话录制 | `features.sessionRecord` | 记录每次模型请求：全量、逐字节精确增量和便于阅读的 diff |
-| Cmux 通知 | `features.cmuxNotify` | 成功、失败或中断后，等后台工作结束再向对应 cmux surface/pane 推送通知 |
+| Cmux 通知 | `features.cmuxNotify` | 成功、失败或中断后，等后台工作结束再向对应 cmux surface/pane 推送通知；Agent 提问时立即通知 |
 | TTFT | `features.ttft` | 在 prompt footer 显示最近一轮的首 token 等待时间 |
 | 记事本 | `features.notepad` | 支持 session 目标，以及按 session、文件夹或全局保存笔记，不打断对话 |
 | 敏感信息加密 | `features.sensitiveEncrypt` | 用公钥加密敏感内容，只解密到文件 |
@@ -96,6 +97,7 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 | 功能 | 嵌套对象 | 常用参数 |
 | --- | --- | --- |
 | God agent | `god` | `models`、`sourceBaseUrl`、`cache`、`cacheTtlMs`、`timeoutMs` |
+| Brain / Body | `brainBody` | 用 `features.brainBody` 开关；无需额外参数 |
 | 延迟队列 | `delayedQueue` | `keybind`（默认 `<leader>d`）、`queueKeybind`（默认 `f9`）、`recheckMs`（默认 `5000`）、`waitKinds`、`waitDescendants`、`pauseOnInterrupt`、`pauseOnFailure` |
 | 自动后台 | `nonBlocking` | `thresholdMs`（默认 `10000`） |
 | Prompt 检索 | `promptSearch` | `keybind`（默认 `ctrl+shift+r`）、`maxPrompts`（默认 `2000`）、`defaultScope`（`all` 或 `project`） |
@@ -110,7 +112,7 @@ Unicorn 会把每个同名嵌套对象原样传给对应插件。默认值由插
 | Important memories | `memories` | `maxChars`、`keybind` |
 | 折叠对话记录 | `collapseTranscript` | 用 `features.collapseTranscript` 开关；无需额外参数 |
 | 会话录制 | `sessionRecord` | `keybind`（默认 `ctrl+shift+g`）、`directory`、`maxHumanDiffBytes` |
-| Cmux 通知 | `cmuxNotify` | `target`（`workspace` 或 `surface`）、`notifyOnSuccess`、`notifyOnFailure`、`notifyOnInterrupt`、`interruptReasons`、`waitKinds`、`waitForBackground`、`waitDescendants`、`desktop` |
+| Cmux 通知 | `cmuxNotify` | `target`（`workspace` 或 `surface`）、`notifyOnSuccess`、`notifyOnFailure`、`notifyOnInterrupt`、`notifyOnQuestion`、`interruptReasons`、`waitKinds`、`waitForBackground`、`waitDescendants`、`desktop` |
 | TTFT | `ttft` | 用 `features.ttft` 开关；无需额外参数 |
 | 敏感信息加密 | `sensitiveEncrypt` | `publicKeyFileForEncrypt`、`privateKeyFileForDecrypt`、`maxBytes` |
 | 敏感信息保护 | `sensitiveProtection` | `files`、`maxContentBytes`、`notifications`、`historyLimit`、`historyKeybind` |

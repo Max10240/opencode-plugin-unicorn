@@ -64,7 +64,7 @@ Before consulting OpenCode source, update the checkout at `/Users/max/daily/open
 - Assert behavior, not incidental text: exact counts, absence, persisted state (RPC/export/DB), tool-call arguments. A toast check or `includes` alone cannot catch duplicate sends, cross-session leaks, or stale queues.
 - Use `test/fixtures/conversation.ts` (`seedConversation`, one full default fixture with all turn shapes, compactions, images and aggregation turns mixed in) for history-dependent behavior. Seed a fresh session per case; never share mutable state.
 - Test interaction sequences, not just one-shot renders, and assert isolation for shared state with absence checks on sibling sessions and sibling folders.
-- Tests must never use sleeps or retries to handle async behavior; wait on deterministic observable state instead, and resolve ambiguous flows at their root cause rather than papering over them.
+- Tests must never use sleeps or retries to handle async behavior; wait on deterministic observable state instead, and resolve ambiguous flows at their root cause rather than papering over them. Never add artificial latency or sleep-based synchronization to tests.
 - Run `bun run test:e2e:changed` before handoff; if it selects no suite for your change, add one.
 
 ## Local Shadow Snapshot

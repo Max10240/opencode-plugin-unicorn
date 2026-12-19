@@ -18,8 +18,9 @@ import { setupSessionRecordTui } from "@max10240/opencode-plugin-session-record/
 import { setupCmuxNotifyTui } from "@max10240/opencode-plugin-cmux-notify/tui"
 import { setupTtftTui } from "@max10240/opencode-plugin-ttft/tui"
 import { setupSendMessageTui } from "@max10240/opencode-plugin-send-message-across-sessions/tui"
+import { setupBrainBodyTui } from "@max10240/opencode-plugin-brain-body/tui"
 import { unicornStatusCommand } from "./status-dialog.js"
-import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeUsageChildContext, promptSearchFeatureEnabled, sessionCostFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled } from "./options.js"
+import { childContext, nonBlockingFeatureEnabled, notepadFeatureEnabled, opencodeUsageChildContext, promptSearchFeatureEnabled, sessionCostFeatureEnabled, sensitiveEncryptFeatureEnabled, sensitiveProtectionFeatureEnabled, sessionSearchFeatureEnabled, showImgFeatureEnabled, infiniteLoopFeatureEnabled, delayedQueueFeatureEnabled, retryFeatureEnabled, memoriesFeatureEnabled, recallFeatureEnabled, collapseTranscriptFeatureEnabled, sessionRecordFeatureEnabled, cmuxNotifyFeatureEnabled, ttftFeatureEnabled, sendMessageAcrossSessionsFeatureEnabled, brainBodyFeatureEnabled } from "./options.js"
 import { disposeAllSync } from "./cleanup.js"
 
 export default Plugin.define({
@@ -83,6 +84,10 @@ export default Plugin.define({
     }
     if (sendMessageAcrossSessionsFeatureEnabled(context.options)) {
       const cleanup = setupSendMessageTui(childContext(context, "sendMessageAcrossSessions"))
+      if (cleanup) cleanups.push(cleanup)
+    }
+    if (brainBodyFeatureEnabled(context.options)) {
+      const cleanup = setupBrainBodyTui(childContext(context, "brainBody"))
       if (cleanup) cleanups.push(cleanup)
     }
     return () => disposeAllSync(cleanups)

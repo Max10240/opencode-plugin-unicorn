@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { cmuxBinary, isBusy, ownsSession, resolveCmuxTarget, sessionSubtitle } from "../src/session.js"
+import { cmuxBinary, isBusy, isNotificationMuted, ownsSession, resolveCmuxTarget, sessionSubtitle } from "../src/session.js"
 
 test("resolves the workspace from the environment", () => {
   expect(resolveCmuxTarget({ target: "workspace" }, { CMUX_WORKSPACE_ID: "w1", CMUX_SURFACE_ID: "s1" })).toEqual({
@@ -38,6 +38,15 @@ test("a session subtitle prefers the session title and falls back to the folder"
   expect(sessionSubtitle({ location: { directory: "/work/tree" } })).toBe("tree")
   expect(sessionSubtitle({ title: "  ", location: { directory: "/work/tree" } })).toBe("tree")
   expect(sessionSubtitle({})).toBe("OpenCode")
+})
+
+test("only sessions explicitly muted in metadata are notification-muted", () => {
+  expect(isNotificationMuted({ metadata: { cmuxNotify: "muted" } })).toBe(true)
+  expect(isNotificationMuted({ metadata: { cmuxNotify: "other" } })).toBe(false)
+  expect(isNotificationMuted({ metadata: {} })).toBe(false)
+  expect(isNotificationMuted({})).toBe(false)
+  expect(isNotificationMuted(undefined)).toBe(false)
+  expect(isNotificationMuted(null)).toBe(false)
 })
 
 test("busy compares the last busy and idle timestamps", () => {

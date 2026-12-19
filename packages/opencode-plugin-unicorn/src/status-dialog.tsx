@@ -63,6 +63,7 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Send message", !isFalse(options.features, "sendMessageAcrossSessions"), "cross-session messaging", "features.sendMessageAcrossSessions=false"),
     feature("Recommended config", recommendedConfigFeatureOption(options) !== false, "rules and commands", "features.recommendedOpencodeConfig=false"),
     feature("God agent", godFeatureEnabled(options), "opt-in prompt override", "enable features.god or provide god options"),
+    feature("Brain / Body", !isFalse(options.features, "brainBody"), "decision and execution sessions", "features.brainBody=false"),
     feature("Infinite loop", !isFalse(options.features, "infiniteLoop"), "idle nudges for activated sessions", "features.infiniteLoop=false"),
     feature("Delayed queue", !isFalse(options.features, "delayedQueue"), "idle-gated message queue", "features.delayedQueue=false"),
     feature("Retry", !isFalse(options.features, "retry"), "interrupt and send Continue", "features.retry=false"),
@@ -70,7 +71,7 @@ function UnicornStatusDialog(props: { context: Context }) {
     feature("Important memories", !isFalse(options.features, "memories"), "user-curated session memories", "features.memories=false"),
     feature("Collapse transcript", !isFalse(options.features, "collapseTranscript"), "one-click transcript folding", "features.collapseTranscript=false"),
     feature("Session record", !isFalse(options.features, "sessionRecord"), "record model request diffs", "features.sessionRecord=false"),
-    feature("Cmux notify", !isFalse(options.features, "cmuxNotify"), "workspace completion notifications", "features.cmuxNotify=false"),
+    feature("Cmux notify", !isFalse(options.features, "cmuxNotify"), "turn and question notifications", "features.cmuxNotify=false"),
     feature("TTFT", !isFalse(options.features, "ttft"), "latest turn time to first token", "features.ttft=false"),
   ]
   const defaults = () => [
