@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@max10240/opencode-plugin-ttft",
-  "version": "1.0.67",
+  "version": "1.0.68",
   "description": "Show the latest turn's time to first token (TTFT) in the prompt footer, using the core step timing",
   "type": "module",
   "exports": {
