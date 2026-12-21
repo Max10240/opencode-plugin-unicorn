@@ -58,6 +58,9 @@ export function setupCmuxNotifyTui(
   const jumpOnNotify = context.options?.jumpOnNotify !== false
   let currentSession: string | undefined
   let pendingJump: string | undefined
+  // Unknown at startup is treated as focused: never surprise-switch a TUI until it has
+  // actually been blurred, which also covers a TUI that starts in the active workspace.
+  let focused: boolean | undefined
   let pending: string[] = []
   let disposed = false
   let running = false
@@ -150,6 +153,8 @@ export function setupCmuxNotifyTui(
 
   const onNotified = (event: unknown) => {
     if (disposed || !jumpOnNotify) return
+    // Already looking at this TUI: keep the notification, but do not schedule a tab jump.
+    if (focused !== false) return
     const payload = typeof event === "object" && event !== null ? (event as { readonly data?: unknown }).data : undefined
     if (typeof payload !== "object" || payload === null) return
     const data = payload as Record<string, unknown>
@@ -167,6 +172,17 @@ export function setupCmuxNotifyTui(
     const tabs = context.ui?.tabs
     if (tabs?.enabled?.() && tabs.focus(target)) return
     context.ui?.router?.navigate?.({ type: "session", sessionID: target })
+  }
+
+  const onFocus = () => {
+    focused = true
+    jumpToPending()
+  }
+  const onBlur = () => {
+    focused = false
+  }
+  const onKeypress = () => {
+    focused = true
   }
 
   const stop = reactivity.root((dispose) => {
@@ -194,7 +210,9 @@ export function setupCmuxNotifyTui(
     } catch {
       offNotified = undefined
     }
-    context.renderer?.on?.("focus", jumpToPending)
+    context.renderer?.on?.("focus", onFocus)
+    context.renderer?.on?.("blur", onBlur)
+    context.renderer?.keyInput?.on?.("keypress", onKeypress)
   }
   const offDeleted =
     context.data?.on?.("session.deleted", (event) => forget(event.data.sessionID)) ?? (() => {})
@@ -219,7 +237,11 @@ export function setupCmuxNotifyTui(
     offConnected()
     offPlugin()
     offNotified?.()
-    if (jumpOnNotify) context.renderer?.off?.("focus", jumpToPending)
+    if (jumpOnNotify) {
+      context.renderer?.off?.("focus", onFocus)
+      context.renderer?.off?.("blur", onBlur)
+      context.renderer?.keyInput?.off?.("keypress", onKeypress)
+    }
     offDeleted()
     offMoved()
     const client = rpc()

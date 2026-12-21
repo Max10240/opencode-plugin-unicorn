@@ -169,6 +169,9 @@ test("keeps a background tab's completion on the TUI surface", async () => {
     expect(surfaceOf(owned, first)).toMatchObject({ workspace: WORKSPACE, surface: SURFACE })
     expect(surfaceOf(owned, second)).toMatchObject({ workspace: WORKSPACE, surface: SURFACE })
 
+    // The TUI is showing the other tab and is away in another workspace.
+    tui.type("\u001b[O")
+
     // The first session is no longer displayed; a turn finishing there must still notify this TUI.
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_CMUX_TUI_BACKGROUND", sequenceIndex: 0 },
@@ -183,8 +186,8 @@ test("keeps a background tab's completion on the TUI surface", async () => {
     const [notification] = await notifications("Cmux-TuiTabs-A")
     expect(notification).toMatchObject({ "--workspace": WORKSPACE, "--surface": SURFACE })
 
-    // The TUI is showing the other tab. Its next focus event jumps to the session that notified.
-    tui.type("\u001b[O\u001b[I")
+    // Its next focus event jumps to the session that notified while the TUI was away.
+    tui.type("\u001b[I")
     await tui.waitFor("BACKGROUND_OK", "focusing the TUI did not jump to the notified session", 30_000)
 
     // Exiting the TUI releases every target it owned.

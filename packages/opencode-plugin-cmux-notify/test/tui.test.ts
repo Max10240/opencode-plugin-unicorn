@@ -29,6 +29,7 @@ function fixture(
   const handlers = new Map<string, Array<(event: unknown) => void>>()
   const rpcHandlers = new Map<string, Array<(event: unknown) => void>>()
   const rendererHandlers = new Map<string, Set<() => void>>()
+  const keyHandlers = new Map<string, Set<() => void>>()
   const tabFocusCalls: string[] = []
   const navigateCalls: Array<Record<string, unknown>> = []
   let tabsEnabled = true
@@ -49,6 +50,14 @@ function fixture(
         rendererHandlers.set(name, set)
       },
       off: (name: string, handler: () => void) => removeListener(rendererHandlers, name, handler),
+      keyInput: {
+        on: (name: string, handler: () => void) => {
+          const set = keyHandlers.get(name) ?? new Set()
+          set.add(handler)
+          keyHandlers.set(name, set)
+        },
+        off: (name: string, handler: () => void) => removeListener(keyHandlers, name, handler),
+      },
     },
     client: {
       rpc: () => ({
@@ -132,12 +141,17 @@ function fixture(
     blurTui() {
       for (const handler of rendererHandlers.get("blur") ?? []) handler()
     },
+    pressKey() {
+      for (const handler of keyHandlers.get("keypress") ?? []) handler()
+    },
     setTabsEnabled(next: boolean) {
       tabsEnabled = next
     },
     listenerCounts() {
       return {
         focus: rendererHandlers.get("focus")?.size ?? 0,
+        blur: rendererHandlers.get("blur")?.size ?? 0,
+        keypress: keyHandlers.get("keypress")?.size ?? 0,
         notified: rpcHandlers.get("notified")?.length ?? 0,
       }
     },
@@ -361,13 +375,13 @@ async function twoOwnedSessions() {
   return { fx, cleanup }
 }
 
-test("focuses the completed session's tab when the TUI gains focus", async () => {
+test("focuses the completed session's tab when the TUI gains focus after being away", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
+  fx.blurTui()
   fx.emitRpc("notified", notified("s1"))
   expect(fx.tabFocusCalls).toEqual([])
   expect(fx.currentRoute()).toEqual({ type: "session", sessionID: "s2" })
 
-  fx.blurTui()
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual(["s1"])
   expect(fx.currentRoute()).toEqual({ type: "session", sessionID: "s1" })
@@ -376,12 +390,14 @@ test("focuses the completed session's tab when the TUI gains focus", async () =>
 
 test("jumps to the latest notified session and ignores notifications for another TUI", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
+  fx.blurTui()
   fx.emitRpc("notified", notified("s2", { pid: process.pid + 1 }))
   fx.emitRpc("notified", notified("s1", { surface: "another-surface", pid: undefined }))
   fx.emitRpc("notified", notified("s1", { workspace: "another-workspace", pid: undefined, surface: undefined }))
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual([])
 
+  fx.blurTui()
   fx.emitRpc("notified", notified("s2"))
   fx.emitRpc("notified", notified("s1"))
   fx.focusTui()
@@ -392,25 +408,50 @@ test("jumps to the latest notified session and ignores notifications for another
 
 test("workspace-level notifications match this TUI when no pid or surface is present", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
+  fx.blurTui()
   fx.emitRpc("notified", notified("s1", { pid: undefined, surface: undefined }))
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual(["s1"])
   cleanup?.()
 })
 
-test("does not jump while focused and jumps on the next focus event", async () => {
+test("ignores notifications while focused so a later focus event does not jump", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
+  fx.focusTui()
   fx.emitRpc("notified", notified("s1"))
   expect(fx.tabFocusCalls).toEqual([])
-  expect(fx.currentRoute()).toEqual({ type: "session", sessionID: "s2" })
+  fx.blurTui()
   fx.focusTui()
-  expect(fx.tabFocusCalls).toEqual(["s1"])
+  expect(fx.tabFocusCalls).toEqual([])
+  expect(fx.currentRoute()).toEqual({ type: "session", sessionID: "s2" })
+  cleanup?.()
+})
+
+test("treats unknown initial focus as focused until the TUI is actually blurred", async () => {
+  const { fx, cleanup } = await twoOwnedSessions()
+  fx.emitRpc("notified", notified("s1"))
+  fx.focusTui()
+  fx.blurTui()
+  fx.focusTui()
+  expect(fx.tabFocusCalls).toEqual([])
+  cleanup?.()
+})
+
+test("keyboard input marks the TUI focused for notification handling", async () => {
+  const { fx, cleanup } = await twoOwnedSessions()
+  fx.blurTui()
+  fx.pressKey()
+  fx.emitRpc("notified", notified("s1"))
+  fx.blurTui()
+  fx.focusTui()
+  expect(fx.tabFocusCalls).toEqual([])
   cleanup?.()
 })
 
 test("falls back to router navigation when tabs are disabled", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
   fx.setTabsEnabled(false)
+  fx.blurTui()
   fx.emitRpc("notified", notified("s1"))
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual([])
@@ -421,11 +462,13 @@ test("falls back to router navigation when tabs are disabled", async () => {
 
 test("does not jump to a session that was deleted or moved away", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
+  fx.blurTui()
   fx.emitRpc("notified", notified("s1"))
   fx.emit("session.deleted", { type: "session.deleted", data: { sessionID: "s1" } })
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual([])
 
+  fx.blurTui()
   fx.emitRpc("notified", notified("s2"))
   fx.emit("session.moved", {
     type: "session.moved",
@@ -442,7 +485,8 @@ test("honors jumpOnNotify false while still registering targets", async () => {
   const cleanup = setupCmuxNotifyTui(fx.context, fx.reactivity)
   await drain()
   expect(registered(fx.calls)).toEqual(["s1"])
-  expect(fx.listenerCounts()).toEqual({ focus: 0, notified: 0 })
+  expect(fx.listenerCounts()).toEqual({ focus: 0, blur: 0, keypress: 0, notified: 0 })
+  fx.blurTui()
   fx.emitRpc("notified", notified("s1"))
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual([])
@@ -451,9 +495,10 @@ test("honors jumpOnNotify false while still registering targets", async () => {
 
 test("removes notification and focus listeners on cleanup", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
-  expect(fx.listenerCounts()).toEqual({ focus: 1, notified: 1 })
+  expect(fx.listenerCounts()).toEqual({ focus: 1, blur: 1, keypress: 1, notified: 1 })
   cleanup?.()
-  expect(fx.listenerCounts()).toEqual({ focus: 0, notified: 0 })
+  expect(fx.listenerCounts()).toEqual({ focus: 0, blur: 0, keypress: 0, notified: 0 })
+  fx.blurTui()
   fx.emitRpc("notified", notified("s1"))
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual([])
