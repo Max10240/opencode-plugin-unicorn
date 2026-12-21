@@ -18,26 +18,34 @@ function assistant(id: string, created: number) {
 async function renderFooter(options: {
   readonly messages: unknown[]
   readonly official: number
-  readonly captured: { allowance: number; listCost: number; cost: number; count: number; firstCapturedAt: number }
+  readonly captured: { allowance: number; listCost: number; cost: number; count: number; estimated: number; firstCapturedAt: number }
+  readonly family?: string[]
+  readonly messagesById?: Record<string, unknown[]>
+  readonly capturedById?: Record<string, { allowance: number; listCost: number; cost: number; count: number; estimated: number; firstCapturedAt: number }>
 }) {
   const [slot, setSlot] = createSignal<SlotClaim>()
+  const loadCalls: string[] = []
   let cleanup: (() => void) | undefined
   const context = {
     options: {},
     theme: THEME,
     client: {
       rpc: () => ({
-        sessionCost: async () => options.captured,
+        sessionCost: async (input?: { sessionID?: string }) => (input?.sessionID ? (options.capturedById?.[input.sessionID] ?? options.captured) : options.captured),
         accounts: async () => ({ accounts: [] }),
         list: async () => ({ accounts: [] }),
       }),
     },
     data: {
       session: {
-        message: { list: () => options.messages },
+        message: {
+          list: (id: string) => options.messagesById?.[id] ?? options.messages,
+          loadMore: async (id: string) => { loadCalls.push(id) },
+          more: () => true,
+        },
         get: () => ({ location: undefined }),
         cost: () => options.official,
-        family: (id: string) => [id],
+        family: (id: string) => options.family ?? [id],
       },
       location: {
         model: {
@@ -84,16 +92,16 @@ async function renderFooter(options: {
     }
     throw new Error(`${message}\n${app.captureCharFrame()}`)
   }
-  return { app, cleanup: () => cleanup?.(), waitFor }
+  return { app, cleanup: () => cleanup?.(), waitFor, loadCalls }
 }
 
-const ZERO = { allowance: 0, listCost: 0, cost: 0, count: 0, firstCapturedAt: 0 }
+const ZERO = { allowance: 0, listCost: 0, cost: 0, count: 0, estimated: 0, firstCapturedAt: 0 }
 
 test("shows captured allowance only when every message is covered", async () => {
   const view = await renderFooter({
     messages: [assistant("m1", 1_000)],
     official: 0,
-    captured: { allowance: 0.036, listCost: 0.06, cost: 0, count: 3, firstCapturedAt: 500 },
+    captured: { allowance: 0.036, listCost: 0.06, cost: 0, count: 3, estimated: 0, firstCapturedAt: 500 },
   })
   try {
     await view.waitFor(() => view.app.captureCharFrame().includes("$0.036"), "captured amount was not shown")
@@ -108,11 +116,33 @@ test("shows the combined total with exact and estimated parts", async () => {
   const view = await renderFooter({
     messages: [assistant("old", 500), assistant("new", 1_500)],
     official: 0,
-    captured: { allowance: 0.036, listCost: 0.06, cost: 0, count: 1, firstCapturedAt: 1_000 },
+    captured: { allowance: 0.036, listCost: 0.06, cost: 0, count: 1, estimated: 0.012, firstCapturedAt: 1_000 },
   })
   try {
-    await view.waitFor(() => view.app.captureCharFrame().includes("($0.036 exact + $0.012 est)"), "mixed total was not shown")
-    expect(view.app.captureCharFrame()).toContain("≈ $0.048")
+    await view.waitFor(() => view.app.captureCharFrame().includes("≈$0.048 (+$0.012 est)"), "mixed total was not shown")
+  } finally {
+    view.cleanup()
+    view.app.renderer.destroy()
+  }
+})
+
+test("root footer includes subagent child captures and estimates", async () => {
+  const view = await renderFooter({
+    messages: [],
+    messagesById: {
+      ses: [assistant("root-new", 1_500)],
+      ses_child: [assistant("child-old", 500), assistant("child-new", 1_500)],
+    },
+    family: ["ses", "ses_child"],
+    official: 0,
+    captured: ZERO,
+    capturedById: {
+      ses: { allowance: 0.036, listCost: 0.06, cost: 0, count: 1, estimated: 0, firstCapturedAt: 1_000 },
+      ses_child: { allowance: 0.01, listCost: 0.02, cost: 0, count: 1, estimated: 0.012, firstCapturedAt: 1_000 },
+    },
+  })
+  try {
+    await view.waitFor(() => view.app.captureCharFrame().includes("≈$0.058 (+$0.012 est)"), "family total was not shown")
   } finally {
     view.cleanup()
     view.app.renderer.destroy()
@@ -120,9 +150,9 @@ test("shows the combined total with exact and estimated parts", async () => {
 })
 
 test("shows estimated only for historical sessions and nothing when official cost exists", async () => {
-  const estimated = await renderFooter({ messages: [assistant("old", 500)], official: 0, captured: ZERO })
+  const estimated = await renderFooter({ messages: [assistant("old", 500)], official: 0, captured: { ...ZERO, estimated: 0.012 } })
   try {
-    await estimated.waitFor(() => estimated.app.captureCharFrame().includes("≈ $0.012 est"), "estimated amount was not shown")
+    await estimated.waitFor(() => estimated.app.captureCharFrame().includes("≈$0.012 est"), "estimated amount was not shown")
   } finally {
     estimated.cleanup()
     estimated.app.renderer.destroy()
@@ -130,7 +160,7 @@ test("shows estimated only for historical sessions and nothing when official cos
   const hidden = await renderFooter({
     messages: [assistant("m1", 500)],
     official: 1.5,
-    captured: { allowance: 0.036, listCost: 0.06, cost: 0, count: 1, firstCapturedAt: 400 },
+    captured: { allowance: 0.036, listCost: 0.06, cost: 0, count: 1, estimated: 0.012, firstCapturedAt: 400 },
   })
   try {
     await hidden.app.flush()

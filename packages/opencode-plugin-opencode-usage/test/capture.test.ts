@@ -29,6 +29,13 @@ test("streams parser keeps only the final usage payload and tolerates split chun
   expect(parser2.finish()).toEqual({ cost: 0, listCost: 0.00236933, allowance: 0.0014216, billingSource: "go" })
 })
 
+test("parser merges fields split across chunks instead of overwriting", () => {
+  const parser = new UsageCaptureParser()
+  parser.push(`data: ${JSON.stringify({ usage: { opencode: { list_cost: 0.002, allowance: 0.0012 } } })}\n\n`)
+  parser.push(`data: ${JSON.stringify({ usage: { cost: 0 } })}\n\n`)
+  expect(parser.finish()).toEqual({ cost: 0, listCost: 0.002, allowance: 0.0012 })
+})
+
 test("captureFromResponse reads SSE bodies and JSON bodies", async () => {
   const sse = new Response(`data: {"choices":[]}\n\ndata: ${JSON.stringify({ usage })}\n\ndata: [DONE]\n\n`, {
     headers: { "content-type": "text/event-stream" },

@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import { ZERO_TOTALS, type SessionCostTotals } from "./cost-store.js"
 import { sessionCostEnabled } from "./options.js"
 import { OpencodeUsageRpc } from "./rpc.js"
-import { estimateSessionCost, livePriceMap, loadFallbackPrices, mapPriceResolver, type CostMessage, type PriceResolver } from "./session-cost.js"
+import type { CostMessage } from "./session-cost.js"
 
 export default Plugin.define({
   id: "max10240.opencode-usage.tui",
@@ -51,32 +51,37 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
     const id = sessionID()
     return id ? context.data.session.cost(id) : 0
   })
+  // Root sessions include their subagent children; child and fork sessions show only themselves.
+  const viewIDs = createMemo<string[]>(() => {
+    const id = sessionID()
+    if (!id) return []
+    const info = session()
+    if (info?.parentID || info?.fork) return [id]
+    return context.data.session.family?.(id) ?? [id]
+  })
+  const messagesFor = (id: string): readonly CostMessage[] =>
+    (context.data.session.message.list(id) ?? []) as unknown as CostMessage[]
   const messages = createMemo<readonly CostMessage[]>(() => {
     const id = sessionID()
     if (!id) return []
     return (context.data.session.message.list(id) ?? []) as unknown as CostMessage[]
   })
-  const [captured, setCaptured] = createSignal<SessionCostTotals>({ ...ZERO_TOTALS })
+  const [capturedById, setCapturedById] = createSignal<Record<string, SessionCostTotals>>({})
 
   createEffect(() => {
-    const id = sessionID()
-    void messages().length
-    if (!id) {
-      setCaptured({ ...ZERO_TOTALS })
+    const ids = viewIDs()
+    void ids.reduce((total, id) => total + messagesFor(id).length, 0)
+    if (ids.length === 0) {
+      setCapturedById({})
       return
     }
-    const info = session()
-    const ids =
-      !info?.parentID && !info?.fork
-        ? (context.data.session.family?.(id) ?? [id])
-        : [id]
     const rpc = (context.client?.rpc as ((definition: unknown) => Record<string, unknown> | undefined) | undefined)?.(
       OpencodeUsageRpc,
     ) as
       | { sessionCost?: (input: { sessionID: string }) => Promise<Partial<SessionCostTotals> | undefined> }
       | undefined
     if (!rpc?.sessionCost) {
-      setCaptured({ ...ZERO_TOTALS })
+      setCapturedById({})
       return
     }
     let alive = true
@@ -89,72 +94,34 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
       ),
     ).then((results) => {
       if (!alive) return
-      let allowance = 0
-      let listCost = 0
-      let cost = 0
-      let count = 0
-      let firstCapturedAt = 0
-      for (const result of results) {
-        if (!result) continue
-        allowance += result.allowance ?? 0
-        listCost += result.listCost ?? 0
-        cost += result.cost ?? 0
-        count += result.count ?? 0
-        const first = result.firstCapturedAt ?? 0
-        if (first > 0 && (firstCapturedAt === 0 || first < firstCapturedAt)) firstCapturedAt = first
-      }
-      setCaptured({ allowance, listCost, cost, count, firstCapturedAt })
+      const byId: Record<string, SessionCostTotals> = {}
+      ids.forEach((sid, index) => {
+        const result = results[index]
+        byId[sid] = result
+          ? {
+              allowance: result.allowance ?? 0,
+              listCost: result.listCost ?? 0,
+              cost: result.cost ?? 0,
+              count: result.count ?? 0,
+              estimated: result.estimated ?? 0,
+              estSeq: 0,
+              estCapturedCount: 0,
+              firstCapturedAt: result.firstCapturedAt ?? 0,
+            }
+          : { ...ZERO_TOTALS }
+      })
+      setCapturedById(byId)
     })
   })
 
-  const models = createMemo(() => {
-    try {
-      return context.data.location.model.list(session()?.location) ?? []
-    } catch {
-      return []
-    }
-  })
-  const liveMap = createMemo(() => livePriceMap(models() as unknown[]))
-  const [fallback, setFallback] = createSignal<Map<string, readonly import("./session-cost.js").PriceTier[]> | undefined>(undefined)
-  let fallbackLoading = false
-  createEffect(() => {
-    void messages()
-    if (fallback() || fallbackLoading) return
-    const live = mapPriceResolver(liveMap())
-    const needs = messages().some((message) => {
-      const eligible = message.type === "assistant" || (message.type === "compaction" && message.status === "completed")
-      return (
-        eligible &&
-        !(message.cost && message.cost > 0) &&
-        !!message.model?.providerID &&
-        !!message.model?.id &&
-        !live(message.model.providerID, message.model.id)
-      )
-    })
-    if (!needs) return
-    fallbackLoading = true
-    void loadFallbackPrices().then((map) => {
-      fallbackLoading = false
-      if (map) setFallback(map)
-    })
-  })
-
-  const resolvePrice: PriceResolver = (providerID, modelID) =>
-    liveMap().get(`${providerID}/${modelID}`) ?? fallback()?.get(`${providerID}/${modelID}`)
-
-  const accurate = createMemo(() => captured().allowance)
-  const estimated = createMemo(() =>
-    estimateSessionCost(messages(), {
-      revertMessageID: session()?.revert?.messageID,
-      forkBoundary: session()?.fork?.boundary,
-      capturedCount: captured().count,
-      resolvePrice,
-    }),
-  )
+  const accurate = createMemo(() => viewIDs().reduce((sum, id) => sum + (capturedById()[id]?.allowance ?? 0), 0))
+  // Estimates are computed on the server from complete stored history;
+  // the footer only displays them, so scroll position cannot change the total.
+  const estimated = createMemo(() => viewIDs().reduce((sum, id) => sum + (capturedById()[id]?.estimated ?? 0), 0))
   const total = createMemo(() => accurate() + estimated())
   const label = createMemo(() => {
-    if (accurate() > 0 && estimated() > 0) return `≈ ${sessionMoney.format(total())} (${sessionMoney.format(accurate())} exact + ${sessionMoney.format(estimated())} est)`
-    if (estimated() > 0) return `≈ ${sessionMoney.format(estimated())} est`
+    if (accurate() > 0 && estimated() > 0) return `≈${sessionMoney.format(total())} (+${sessionMoney.format(estimated())} est)`
+    if (estimated() > 0) return `≈${sessionMoney.format(estimated())} est`
     return sessionMoney.format(accurate())
   })
 

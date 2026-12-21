@@ -16,6 +16,8 @@ type PluginContext = Pick<Context, "options" | "session" | "event" | "location" 
 
 type SessionInfo = Awaited<ReturnType<Context["session"]["get"]>>
 type SessionError = { readonly type?: string; readonly message?: string }
+type NotifiedPayload = { readonly sessionID: string; readonly workspace?: string; readonly surface?: string; readonly pid?: number }
+type ResolvedTarget = { readonly workspace?: string; readonly surface?: string; readonly pid?: number }
 type HookRegistration = { dispose(): Promise<void> }
 type ActiveHooks = { readonly idle: HookRegistration; readonly prompt: HookRegistration; readonly abort: AbortController }
 
@@ -71,9 +73,10 @@ export async function setupCmuxNotify(context: PluginContext) {
     }
   }
 
-  const resolved = (target: { readonly workspace: string; readonly surface?: string }) => ({
+  const resolved = (target: { readonly workspace: string; readonly surface?: string; readonly pid?: number }): ResolvedTarget => ({
     workspace: target.workspace,
     ...(options.target === "surface" && target.surface !== undefined ? { surface: target.surface } : {}),
+    ...(target.pid === undefined ? {} : { pid: target.pid }),
   })
 
   const hasTarget = async (sessionID: string, info: SessionInfo): Promise<boolean> => {
@@ -105,7 +108,7 @@ export async function setupCmuxNotify(context: PluginContext) {
    * (preferring this worktree), `cmux current`, then the server environment. The same-project step
    * keeps a notification inside the project instead of the service pane.
    */
-  const resolveSessionTarget = async (sessionID: string, info: SessionInfo) => {
+  const resolveSessionTarget = async (sessionID: string, info: SessionInfo): Promise<ResolvedTarget | undefined> => {
     const own = (await projectTargets.get(sessionID)) ?? tuiTargets.get(sessionID)
     if (own !== undefined) return resolved(own)
     const sibling = await projectTargets.sibling({
@@ -119,7 +122,7 @@ export async function setupCmuxNotify(context: PluginContext) {
       sessionID,
       timeoutMs: options.timeoutMs,
     })
-    if (mapped === undefined) return fallback
+    if (mapped === undefined) return fallback === undefined ? undefined : { ...fallback }
     const workspace = mapped.workspace ?? fallback?.workspace
     const surface =
       options.target === "surface"
@@ -133,6 +136,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     }
   }
 
+  let emitNotified: ((payload: NotifiedPayload) => void) | undefined
   const send = async (sessionID: string, body: string): Promise<void> => {
     const info = await sessionInfo(sessionID)
     if (info === undefined || !ownsSession(context.location, info)) return
@@ -153,6 +157,14 @@ export async function setupCmuxNotify(context: PluginContext) {
     })
     const failure = describe(result)
     if (failure) warn(`Cmux notify failed for ${sessionID}: ${failure}`)
+    if (result?.code === 0 && options.jumpOnNotify) {
+      emitNotified?.({
+        sessionID,
+        ...(target.workspace === undefined ? {} : { workspace: target.workspace }),
+        ...(target.surface === undefined ? {} : { surface: target.surface }),
+        ...(target.pid === undefined ? {} : { pid: target.pid }),
+      })
+    }
   }
 
   const controller = new CmuxNotifyController({
@@ -190,11 +202,10 @@ export async function setupCmuxNotify(context: PluginContext) {
     let idleHook: HookRegistration | undefined
     let promptHook: HookRegistration | undefined
     try {
-      idleHook = await context.session.hook("experimental.idle", (event) => {
+      idleHook = await context.session.hook("experimental.idle", async (event) => {
         try {
-          void controller.onIdle(event.sessionID, event.background.map(toBackground)).catch((error) => {
-            console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
-          })
+          // Record background waiting before the runner can publish execution.succeeded.
+          await controller.onIdle(event.sessionID, event.background.map(toBackground))
         } catch (error) {
           console.warn(`Cmux notify idle handling failed for ${event.sessionID}: ${message(error)}`)
         }
@@ -234,7 +245,7 @@ export async function setupCmuxNotify(context: PluginContext) {
   let rpcRegistration: { dispose: () => Promise<void> } | undefined
   if (rpcAvailable) {
     try {
-      rpcRegistration = await context.rpc.register(CmuxNotifyRpc, {
+      const registration = await context.rpc.register(CmuxNotifyRpc, {
         register: async (input, request) => {
           const value = input as {
             sessionID: string
@@ -294,6 +305,17 @@ export async function setupCmuxNotify(context: PluginContext) {
         },
         status: async () => ({ targets: tuiTargets.list() }),
       })
+      rpcRegistration = registration
+      emitNotified = (payload) => {
+        try {
+          const emitted = registration.events?.emit?.("notified", payload)
+          void emitted?.catch((error) => {
+            warn(`Cmux notify could not publish the TUI jump event: ${message(error)}`)
+          })
+        } catch (error) {
+          warn(`Cmux notify could not publish the TUI jump event: ${message(error)}`)
+        }
+      }
     } catch (error) {
       console.warn(`Cmux notify TUI registration unavailable: ${message(error)}`)
     }
@@ -320,6 +342,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     // A location can unload while its TUI is still running; the registry entry stays valid and
     // is removed by the TUI's clear, a session event, or the pid check.
     tuiTargets.clearAll()
+    emitNotified = undefined
     await rpcRegistration?.dispose()
   }
 }
@@ -407,6 +430,36 @@ async function watchEvents(
         if (!sessionID) continue
         if (type === "session.execution.started") {
           void controller.onExecutionStarted(sessionID)
+          continue
+        }
+        if (type === "session.execution.succeeded") {
+          void controller.onExecutionSucceeded(sessionID).catch((error) => {
+            console.warn(`Cmux notify execution success handling failed for ${sessionID}: ${message(error)}`)
+          })
+          continue
+        }
+        if (type === "session.inbox.enqueued") {
+          const inboxID = typeof data.inboxID === "string" ? data.inboxID : undefined
+          const item = isRecord(data.item) ? data.item : undefined
+          if (inboxID !== undefined) {
+            void controller
+              .onInboxEnqueued(sessionID, inboxID, {
+                ...(typeof item?.type === "string" ? { type: item.type } : {}),
+                ...(typeof item?.delivery === "string" ? { delivery: item.delivery } : {}),
+              })
+              .catch((error) => {
+                console.warn(`Cmux notify inbox enqueue handling failed for ${sessionID}: ${message(error)}`)
+              })
+          }
+          continue
+        }
+        if (type === "session.inbox.delivered" || type === "session.inbox.cancelled") {
+          const inboxID = typeof data.inboxID === "string" ? data.inboxID : undefined
+          if (inboxID !== undefined) {
+            void controller.onInboxRemoved(sessionID, inboxID).catch((error) => {
+              console.warn(`Cmux notify inbox removal handling failed for ${sessionID}: ${message(error)}`)
+            })
+          }
           continue
         }
         if (type === "session.execution.failed") {

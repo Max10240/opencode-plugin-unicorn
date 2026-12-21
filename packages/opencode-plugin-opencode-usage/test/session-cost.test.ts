@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test"
 import {
   estimateSessionCost,
-  fallbackPriceMap,
+  estimateSessionCostDetailed,
   livePriceMap,
-  loadFallbackPrices,
   mapPriceResolver,
   type CostMessage,
 } from "../src/session-cost.js"
@@ -65,28 +64,13 @@ test("live and fallback price maps normalize tiers and canonical keys", () => {
   expect(live.get("opencode-go/muse-ember-1.1")).toEqual(goPrice)
   expect(live.has("openai/gpt-5.5")).toBe(false)
 
-  const fallback = fallbackPriceMap({
-    openai: {
-      models: {
-        "gpt-5.5": {
-          canonical_model_id: "openai/gpt-5.5",
-          cost: { input: 5, output: 30, cache_read: 0.5, tiers: [{ input: 10, output: 45, cache_read: 1, tier: { type: "context", size: 272000 } }] },
-        },
-      },
-    },
-  })
-  expect(fallback.get("openai/gpt-5.5")?.[0]).toEqual({ input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0 })
-  expect(fallback.get("openai/gpt-5.5")?.[1]?.tierSize).toBe(272_000)
 })
 
-test("fallback catalog loads once for concurrent callers", async () => {
-  let calls = 0
-  const fakeFetch = (async () => {
-    calls++
-    return new Response(JSON.stringify({ openai: { models: { "gpt-5.5": { cost: { input: 5, output: 30 } } } } }), { status: 200 })
-  }) as unknown as typeof fetch
-  const [a, b] = await Promise.all([loadFallbackPrices(fakeFetch), loadFallbackPrices(fakeFetch)])
-  expect(a).toBe(b)
-  expect(calls).toBe(1)
-  expect(a?.get("openai/gpt-5.5")?.[0].input).toBe(5)
+test("unresolved prices are reported so callers do not advance past those messages", () => {
+  const detail = estimateSessionCostDetailed([assistant({ id: "a" })], { resolvePrice: () => undefined })
+  expect(detail.amount).toBe(0)
+  expect(detail.unresolved).toBe(true)
+  const resolved = estimateSessionCostDetailed([assistant({ id: "a" })], { resolvePrice: resolver })
+  expect(resolved.unresolved).toBe(false)
+  expect(resolved.amount).toBeCloseTo(0.012, 12)
 })

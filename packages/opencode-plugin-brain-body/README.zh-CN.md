@@ -71,6 +71,7 @@ Body 是同一个项目和工作目录下的普通默认 Agent 会话，在第�
 - 删除 Brain 会清理绑定和共享审阅目录；删除 Body 会清理绑定和目录，下次任务时懒创建新的 Body。
 - fork 出来的 Brain 拥有新的 Session ID，不继承父会话的 Body，第一次派发任务时会创建自己的 Body。
 - Body 保留正常的工作工具，只隐藏与 `reply_to_brain` 重叠的跨会话消息工具。其会话带有 `cmuxNotify: "muted"` 标记，cmux 的完成/失败通知只会落在 Brain 会话上，且禁用 `question` 工具，需要向用户确认时由它先问 Brain。
+- 回合结束看门狗复用 cmux-notify 控制器：只有 Body 的执行真正结束、没有待处理输入且被监视的后台任务已清空后才提醒 Body 汇报，排队后的后续回合不会触发提前提醒。
 - Brain 和 Body 需要连接到同一个 OpenCode server 才能互相传递消息。
 
 ## 开发

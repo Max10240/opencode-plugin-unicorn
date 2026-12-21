@@ -49,18 +49,22 @@ export function usageFromPayload(payload: unknown): CapturedUsage | undefined {
  */
 export class UsageCaptureParser {
   private buffer = ""
+  private scanned = 0
   private latest: CapturedUsage | undefined
-  private sawData = false
 
   push(text: string) {
     if (!text) return
     this.buffer += text
-    let index = this.buffer.indexOf("\n")
+    let index = this.buffer.indexOf("\n", this.scanned)
     while (index >= 0) {
       this.line(this.buffer.slice(0, index))
       this.buffer = this.buffer.slice(index + 1)
+      this.scanned = 0
       index = this.buffer.indexOf("\n")
     }
+    // Remember the verified tail so a very long single-line event arriving
+    // in many chunks is not rescanned from the start on every chunk.
+    this.scanned = Math.max(0, this.buffer.length - 1)
   }
 
   finish(): CapturedUsage | undefined {
@@ -74,7 +78,6 @@ export class UsageCaptureParser {
   private line(raw: string) {
     const line = raw.trim()
     if (line.startsWith("data:")) {
-      this.sawData = true
       const data = line.slice(5).trim()
       if (data && data !== "[DONE]") this.payloadText(data)
       return
@@ -86,7 +89,16 @@ export class UsageCaptureParser {
     if (!text.includes("opencode") && !text.includes('"cost"')) return
     try {
       const captured = usageFromPayload(JSON.parse(text))
-      if (captured) this.latest = captured
+      if (!captured) return
+      // Merge per field: some gateways split cost and the opencode block
+      // across chunks, so a later partial payload must not erase earlier
+      // fields. The last defined value per field wins.
+      this.latest = {
+        cost: captured.cost ?? this.latest?.cost,
+        listCost: captured.listCost ?? this.latest?.listCost,
+        allowance: captured.allowance ?? this.latest?.allowance,
+        billingSource: captured.billingSource ?? this.latest?.billingSource,
+      }
     } catch {
       // Malformed or partial payloads never break capture.
     }

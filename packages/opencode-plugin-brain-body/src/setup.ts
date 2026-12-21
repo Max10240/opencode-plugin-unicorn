@@ -279,10 +279,12 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
         notifyQuestion: async () => {},
         onError: (error, sessionID) => warn("end-of-turn watchdog failed for " + sessionID, error),
       })
-      const idleHook = await context.session.hook("experimental.idle", (event) => {
-        void controller
-          .onIdle(event.sessionID, event.background.map(toBackgroundWork))
-          .catch((error) => warn("idle handling failed", error))
+      const idleHook = await context.session.hook("experimental.idle", async (event) => {
+        try {
+          await controller.onIdle(event.sessionID, event.background.map(toBackgroundWork))
+        } catch (error) {
+          warn("idle handling failed", error)
+        }
       }).catch((error) => {
         controller.dispose()
         throw error
@@ -519,7 +521,18 @@ async function watchSessionEvents(
     try {
       for await (const event of context.event!.subscribe({
         signal,
-        types: ["session.deleted", "session.moved", "session.execution.started", "session.execution.failed", "session.execution.interrupted", "experimental.job.updated"],
+        types: [
+          "session.deleted",
+          "session.moved",
+          "session.execution.started",
+          "session.execution.succeeded",
+          "session.execution.failed",
+          "session.execution.interrupted",
+          "session.inbox.enqueued",
+          "session.inbox.delivered",
+          "session.inbox.cancelled",
+          "experimental.job.updated",
+        ],
       })) {
         if (signal.aborted) break
         const typed = event as { type?: string; data?: Record<string, any> }
@@ -550,6 +563,30 @@ async function watchSessionEvents(
         }
         if (typed.type === "session.execution.started") {
           void controller.onExecutionStarted(sessionID)
+          continue
+        }
+        if (typed.type === "session.execution.succeeded") {
+          void controller.onExecutionSucceeded(sessionID).catch((error) => warn("execution success handling failed", error))
+          continue
+        }
+        if (typed.type === "session.inbox.enqueued") {
+          const inboxID = typeof data.inboxID === "string" ? data.inboxID : undefined
+          const item = typeof data.item === "object" && data.item !== null ? data.item as Record<string, unknown> : undefined
+          if (inboxID !== undefined) {
+            void controller
+              .onInboxEnqueued(sessionID, inboxID, {
+                ...(typeof item?.type === "string" ? { type: item.type } : {}),
+                ...(typeof item?.delivery === "string" ? { delivery: item.delivery } : {}),
+              })
+              .catch((error) => warn("inbox enqueue handling failed", error))
+          }
+          continue
+        }
+        if (typed.type === "session.inbox.delivered" || typed.type === "session.inbox.cancelled") {
+          const inboxID = typeof data.inboxID === "string" ? data.inboxID : undefined
+          if (inboxID !== undefined) {
+            void controller.onInboxRemoved(sessionID, inboxID).catch((error) => warn("inbox removal handling failed", error))
+          }
           continue
         }
         if (typed.type === "session.execution.failed") {

@@ -16,6 +16,7 @@ test("uses safe defaults", () => {
   expect(options.notifyOnFailure).toBe(true)
   expect(options.notifyOnInterrupt).toBe(true)
   expect(options.notifyOnQuestion).toBe(true)
+  expect(options.jumpOnNotify).toBe(true)
   expect(options.interruptReasons).toEqual(["user", "superseded", "inactivity"])
   expect(options.waitForBackground).toBe(true)
   expect(options.waitKinds).toEqual(WAIT_KINDS)
@@ -43,6 +44,7 @@ test("parses overrides", () => {
     notifyOnFailure: false,
     notifyOnInterrupt: false,
     notifyOnQuestion: false,
+    jumpOnNotify: false,
     interruptReasons: ["shutdown"],
     waitForBackground: false,
     waitKinds: ["shell", "subagent", "shell"],
@@ -60,6 +62,7 @@ test("parses overrides", () => {
   expect(options.notifyOnFailure).toBe(false)
   expect(options.notifyOnInterrupt).toBe(false)
   expect(options.notifyOnQuestion).toBe(false)
+  expect(options.jumpOnNotify).toBe(false)
   expect(options.interruptReasons).toEqual(["shutdown"])
   expect(options.waitForBackground).toBe(false)
   expect(options.waitKinds).toEqual(["shell", "subagent"])
@@ -84,4 +87,5 @@ test("rejects invalid values", () => {
   expect(() => parseCmuxNotifyOptions({ title: " " })).toThrow()
   expect(() => parseCmuxNotifyOptions({ notifyOnSuccess: "yes" })).toThrow()
   expect(() => parseCmuxNotifyOptions({ notifyOnQuestion: "yes" })).toThrow()
+  expect(() => parseCmuxNotifyOptions({ jumpOnNotify: "yes" })).toThrow()
 })
