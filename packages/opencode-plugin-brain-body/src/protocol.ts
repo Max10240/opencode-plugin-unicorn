@@ -13,7 +13,7 @@ Use ask_body_to_do to send your Body a task or question. The call returns after 
 
 When your Body reports files for your review, read them with read_shared_files_for_brain. Do not attempt to read files outside that shared directory.
 
-After each reply from your Body, decide whether to send another task with ask_body_to_do or give the user your final answer.`
+After each reply from your Body, decide whether to send another task with ask_body_to_do or give the user your final answer. When you have no further work to do independently, end your turn. Your Body’s reply will arrive as a synthetic user message and trigger your next turn.`
 
 export const ASK_BODY_TOOL = "ask_body_to_do"
 export const ASK_BODY_DESCRIPTION =
@@ -31,7 +31,7 @@ export const REPLY_TO_BRAIN_DESCRIPTION =
   "Send a message to the Brain that owns this Body session. Use it to report results, findings, questions, or paths to review files."
 export const REPLY_TO_BRAIN_MESSAGE_DESCRIPTION = "Report or question for your Brain."
 
-export const ASK_BODY_DELIVERED = "Message delivered to your Body. Its reply will arrive as a new message."
+export const ASK_BODY_DELIVERED = '{"sent": true}'
 export const ASK_BODY_UNAVAILABLE = "the Body session is unavailable."
 export const ASK_BODY_WRONG_AGENT = "this tool is only available to the Brain agent."
 export const ASK_BODY_EMPTY_MESSAGE = "the message is empty."
