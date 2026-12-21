@@ -15,6 +15,7 @@ import {
   BODY_SYNC_REMINDER,
   ASK_BODY_UNAVAILABLE,
   ASK_BODY_WRONG_AGENT,
+  BRAIN_AGENT_COLOR,
   BRAIN_AGENT_DESCRIPTION,
   BRAIN_AGENT_ID,
   BRAIN_AGENT_PERMISSIONS,
@@ -208,6 +209,7 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
           agent.description = BRAIN_AGENT_DESCRIPTION
           agent.mode = "primary"
         }
+        if (!agent.color) agent.color = BRAIN_AGENT_COLOR
         const brainPermissions = [
           ...BRAIN_AGENT_PERMISSIONS,
           // The delegated built-in reader checks the "read" action; allow only this location's shared root.

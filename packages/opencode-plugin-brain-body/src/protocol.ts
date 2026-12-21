@@ -5,6 +5,8 @@ import {
 
 export const BRAIN_AGENT_ID = "brain"
 export const BRAIN_AGENT_DESCRIPTION = "Delegates all perception and execution to its Body and decides what to do next."
+/** Mid-tone violet with readable contrast on both light and dark backgrounds. */
+export const BRAIN_AGENT_COLOR = "#8B5CF6"
 export const BRAIN_SYSTEM_PROMPT = `You are Brain. You make decisions only. Your Body is a separate session that performs all perception, research, and execution for you.
 
 Use ask_body_to_do to send your Body a task or question. The call returns after delivery; your Body's reply will arrive later as a new message. Do not resend the same request while waiting.
