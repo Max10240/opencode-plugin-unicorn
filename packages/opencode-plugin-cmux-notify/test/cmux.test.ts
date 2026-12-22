@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { buildCmuxNotifyArgs, clean, notifyCmux, parseCmuxCurrent, resolveCmuxSessionTarget } from "../src/cmux.js"
+import { buildCmuxNotifyArgs, clean, isWorkspaceDisplayed, notifyCmux, parseCmuxCurrent, parseSelectedWorkspaces, resolveCmuxSessionTarget } from "../src/cmux.js"
 
 test("builds a workspace-level notification", () => {
   expect(
@@ -139,6 +139,38 @@ test("falls back to the durable surface when the projection has no panel", () =>
       "ses_a",
     ),
   ).toEqual({ workspace: "workspace-a", surface: "surface-stable-a" })
+})
+
+test("reads which workspaces cmux windows currently display", () => {
+  const value = JSON.stringify([
+    { id: "window-1", selected_workspace_id: "AAAA-1111", workspace_count: 2 },
+    { id: "window-2", selected_workspace_id: "bbbb-2222", workspace_count: 1 },
+    { id: "window-3", selected_workspace_id: null },
+  ])
+  expect(parseSelectedWorkspaces(value)).toEqual(["aaaa-1111", "bbbb-2222"])
+  expect(parseSelectedWorkspaces("not json")).toBeUndefined()
+  expect(parseSelectedWorkspaces("{}")).toBeUndefined()
+})
+
+test("reports whether a workspace is displayed and distinguishes query failure", async () => {
+  const calls: unknown[] = []
+  const runner = async (_binary: string, args: readonly string[], _timeout: number, _env: NodeJS.ProcessEnv) => {
+    calls.push(args)
+    if (args[0] !== "list-windows") return { code: 2, stdout: "" }
+    return { code: 0, stdout: JSON.stringify([{ selected_workspace_id: "AAAA-1111" }]) }
+  }
+  expect(await isWorkspaceDisplayed({ binary: "cmux", workspace: "aaaa-1111", timeoutMs: 1_000 }, runner)).toBe(true)
+  expect(await isWorkspaceDisplayed({ binary: "cmux", workspace: "other", timeoutMs: 1_000 }, runner)).toBe(false)
+  expect(calls[0]).toEqual(["list-windows", "--json"])
+
+  const failed = async () => ({ code: 1, stdout: "[]" })
+  expect(await isWorkspaceDisplayed({ binary: "cmux", workspace: "aaaa-1111", timeoutMs: 1_000 }, failed)).toBeUndefined()
+  const malformed = async () => ({ code: 0, stdout: "not json" })
+  expect(await isWorkspaceDisplayed({ binary: "cmux", workspace: "aaaa-1111", timeoutMs: 1_000 }, malformed)).toBeUndefined()
+  const thrown = async (): Promise<{ code: number; stdout: string }> => {
+    throw new Error("socket unavailable")
+  }
+  expect(await isWorkspaceDisplayed({ binary: "cmux", workspace: "aaaa-1111", timeoutMs: 1_000 }, thrown)).toBeUndefined()
 })
 
 test("resolves a target through the current runner", async () => {

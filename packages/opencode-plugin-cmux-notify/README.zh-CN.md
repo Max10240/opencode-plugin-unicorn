@@ -48,7 +48,7 @@ server 进程属于 service。通过 Unicorn 使用时，在服务端和 TUI 端
 标题默认是 `OpenCode`。副标题是会话标题；没有标题时使用工作目录名。默认发送到 TUI 的 surface，因此会显示在对应的
 cmux tab/pane；设置 `target: "workspace"` 可以改为 Workspace 级通知。
 
-通知成功发出后，会通过 RPC 事件通知对应的 TUI。如果该 TUI 当时处于失焦状态，它会记住最新一条通知的 Session，并在下次获得焦点时自动切到对应 tab（禁用 tab 时回退到 Session 路由）。如果 TUI 当前已经聚焦，或启动后尚未收到任何 focus/blur/键盘事件，通知仍会正常显示，但不会记录或触发自动跳转。设 `jumpOnNotify: false` 可关闭。
+通知成功发出后，服务端会检查目标 workspace 当前是否在任一 cmux 窗口中被选中展示（`cmux list-windows --json`）。如果正在展示——即使 macOS 焦点在其它 App 或同 workspace 的其它 pane——通知仍正常显示，但不会安排自动跳转。只有后台 workspace 才由服务端向 TUI 发送 `notified` RPC 事件；该 TUI 记住最新一条通知的 Session，并在下次获得焦点时自动切到对应 tab（禁用 tab 时回退到 Session 路由）。查询失败或无法确定时保守处理，不安排跳转。设 `jumpOnNotify: false` 可关闭。
 
 OpenCode 官方 queue 或 Delayed Queue 自动续跑的消息不会在中间回合发送完成通知：只有最后一条排队消息也结束后才发送一次 `Task completed`。暂停的 Delayed Queue 不会自动续跑，因此仍会正常报告完成。每个提问表单只通知一次。回答或关闭提问不会撤回已发送的通知，本轮最终完成时仍会单独发送完成通知。子代理创建的子会话从不发送通知（包括它们自己的提问）；只有父会话在它们全部结束后才发送。
 
@@ -87,7 +87,7 @@ OpenCode 官方 queue 或 Delayed Queue 自动续跑的消息不会在中间回�
 
 - `target`：`surface`（默认）挂到 TUI 的 surface/pane；`workspace` 改为只发送 Workspace 级通知。
 - `notifyOnQuestion`：设为 `false` 时，Agent 提问不通知；其它通知不受影响。
-- `jumpOnNotify`：默认 `true`。只有通知到达时 TUI 处于失焦状态，才会在下次获得焦点（例如从其它 Workspace 切回或点击 cmux 通知）时自动切到最新一条通知对应的 Session tab，覆盖任务完成、失败、中断和 Agent 提问。离开期间多条通知以最新一条为准；TUI 已经聚焦（或启动后尚未收到 focus/blur/键盘事件）时通知照常显示，但不会记录跳转，之后失焦再聚焦也不会跳到这条通知的 Session。设为 `false` 可关闭自动跳转；服务端和 TUI 入口都会读取该选项。
+- `jumpOnNotify`：默认 `true`。只有通知发出时目标 workspace 是后台 workspace（未在任何 cmux 窗口中被选中展示），才会在下次切到该 Workspace/获得焦点时自动跳到最新一条通知对应的 Session tab，覆盖任务完成、失败、中断和 Agent 提问。已在展示的 Workspace（包括切到其它 App 或焦点在同 workspace 其它 pane 时）不会安排跳转；离开期间多条后台通知以最新一条为准。设为 `false` 可关闭自动跳转；服务端和 TUI 入口都会读取该选项。
 - `interruptReasons`：默认不包含 `shutdown`，因为重启会继续这一轮。需要时加入 `shutdown`。
 - `waitForBackground`：设为 `false` 时不再等待被监视的后台任务；成功通知仍要等执行真正结束且没有待处理的排队输入。
 - `waitKinds`：会延迟成功通知的后台任务类型。

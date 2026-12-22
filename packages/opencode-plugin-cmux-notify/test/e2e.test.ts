@@ -48,6 +48,7 @@ async function createHarness(
   await writeFile(
     binary,
     `#!/bin/sh
+if [ "$1" = "list-windows" ]; then printf '[]'; exit 0; fi
 if [ "$1" = "current" ]; then
   if [ -f '${quotedMapping}' ]; then cat '${quotedMapping}'; fi
   exit 0
@@ -93,7 +94,7 @@ async function createCombinedHarness(): Promise<Harness> {
   const binary = path.join(directory, "cmux")
   await writeFile(
     binary,
-    `#!/bin/sh\nif [ "$1" = "current" ]; then exit 0; fi\nprintf '%s\\0' "$@" '' >> '${quotedLog}'\n`,
+    `#!/bin/sh\nif [ "$1" = "list-windows" ]; then printf '[]'; exit 0; fi\nif [ "$1" = "current" ]; then exit 0; fi\nprintf '%s\\0' "$@" '' >> '${quotedLog}'\n`,
     "utf8",
   )
   await chmod(binary, 0o755)

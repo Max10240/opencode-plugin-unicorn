@@ -100,6 +100,46 @@ export async function resolveCmuxSessionTarget(
   return parseCmuxCurrent(result.stdout, input.sessionID)
 }
 
+export function parseSelectedWorkspaces(value: string): readonly string[] | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(parsed)) return undefined
+  const selected: string[] = []
+  for (const item of parsed) {
+    if (!isRecord(item)) continue
+    if (typeof item.selected_workspace_id !== "string") continue
+    const workspace = item.selected_workspace_id.trim()
+    if (workspace) selected.push(workspace.toLowerCase())
+  }
+  return selected
+}
+
+/** Whether any cmux window currently displays the workspace; undefined when the query fails. */
+export async function isWorkspaceDisplayed(
+  input: {
+    readonly binary: string
+    readonly workspace: string
+    readonly timeoutMs: number
+    readonly env?: NodeJS.ProcessEnv
+  },
+  runner: CmuxCurrentRunner = runCmuxCurrent,
+): Promise<boolean | undefined> {
+  let result: CmuxCurrentResult
+  try {
+    result = await runner(input.binary, ["list-windows", "--json"], input.timeoutMs, input.env ?? process.env)
+  } catch {
+    return undefined
+  }
+  if (result.code !== 0 || typeof result.stdout !== "string") return undefined
+  const selected = parseSelectedWorkspaces(result.stdout)
+  if (selected === undefined) return undefined
+  return selected.includes(input.workspace.trim().toLowerCase())
+}
+
 const runCmuxCurrent: CmuxCurrentRunner = (binary, args, timeoutMs, env) =>
   new Promise((resolve) => {
     execFile(

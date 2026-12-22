@@ -187,7 +187,7 @@ test("notifies once for each question form and ignores other forms", async () =>
   const binary = path.join(directory, "cmux")
   await writeFile(
     binary,
-    `#!/bin/sh\nprintf '%s\\0' "$@" '' >> '${log.replaceAll("'", "'\\''")}'\n`,
+    `#!/bin/sh\nif [ "$1" = "list-windows" ]; then printf '[]'; exit 0; fi\nprintf '%s\\0' "$@" '' >> '${log.replaceAll("'", "'\\''")}'\n`,
     "utf8",
   )
   await chmod(binary, 0o755)

@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { CmuxNotifyController, type BackgroundJob, type BackgroundWork } from "./controller.js"
-import { clean, describe, notifyCmux, resolveCmuxSessionTarget } from "./cmux.js"
+import { clean, describe, isWorkspaceDisplayed, notifyCmux, resolveCmuxSessionTarget } from "./cmux.js"
 import {
   cmuxNotifyEnabled,
   parseCmuxNotifyOptions,
@@ -145,6 +145,19 @@ export async function setupCmuxNotify(context: PluginContext) {
     if (isNotificationMuted(info)) return
     const target = await resolveSessionTarget(sessionID, info)
     if (target === undefined) return
+    // Check whether the target workspace is already displayed before posting so the TUI jump
+    // event cannot race a user who focuses immediately after the notification appears. Only a
+    // background workspace gets a pending jump; displayed workspaces stay where the user is,
+    // even if macOS focus is in another app or another pane. Failed/unknown checks never jump.
+    let shouldNotifyTui = false
+    if (options.jumpOnNotify && emitNotified !== undefined && target.workspace !== undefined) {
+      const displayed = await isWorkspaceDisplayed({
+        binary,
+        workspace: target.workspace,
+        timeoutMs: options.timeoutMs,
+      })
+      shouldNotifyTui = displayed === false
+    }
     const result = await notifyCmux({
       binary,
       title: options.title,
@@ -157,7 +170,7 @@ export async function setupCmuxNotify(context: PluginContext) {
     })
     const failure = describe(result)
     if (failure) warn(`Cmux notify failed for ${sessionID}: ${failure}`)
-    if (result?.code === 0 && options.jumpOnNotify) {
+    if (result?.code === 0 && shouldNotifyTui) {
       emitNotified?.({
         sessionID,
         ...(target.workspace === undefined ? {} : { workspace: target.workspace }),

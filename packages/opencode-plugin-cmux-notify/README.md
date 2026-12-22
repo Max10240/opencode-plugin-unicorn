@@ -55,11 +55,12 @@ The title defaults to `OpenCode`. The subtitle is the session title, or the work
 title. The notification targets the TUI surface by default, so it appears on the corresponding cmux tab/pane; set
 `target: "workspace"` for a workspace-level notification.
 
-When a notification is posted successfully, the matching TUI is notified through its RPC event. If that TUI is
-currently unfocused, it remembers the latest notified Session and focuses that tab the next time it gains focus
-(falling back to Session route navigation when tabs are disabled). If the TUI is already focused—or has not yet
-reported focus or input since startup—the notification is still shown but no jump is scheduled. Set
-`jumpOnNotify: false` to disable this.
+When a notification is posted successfully, the server checks whether the target workspace is currently selected
+and displayed in any cmux window (`cmux list-windows --json`). If it is displayed—even while macOS focus is in
+another app or another pane—the notification is still shown but no jump is scheduled. Only for a background
+workspace does the server send the TUI `notified` RPC event; that TUI remembers the latest Session and focuses its
+tab the next time it gains focus (falling back to Session route navigation when tabs are disabled). A failed or
+unknown display check never schedules a jump. Set `jumpOnNotify: false` to disable this.
 
 Messages automatically continued by OpenCode's official queue or Delayed Queue do not trigger intermediate
 completion notifications: one `Task completed` is posted after the last queued turn ends. A paused Delayed Queue does
@@ -103,7 +104,7 @@ A session whose metadata sets `cmuxNotify` to `"muted"` never posts a notificati
 
 - `target`: `surface` (default) attaches the notification to the TUI surface/pane. `workspace` posts one workspace-level notification instead.
 - `notifyOnQuestion`: set to `false` to skip notifications when the Agent asks a question; other notifications are unaffected.
-- `jumpOnNotify`: `true` (default) makes the TUI switch to the latest notified Session when it next gains focus, but only for notifications received while that TUI was unfocused. Notifications received while it is already focused (or before any focus/blur/keyboard report at startup) are still shown but never schedule a jump. Multiple notifications while away keep the latest. Covers task completion, failure, interruption, and Agent questions. Set to `false` to disable this jump. Both the server and TUI entry honor the option.
+- `jumpOnNotify`: `true` (default) makes the TUI switch to the latest notified Session when it next gains focus, but only for notifications whose target workspace is a background workspace (not currently selected/displayed in any cmux window at send time). Workspaces already displayed—including when the cmux app is in the background or another pane is focused—never schedule a jump. Multiple notifications while away keep the latest. Covers task completion, failure, interruption, and Agent questions. Set to `false` to disable this jump. Both the server and TUI entry honor the option.
 - `interruptReasons`: defaults exclude `shutdown` because a restart resumes the turn. Add `shutdown` to notify for it.
 - `waitForBackground`: set to `false` to stop waiting for watched background work; success still waits for the execution to succeed with no pending queued input.
 - `waitKinds`: background kinds that delay the success notification.
