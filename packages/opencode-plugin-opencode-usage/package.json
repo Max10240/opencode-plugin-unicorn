@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@max10240/opencode-plugin-opencode-usage",
-  "version": "1.0.67",
+  "version": "1.0.69",
   "description": "Show per-session consumed allowance in the OpenCode footer, captured from server-reported usage",
   "type": "module",
   "exports": {

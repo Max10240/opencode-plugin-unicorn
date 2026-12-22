@@ -8,6 +8,7 @@ import {
   ASK_BODY_DESCRIPTION,
   ASK_BODY_TOOL,
   BODY_SYNC_REMINDER,
+  BRAIN_AGENT_COLOR,
   BRAIN_AGENT_DESCRIPTION,
   BRAIN_SYSTEM_PROMPT,
   READ_SHARED_TOOL,
@@ -22,7 +23,10 @@ import {
 } from "../src/protocol.js"
 import { setupBrainBody } from "../src/setup.js"
 
-async function harness(configuredDefault: { providerID: string; modelID: string } | false = { providerID: "prov", modelID: "global-model" }) {
+async function harness(
+  configuredDefault: { providerID: string; modelID: string } | false = { providerID: "prov", modelID: "global-model" },
+  initialAgents: Record<string, any> = {},
+) {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-setup-"))
   const agents = new Map<string, any>([["build", {
     id: "build",
@@ -30,7 +34,7 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
     mode: "primary",
     hidden: false,
     permissions: [{ action: "*", resource: "*", effect: "allow" }],
-  }]])
+  }], ...Object.entries(initialAgents)])
   const tools = new Map<string, any>()
   const hooks = new Map<string, (input: any) => Promise<void>>()
   const prompts: any[] = []
@@ -173,7 +177,8 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
 test("registers the brain agent and filters tools and system prompt by session role", async () => {
   const h = await harness()
   try {
-    expect(h.agents.get("brain")).toMatchObject({ description: BRAIN_AGENT_DESCRIPTION, mode: "primary" })
+    expect(h.agents.get("brain")).toMatchObject({ description: BRAIN_AGENT_DESCRIPTION, mode: "primary", color: BRAIN_AGENT_COLOR })
+    expect(BRAIN_AGENT_COLOR).toBe("#8B5CF6")
     const brainPermissions = h.agents.get("brain")?.permissions ?? []
     expect(brainPermissions.slice(0, 3)).toEqual([
       { action: "*", resource: "*", effect: "deny" },
@@ -445,6 +450,27 @@ test("idle Body without a reply gets one reminder; busy Brain gets none until it
   } finally {
     await h.cleanup()
     await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("uses the default Brain color unless one is already configured", async () => {
+  const configured = await harness(
+    { providerID: "prov", modelID: "global-model" },
+    { brain: { id: "brain", name: "brain", mode: "primary", color: "#123456", permissions: [] } },
+  )
+  try {
+    expect(configured.agents.get("brain")?.color).toBe("#123456")
+  } finally {
+    await configured.cleanup()
+    await rm(configured.workspace, { recursive: true, force: true })
+  }
+  const defaults = await harness()
+  try {
+    expect(defaults.agents.get("brain")?.color).toBe(BRAIN_AGENT_COLOR)
+    expect(defaults.agents.get("build")?.color).toBeUndefined()
+  } finally {
+    await defaults.cleanup()
+    await rm(defaults.workspace, { recursive: true, force: true })
   }
 })
 

@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import { ZERO_TOTALS, type SessionCostTotals } from "./cost-store.js"
 import { sessionCostEnabled } from "./options.js"
 import { OpencodeUsageRpc } from "./rpc.js"
-import { estimateSessionCost, livePriceMap, loadFallbackPrices, mapPriceResolver, type CostMessage, type PriceResolver } from "./session-cost.js"
+import type { CostMessage } from "./session-cost.js"
 
 export default Plugin.define({
   id: "max10240.opencode-usage.tui",
@@ -103,6 +103,9 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
               listCost: result.listCost ?? 0,
               cost: result.cost ?? 0,
               count: result.count ?? 0,
+              estimated: result.estimated ?? 0,
+              estSeq: 0,
+              estCapturedCount: 0,
               firstCapturedAt: result.firstCapturedAt ?? 0,
             }
           : { ...ZERO_TOTALS }
@@ -111,57 +114,10 @@ export function SessionCostFooter(props: { context: Context; sessionID?: string 
     })
   })
 
-  const models = createMemo(() => {
-    try {
-      return context.data.location.model.list(session()?.location) ?? []
-    } catch {
-      return []
-    }
-  })
-  const liveMap = createMemo(() => livePriceMap(models() as unknown[]))
-  const [fallback, setFallback] = createSignal<Map<string, readonly import("./session-cost.js").PriceTier[]> | undefined>(undefined)
-  let fallbackLoading = false
-  createEffect(() => {
-    void messages()
-    void viewIDs()
-    if (fallback() || fallbackLoading) return
-    const live = mapPriceResolver(liveMap())
-    const needs = viewIDs().some((id) => messagesFor(id).some((message) => {
-      const eligible = message.type === "assistant" || (message.type === "compaction" && message.status === "completed")
-      return (
-        eligible &&
-        !(message.cost && message.cost > 0) &&
-        !!message.model?.providerID &&
-        !!message.model?.id &&
-        !live(message.model.providerID, message.model.id)
-      )
-    }))
-    if (!needs) return
-    fallbackLoading = true
-    void loadFallbackPrices().then((map) => {
-      fallbackLoading = false
-      if (map) setFallback(map)
-    })
-  })
-
-  const resolvePrice: PriceResolver = (providerID, modelID) =>
-    liveMap().get(`${providerID}/${modelID}`) ?? fallback()?.get(`${providerID}/${modelID}`)
-
   const accurate = createMemo(() => viewIDs().reduce((sum, id) => sum + (capturedById()[id]?.allowance ?? 0), 0))
-  const estimated = createMemo(() =>
-    viewIDs().reduce((sum, id) => {
-      const info = context.data.session.get(id)
-      return (
-        sum +
-        estimateSessionCost(messagesFor(id), {
-          revertMessageID: info?.revert?.messageID,
-          forkBoundary: info?.fork?.boundary,
-          capturedCount: capturedById()[id]?.count ?? 0,
-          resolvePrice,
-        })
-      )
-    }, 0),
-  )
+  // Estimates are computed on the server from complete stored history;
+  // the footer only displays them, so scroll position cannot change the total.
+  const estimated = createMemo(() => viewIDs().reduce((sum, id) => sum + (capturedById()[id]?.estimated ?? 0), 0))
   const total = createMemo(() => accurate() + estimated())
   const label = createMemo(() => {
     if (accurate() > 0 && estimated() > 0) return `≈${sessionMoney.format(total())} (+${sessionMoney.format(estimated())} est)`

@@ -51,7 +51,6 @@ export class UsageCaptureParser {
   private buffer = ""
   private scanned = 0
   private latest: CapturedUsage | undefined
-  private sawData = false
 
   push(text: string) {
     if (!text) return
@@ -79,7 +78,6 @@ export class UsageCaptureParser {
   private line(raw: string) {
     const line = raw.trim()
     if (line.startsWith("data:")) {
-      this.sawData = true
       const data = line.slice(5).trim()
       if (data && data !== "[DONE]") this.payloadText(data)
       return
