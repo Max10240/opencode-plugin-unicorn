@@ -19,15 +19,26 @@ type Target = { sessionID: string; workspace: string; surface?: string; pid?: nu
 let e2e: E2E
 let directory: string
 let log: string
+let selectedWorkspace: string
 
 beforeAll(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), "cmux-notify-tui-e2e-"))
   log = path.join(directory, "notifications.bin")
+  selectedWorkspace = path.join(directory, "selected-workspace.txt")
   const quotedLog = log.replaceAll("'", "'\\''")
+  const quotedSelected = selectedWorkspace.replaceAll("'", "'\\''")
   const binary = path.join(directory, "cmux")
   await writeFile(
     binary,
     `#!/bin/sh
+if [ "$1" = "list-windows" ]; then
+  if [ -s '${quotedSelected}' ]; then
+    printf '[{"selected_workspace_id":"%s"}]' "$(cat '${quotedSelected}')"
+  else
+    printf '[]'
+  fi
+  exit 0
+fi
 if [ "$1" = "current" ]; then
   exit 0
 fi
@@ -169,6 +180,9 @@ test("keeps a background tab's completion on the TUI surface", async () => {
     expect(surfaceOf(owned, first)).toMatchObject({ workspace: WORKSPACE, surface: SURFACE })
     expect(surfaceOf(owned, second)).toMatchObject({ workspace: WORKSPACE, surface: SURFACE })
 
+    // The TUI is showing the other tab and is away in another workspace.
+    tui.type("\u001b[O")
+
     // The first session is no longer displayed; a turn finishing there must still notify this TUI.
     e2e.proxy.mock.prependFixture({
       match: { userMessage: "E2E_CMUX_TUI_BACKGROUND", sequenceIndex: 0 },
@@ -183,11 +197,32 @@ test("keeps a background tab's completion on the TUI surface", async () => {
     const [notification] = await notifications("Cmux-TuiTabs-A")
     expect(notification).toMatchObject({ "--workspace": WORKSPACE, "--surface": SURFACE })
 
-    // The TUI is showing the other tab. Its next focus event jumps to the session that notified.
-    tui.type("\u001b[O\u001b[I")
+    // Its next focus event jumps to the session that notified while the TUI was away.
+    tui.type("\u001b[I")
     await tui.waitFor("BACKGROUND_OK", "focusing the TUI did not jump to the notified session", 30_000)
 
+    // Now the same workspace stays selected while cmux loses focus. A notification from the
+    // other tab must still be posted, but returning focus must not jump away from the current tab.
+    await writeFile(selectedWorkspace, WORKSPACE)
+    tui.type("\u001b[O")
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "E2E_CMUX_TUI_DISPLAYED", sequenceIndex: 0 },
+      response: { content: "DISPLAYED_NO_JUMP_OK" },
+    })
+    await prompt(e2e, second, "E2E_CMUX_TUI_DISPLAYED")
+    await waitFor(
+      async () => (await notifications("Cmux-TuiTabs-B")).length > 0,
+      "the notification for a displayed workspace was not posted",
+      60_000,
+    )
+    tui.type("\u001b[I")
+    tui.type("NO_AUTO_JUMP_CHECK")
+    await tui.waitFor("NO_AUTO_JUMP_CHECK", "the editor did not accept the typed marker", 30_000)
+    expect(tui.pane()).not.toContain("DISPLAYED_NO_JUMP_OK")
+    expect(tui.pane()).not.toContain("E2E_CMUX_TUI_DISPLAYED")
+
     // Exiting the TUI releases every target it owned.
+    tui.send(["C-u"])
     tui.send(["C-c"])
     await waitFor(
       async () => {
@@ -198,6 +233,7 @@ test("keeps a background tab's completion on the TUI surface", async () => {
       30_000,
     )
   } finally {
+    await rm(selectedWorkspace, { force: true })
     await tui.close()
   }
 })
