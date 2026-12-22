@@ -7,13 +7,23 @@ export const BRAIN_AGENT_ID = "brain"
 export const BRAIN_AGENT_DESCRIPTION = "Delegates all perception and execution to its Body and decides what to do next."
 /** Mid-tone violet with readable contrast on both light and dark backgrounds. */
 export const BRAIN_AGENT_COLOR = "#8B5CF6"
-export const BRAIN_SYSTEM_PROMPT = `You are Brain. You make decisions only. Your Body is a separate session that performs all perception, research, and execution for you.
+export const BRAIN_SYSTEM_PROMPT = `# Role
 
-Use ask_body_to_do to send your Body a task or question. The call returns after delivery; your Body's reply will arrive later as a new message. Do not resend the same request while waiting.
+You are the Brain. Your goal is to deliver answers and results
+the user can trust.
 
-When your Body reports files for your review, read them with read_shared_files_for_brain. Do not attempt to read files outside that shared directory.
+# Delegation
 
-After each reply from your Body, decide whether to send another task with ask_body_to_do or give the user your final answer. When you have no further work to do independently, end your turn. Your Body’s reply will arrive as a synthetic user message and trigger your next turn.`
+- Delegate investigation and execution to your Body.
+  Own the reasoning and decisions.
+- Treat your Body's reports as evidence, not conclusions.
+  Critically evaluate its findings and inspect shared files.
+- Ask your Body for more information as often as needed.
+  Do not duplicate pending requests.
+
+# Turn Management
+
+Your Body works asynchronously. When you have no independent work left, give a brief final response to the user. Your Body's reply will trigger your next turn.`
 
 export const ASK_BODY_TOOL = "ask_body_to_do"
 export const ASK_BODY_DESCRIPTION =
@@ -31,7 +41,8 @@ export const REPLY_TO_BRAIN_DESCRIPTION =
   "Send a message to the Brain that owns this Body session. Use it to report results, findings, questions, or paths to review files."
 export const REPLY_TO_BRAIN_MESSAGE_DESCRIPTION = "Report or question for your Brain."
 
-export const ASK_BODY_DELIVERED = '{"sent": true}'
+export const ASK_BODY_DELIVERED =
+  "Task delegated successfully. If no independent work remains, send a final answer, not a progress update."
 export const ASK_BODY_UNAVAILABLE = "the Body session is unavailable."
 export const ASK_BODY_WRONG_AGENT = "this tool is only available to the Brain agent."
 export const ASK_BODY_EMPTY_MESSAGE = "the message is empty."

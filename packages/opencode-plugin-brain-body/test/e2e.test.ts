@@ -457,7 +457,7 @@ test("recorded Brain requests keep the prompt override and two-tool whitelist th
       expect(systemTexts(body)).toEqual([BRAIN_SYSTEM_PROMPT])
     }
     const serialized = JSON.stringify(bodies)
-    expect(serialized).toContain("You are Brain. You make decisions only.")
+    expect(serialized).toContain("You are the Brain. Your goal is to deliver answers and results")
     expect(serialized).not.toContain("You are an AI agent running in OpenCode")
   } finally {
     await e2e.close()
