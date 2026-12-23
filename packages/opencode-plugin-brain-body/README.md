@@ -13,7 +13,7 @@ directory, created lazily on the first task, which does all perception, research
 - **Brain agent.** A primary `brain` agent whose system prompt is replaced with a short decision-only template.
 - **Two tools only.** Brain sees `ask_body_to_do` and `read_shared_files_for_brain`; every other tool, skill, MCP,
   and Code Mode tool is hidden from its requests.
-- **Fixed pairing.** The first `ask_body_to_do` creates one Body session (default agent, default model) in the
+- **Fixed pairing.** The first `ask_body_to_do` creates one Body session (configured default agent, default model) in the
   Brain's project location and persists the binding. Compaction, restarts, and later turns keep the same pair.
 - **Self-contained reply path.** The bound Body gets `reply_to_brain` and loses generic cross-session messaging
   tools, so it has one unambiguous way to report back. Other sessions keep the normal tool set.
@@ -62,6 +62,12 @@ the Body's report arrives as a later message and wakes Brain to decide the next 
 replies too early or the Brain needs a different model, choose the model on the Brain or Body session as usual —
 the plugin never hardcodes a model or provider.
 
+## Body agent
+
+A newly created Body uses the `defaultAgent` plugin option, which defaults to `build`. Set it in the standalone plugin
+options, or under `brainBody` when using Unicorn (for example `brainBody: { defaultAgent: "plan" }`). The plugin
+does not add a footer picker or remember agent switches.
+
 ## Body model
 
 - **Deterministic default.** A newly created Body always gets an explicit model: your saved
@@ -86,7 +92,7 @@ the plugin never hardcodes a model or provider.
 
 ## Behavior notes
 
-- The Body uses the default agent and default model with no custom system prompt; each task message explains the
+- The Body uses the configured default agent (`build` by default) and default model with no custom system prompt; each task message explains the
   Brain/Body relationship and the review-directory tip.
 - Deleting the Brain removes its binding and shared review directory. Deleting the Body removes the binding and
   directory; the next task lazily creates a fresh Body.

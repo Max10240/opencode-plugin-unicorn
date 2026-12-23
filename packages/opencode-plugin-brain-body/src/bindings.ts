@@ -19,7 +19,16 @@ const LAST_MODEL_CHOICE_KEY = "brain-body/model-choice-last"
 const STALE_RECOVERY_KEY_PREFIX = "brain-body/stale-recovery/"
 
 type StorageContext = Pick<Context, "storage" | "session" | "location">
-type ServiceContext = Pick<Context, "storage" | "session" | "location" | "model">
+type ServiceContext = Pick<Context, "storage" | "session" | "location" | "model"> & {
+  readonly options?: Readonly<Record<string, unknown>>
+}
+
+const DEFAULT_BODY_AGENT = "build"
+
+export function configuredBodyAgent(options: Readonly<Record<string, unknown>> | undefined): string {
+  const configured = options?.defaultAgent
+  return typeof configured === "string" && configured.trim() ? configured.trim() : DEFAULT_BODY_AGENT
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -332,6 +341,7 @@ export class BrainBodyService {
     try {
       const created = await (this.context.session as any).create({
         title: "Body for " + brainSessionID,
+        agent: configuredBodyAgent(this.context.options),
         location: { directory, ...(workspaceID === undefined ? {} : { workspaceID }) },
         permissions: BODY_SESSION_PERMISSIONS,
         metadata: BODY_SESSION_METADATA,

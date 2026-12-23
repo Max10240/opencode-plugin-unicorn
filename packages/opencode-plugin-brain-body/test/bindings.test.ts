@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { access, mkdtemp, readFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { BrainBodyService, BrainBodyStore, parseBinding } from "../src/bindings.js"
+import { BrainBodyService, BrainBodyStore, configuredBodyAgent, parseBinding } from "../src/bindings.js"
 import { BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS } from "../src/protocol.js"
 
 function memoryStorage() {
@@ -69,6 +69,7 @@ test("lazy binding is persisted, reused by both sides, and hydrated after restar
     expect(binding.bodySessionID).toBe("ses_body")
     expect(createInput).toEqual({
       title: "Body for ses_brain",
+      agent: "build",
       location: { directory: workspace, workspaceID: "ws_1" },
       permissions: BODY_SESSION_PERMISSIONS,
       metadata: BODY_SESSION_METADATA,
@@ -98,6 +99,39 @@ test("lazy binding is persisted, reused by both sides, and hydrated after restar
     expect(restartedStore.getByBrain("ses_brain")).toBeUndefined()
     expect(restartedStore.getByBody("ses_body")).toBeUndefined()
     expect(memory.entries.size).toBe(0)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test("Body agent uses the plugin defaultAgent option and falls back to build", async () => {
+  expect(configuredBodyAgent(undefined)).toBe("build")
+  expect(configuredBodyAgent({})).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: "" })).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: "   " })).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: 42 })).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: " plan " })).toBe("plan")
+
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-agent-"))
+  try {
+    const createdAgents: string[] = []
+    const makeService = (options?: Record<string, unknown>) => {
+      const memory = memoryStorage()
+      const context = {
+        storage: memory.storage,
+        options,
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, location: { directory: workspace } }),
+          create: async (input: any) => { createdAgents.push(input.agent); return { id: "ses_body_" + createdAgents.length } },
+        },
+        location: { directory: workspace },
+      } as any
+      return new BrainBodyService(context, new BrainBodyStore(context), () => ({ providerID: "global-prov", modelID: "global-model" }))
+    }
+
+    await makeService({ defaultAgent: "plan" }).ensureBody("ses_plan")
+    await makeService().ensureBody("ses_default")
+    expect(createdAgents).toEqual(["plan", "build"])
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

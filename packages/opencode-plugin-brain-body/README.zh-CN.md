@@ -11,7 +11,7 @@ Body 是同一个项目和工作目录下的普通默认 Agent 会话，在第�
 
 - **Brain agent**：新增 primary 类型的 `brain` agent，System Prompt 被替换为一段精简的决策模板。
 - **只有两个工具**：Brain 只看到 `ask_body_to_do` 和 `read_shared_files_for_brain`；其他所有工具、Skill、MCP 和 Code Mode 工具都会从它的请求中隐藏。
-- **固定配对**：第一次调用 `ask_body_to_do` 时，在 Brain 所在的项目位置创建一个 Body 会话（默认 Agent、默认模型）并持久保存绑定；压缩、重启和后续轮次都保持同一对会话。
+- **固定配对**：第一次调用 `ask_body_to_do` 时，在 Brain 所在的项目位置创建一个 Body 会话（插件配置的默认 Agent、默认模型）并持久保存绑定；压缩、重启和后续轮次都保持同一对会话。
 - **自包含回信路径**：已绑定的 Body 会得到 `reply_to_brain`，同时隐藏通用跨会话消息工具，回信方式唯一明确；普通会话的工具保持不变。
 - **共享审阅目录**：需要 Brain 审阅的文件放在项目目录下 `.opencode-plugin-brain/<不透明随机键>/`。Brain 只能读取该目录内的相对或绝对路径，拒绝路径穿越和符号链接逃逸。该目录写入仓库的 `.git/info/exclude`，不会修改受版本控制的 `.gitignore`。
 - **提示词和消息不暴露 Session ID**：Brain 和 Body 不会收到对方的 Session ID，工具参数只需要消息内容（Brain 读取文件时只需路径）。
@@ -51,6 +51,10 @@ Body 是同一个项目和工作目录下的普通默认 Agent 会话，在第�
 
 在会话中选择 `brain` agent 后正常对话即可。它通过 `ask_body_to_do` 给 Body 派活；Body 的汇报会作为新消息到达并唤醒 Brain，由 Brain 决定下一步或回答用户。Brain 和 Body 可以分别选择模型，插件不写死任何模型或 provider。
 
+## Body Agent
+
+新建 Body 使用插件选项 `defaultAgent`，默认值为 `build`。独立安装时写在插件 options 中；通过 Unicorn 使用时写在 `brainBody` 下（例如 `brainBody: { defaultAgent: "plan" }`）。插件不提供页脚选择器，也不记录 Agent 切换。
+
 ## Body 模型
 
 - **确定性默认**：新建 Body 始终显式传入模型——有你为该 Brain 保存的选择时用选择，否则用全局配置的默认模型；不会继承 Brain 会话的模型。
@@ -67,7 +71,7 @@ Body 是同一个项目和工作目录下的普通默认 Agent 会话，在第�
 
 ## 行为说明
 
-- Body 使用默认 Agent 和默认模型，不写自定义 System Prompt；每条任务消息会说明 Brain/Body 关系并附共享目录提示。
+- Body 使用配置的默认 Agent（默认 `build`）和默认模型，不写自定义 System Prompt；每条任务消息会说明 Brain/Body 关系并附共享目录提示。
 - 删除 Brain 会清理绑定和共享审阅目录；删除 Body 会清理绑定和目录，下次任务时懒创建新的 Body。
 - fork 出来的 Brain 拥有新的 Session ID，不继承父会话的 Body，第一次派发任务时会创建自己的 Body。
 - Body 保留正常的工作工具，只隐藏与 `reply_to_brain` 重叠的跨会话消息工具。其会话带有 `cmuxNotify: "muted"` 标记，cmux 的完成/失败通知只会落在 Brain 会话上，且禁用 `question` 工具，需要向用户确认时由它先问 Brain。
