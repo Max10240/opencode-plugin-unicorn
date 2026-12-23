@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@max10240/opencode-plugin-cmux-notify",
-  "version": "1.0.70",
+  "version": "1.0.71",
   "description": "Post a cmux notification when an OpenCode turn finishes, fails, is interrupted, or asks a question",
   "type": "module",
   "exports": {
