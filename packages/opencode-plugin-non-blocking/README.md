@@ -84,6 +84,9 @@ genuinely long jobs.
 - **Nothing is canceled.** A backgrounded command keeps running. You can check on it later just like any other
   background job.
 - **Already-background work is ignored.** Tools started with `background: true` are left alone.
+- **Consecutive sleeps are rejected.** The first Bash command starting with `sleep` is allowed per session; a second
+  consecutive one is rejected before it runs. Any non-sleep Bash command resets the check. Non-Bash tools and other
+  sessions do not affect it.
 - **Failures are quiet.** If OpenCode cannot move the work after a few retries, the TUI shows one warning instead of
   nagging you.
 - **No new panel or badge.** The plugin stays out of the way; the existing background UI tells you what happened. On OpenCode

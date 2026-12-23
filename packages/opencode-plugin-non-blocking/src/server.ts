@@ -1,7 +1,10 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
+import { Error as ToolError } from "@opencode/plugin/promise/tool"
 import { DEFAULT_THRESHOLD_MS, nonBlockingEnabled, resolveThreshold } from "./options.js"
+import { SLEEP_BLOCK_MESSAGE, SleepGuard } from "./sleep-guard.js"
 
-export type NonBlockingServerContext = Pick<Context, "options" | "tool">
+export type NonBlockingServerContext = Pick<Context, "options" | "tool"> &
+  Partial<Pick<Context, "event">>
 
 /**
  * Caps an execute call's timeout at the threshold so full Code Mode moves the script to the
@@ -32,11 +35,15 @@ export async function setupNonBlockingServer(context: NonBlockingServerContext) 
     return async () => {}
   }
   const thresholdMs = resolveThreshold(options.thresholdMs)
+  const sleepGuard = new SleepGuard()
   let registration: Awaited<ReturnType<NonBlockingServerContext["tool"]["hook"]>>
   try {
     registration = await context.tool.hook("execute.before", (event) => {
+      if (sleepGuard.before(event.tool, event.sessionID, event.input)) {
+        throw new ToolError({ message: SLEEP_BLOCK_MESSAGE })
+      }
+      if (event.tool !== "execute") return
       try {
-        if (event.tool !== "execute") return
         event.input = withExecuteTimeout(event.input, thresholdMs)
       } catch {
         // A failed cap must never reject the call; the script keeps its own timeout.
@@ -48,7 +55,28 @@ export async function setupNonBlockingServer(context: NonBlockingServerContext) 
     )
     return async () => {}
   }
+
+  const abort = new AbortController()
+  const eventDomain = context.event
+  if (typeof eventDomain?.subscribe === "function") {
+    void (async () => {
+      try {
+        for await (const event of eventDomain.subscribe({
+          signal: abort.signal,
+          types: ["session.deleted", "session.revert.committed"],
+        })) {
+          const sessionID = (event.data as { sessionID?: unknown } | undefined)?.sessionID
+          if (typeof sessionID === "string") sleepGuard.forget(sessionID)
+        }
+      } catch {
+        // The subscription ends on cleanup; nothing else to do.
+      }
+    })()
+  }
+
   return async () => {
+    abort.abort()
+    sleepGuard.clear()
     await registration.dispose()
   }
 }

@@ -4,10 +4,15 @@ import {
   withExecuteTimeout,
   type NonBlockingServerContext,
 } from "../src/server.js"
+import { SLEEP_BLOCK_MESSAGE } from "../src/sleep-guard.js"
 
-type Handler = (event: { tool: string; input: unknown }) => void
+type Handler = (event: { tool: string; input: unknown; sessionID?: string }) => void
 
-async function fixture(options: Record<string, unknown>, mode: "ok" | "missing" | "throws" = "ok") {
+async function fixture(
+  options: Record<string, unknown>,
+  mode: "ok" | "missing" | "throws" = "ok",
+  events?: ReturnType<typeof eventStream>,
+) {
   let handler: Handler | undefined
   let registered: string | undefined
   let disposed = false
@@ -26,14 +31,19 @@ async function fixture(options: Record<string, unknown>, mode: "ok" | "missing" 
             }
           },
         }
-  const context = { options, tool } as unknown as NonBlockingServerContext
+  const context = {
+    options,
+    tool,
+    ...(events === undefined ? {} : { event: { subscribe: events.subscribe } }),
+  } as unknown as NonBlockingServerContext
   const cleanup = await setupNonBlockingServer(context)
   return {
     cleanup,
     handler: () => handler,
     registered: () => registered,
     disposed: () => disposed,
-    run: (event: { tool: string; input: unknown }) => handler?.(event),
+    events,
+    run: (event: { tool: string; input: unknown; sessionID?: string }) => handler?.(event),
   }
 }
 
@@ -138,4 +148,86 @@ test("degrades to a no-op when the host has no tool hook", async () => {
   const throwing = await fixture({}, "throws")
   expect(throwing.handler()).toBeUndefined()
   await throwing.cleanup()
+})
+
+function eventStream() {
+  const queue: Array<{ event: { type: string; data: { sessionID?: unknown } }; acknowledge: () => void }> = []
+  let wake: (() => void) | undefined
+  let options: { signal?: AbortSignal; types?: readonly string[] } | undefined
+  const subscribe = (input: { signal?: AbortSignal; types?: readonly string[] }) => {
+    options = input
+    return (async function* () {
+      while (!input.signal?.aborted) {
+        if (queue.length === 0) {
+          await new Promise<void>((resolve) => {
+            wake = resolve
+            input.signal?.addEventListener("abort", () => resolve(), { once: true })
+          })
+        }
+        if (input.signal?.aborted) return
+        const item = queue.shift()
+        if (!item) continue
+        yield item.event
+        item.acknowledge()
+      }
+    })()
+  }
+  return {
+    subscribe,
+    push: (event: { type: string; data: { sessionID?: unknown } }) =>
+      new Promise<void>((acknowledge) => {
+        queue.push({ event, acknowledge })
+        const resolve = wake
+        wake = undefined
+        resolve?.()
+      }),
+    options: () => options,
+  }
+}
+
+test("rejects a consecutive sleep command before execution with the exact message", async () => {
+  const { run, cleanup } = await fixture({ thresholdMs: 1_500 })
+  const first = { tool: "shell", input: { command: "  sleep 1" }, sessionID: "s" }
+  expect(() => run(first)).not.toThrow()
+  expect(() => run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "s" }))
+    .toThrow(SLEEP_BLOCK_MESSAGE)
+  expect(() => run({ tool: "bash", input: { command: "sleepy" }, sessionID: "s" })).not.toThrow()
+  expect(() => run({ tool: "bash", input: { command: "sleep 2" }, sessionID: "s" })).not.toThrow()
+  expect(() => run({ tool: "shell", input: { command: "sleep 3" }, sessionID: "s" }))
+    .toThrow(SLEEP_BLOCK_MESSAGE)
+  await cleanup()
+})
+
+test("sleep tracking is isolated per session and ignores non-Bash tools", async () => {
+  const { run } = await fixture({ thresholdMs: 1_500 })
+  run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "a" })
+  expect(() => run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "a" }))
+    .toThrow(SLEEP_BLOCK_MESSAGE)
+  expect(() => run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "b" })).not.toThrow()
+  expect(() => run({ tool: "read", input: { path: "x" }, sessionID: "a" })).not.toThrow()
+  expect(() => run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "a" }))
+    .toThrow(SLEEP_BLOCK_MESSAGE)
+  expect(() => run({ tool: "shell", input: { command: "true" }, sessionID: "a" })).not.toThrow()
+  expect(() => run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "a" })).not.toThrow()
+})
+
+test("session deletion and revert clear sleep tracking", async () => {
+  const events = eventStream()
+  const fx = await fixture({ thresholdMs: 1_500 }, "ok", events)
+  expect(fx.handler()).toBeDefined()
+  expect(events.options()?.types).toEqual(["session.deleted", "session.revert.committed"])
+  fx.run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "s" })
+  expect(() => fx.run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "s" }))
+    .toThrow(SLEEP_BLOCK_MESSAGE)
+
+  await events.push({ type: "session.deleted", data: { sessionID: "s" } })
+  expect(() => fx.run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "s" })).not.toThrow()
+  expect(() => fx.run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "s" }))
+    .toThrow(SLEEP_BLOCK_MESSAGE)
+
+  await events.push({ type: "session.revert.committed", data: { sessionID: "s" } })
+  expect(() => fx.run({ tool: "shell", input: { command: "sleep 1" }, sessionID: "s" })).not.toThrow()
+
+  await fx.cleanup()
+  expect(fx.disposed()).toBe(true)
 })
