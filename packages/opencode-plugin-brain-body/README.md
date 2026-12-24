@@ -82,6 +82,13 @@ does not add a footer picker or remember agent switches.
   next task uses the new model. The choice is stored per Brain session across restarts
   and compactions, kept when the Body is deleted and recreated, and cleared with the Brain.
 
+## Brain model memory
+
+- Submitting a Brain session creation, agent switch, or model change stores that Brain model and variant in plugin storage. Later Brain sessions use the remembered selection as the default `brain` agent model.
+- An explicit `agents.brain.model` configuration still wins, and existing sessions keep their saved model. The plugin never changes requests or other agents.
+- A missing, disabled, non-chat, or unknown stored model/variant is skipped safely with normal OpenCode fallback.
+- Locations sharing one OpenCode server share plugin storage; a light 1s poll refreshes each location's `brain` default and connected TUIs. No new configuration option is required.
+
 ## Tools
 
 | Tool | Visible to | Purpose |
