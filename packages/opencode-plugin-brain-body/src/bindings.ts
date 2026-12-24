@@ -1,5 +1,6 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
-import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS, formatBodyReport, formatBrainTask, modelVariantIDs, type ModelRef } from "./protocol.js"
+import { realpathSync } from "node:fs"
+import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS, BRAIN_AGENT_ID, bodyTitleForBrain, formatBodyReport, formatBrainTask, isAutoBodyTitleForBrain, modelVariantIDs, type ModelRef } from "./protocol.js"
 import { createShareKey, ensureSharedDirectory, removeSharedDirectory, sharedDirectoryPath } from "./shared-directory.js"
 
 export interface BrainBodyBinding {
@@ -19,7 +20,16 @@ const LAST_MODEL_CHOICE_KEY = "brain-body/model-choice-last"
 const STALE_RECOVERY_KEY_PREFIX = "brain-body/stale-recovery/"
 
 type StorageContext = Pick<Context, "storage" | "session" | "location">
-type ServiceContext = Pick<Context, "storage" | "session" | "location" | "model">
+type ServiceContext = Pick<Context, "storage" | "session" | "location" | "model"> & {
+  readonly options?: Readonly<Record<string, unknown>>
+}
+
+const DEFAULT_BODY_AGENT = "build"
+
+export function configuredBodyAgent(options: Readonly<Record<string, unknown>> | undefined): string {
+  const configured = options?.defaultAgent
+  return typeof configured === "string" && configured.trim() ? configured.trim() : DEFAULT_BODY_AGENT
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -99,6 +109,23 @@ export class BrainBodyStore {
   async setLastModelChoice(ref: ModelRef): Promise<void> {
     await this.context.storage.set(LAST_MODEL_CHOICE_KEY, ref as never)
     this.lastModelChoice = ref
+  }
+
+  /** Other locations have separate service instances; refresh the shared last choice from storage. */
+  async readLastModelChoice(): Promise<ModelRef | undefined> {
+    try {
+      const value = await this.context.storage.get(LAST_MODEL_CHOICE_KEY)
+      if (value === undefined || value === null) {
+        this.lastModelChoice = undefined
+        return undefined
+      }
+      const choice = parseModelChoice(value)
+      if (choice) {
+        this.lastModelChoice = choice
+        return choice
+      }
+    } catch {}
+    return this.lastModelChoice
   }
 
   getStaleRecovery(sessionID: string): number | null {
@@ -195,8 +222,25 @@ export class BrainBodyStore {
   }
 }
 
+export interface BrainBodyModelState {
+  readonly choice: ModelRef | null
+  readonly lastChoice: ModelRef | null
+  readonly bodyModel: ModelRef | null
+  readonly defaultModel: ModelRef | null
+  readonly staleRecoveredAt: number | null
+}
+
+export interface BrainBodySessionView {
+  readonly role: "brain" | "body" | "none"
+  readonly brainSessionID: string | null
+  readonly bodySessionID: string | null
+  readonly hasBody: boolean
+  readonly modelState: BrainBodyModelState | null
+}
+
 export class BrainBodyService {
   private readonly pending = new Map<string, Promise<BrainBodyBinding>>()
+  private readonly titleSyncs = new Map<string, Promise<void>>()
 
   constructor(
     private readonly context: ServiceContext,
@@ -241,8 +285,8 @@ export class BrainBodyService {
    * configured global default. Throws ASK_BODY_NO_DEFAULT_MODEL when neither exists;
    * callers surface that only when a task actually needs a new Body.
    */
-  private creationModel(brainSessionID: string): { providerID: string; id: string; variant?: string } {
-    const choice = this.store.getModelChoice(brainSessionID) ?? this.store.getLastModelChoice()
+  private async creationModel(brainSessionID: string): Promise<{ providerID: string; id: string; variant?: string }> {
+    const choice = this.store.getModelChoice(brainSessionID) ?? await this.store.readLastModelChoice()
     if (choice) {
       return {
         providerID: choice.providerID,
@@ -259,6 +303,65 @@ export class BrainBodyService {
       }
     }
     throw new Error(ASK_BODY_NO_DEFAULT_MODEL)
+  }
+
+  private ownsBinding(binding: BrainBodyBinding): boolean {
+    const current = this.context.location.directory
+    if (!current || binding.directory === current) return true
+    try {
+      return realpathSync(binding.directory) === realpathSync(current)
+    } catch {
+      return false
+    }
+  }
+
+  private queueBodyTitleSync(brainSessionID: string, apply: () => Promise<void>): Promise<void> {
+    const previous = this.titleSyncs.get(brainSessionID) ?? Promise.resolve()
+    const run = previous.catch(() => undefined).then(apply)
+    this.titleSyncs.set(brainSessionID, run)
+    return run.finally(() => {
+      if (this.titleSyncs.get(brainSessionID) === run) this.titleSyncs.delete(brainSessionID)
+    })
+  }
+
+  /** An actual Brain rename owns the Body title, including overriding a custom Body title. */
+  async syncBodyTitle(brainSessionID: string, brainTitle?: unknown): Promise<void> {
+    return this.queueBodyTitleSync(brainSessionID, async () => {
+      const binding = this.store.getByBrain(brainSessionID)
+      if (!binding || binding.bodySessionID === brainSessionID || !this.ownsBinding(binding)) return
+      const nextTitle = bodyTitleForBrain(brainSessionID, brainTitle)
+      const body = await this.context.session.get({ sessionID: binding.bodySessionID as never }) as { title?: unknown } | undefined
+      if (body?.title === nextTitle) return
+      await (this.context.session as any).update?.({ sessionID: binding.bodySessionID, title: nextTitle })
+    })
+  }
+
+  /** Migrate only legacy/auto Brain-ID titles at startup; custom Body titles are untouched. */
+  async migrateLegacyBodyTitle(brainSessionID: string): Promise<void> {
+    return this.queueBodyTitleSync(brainSessionID, async () => {
+      const binding = this.store.getByBrain(brainSessionID)
+      if (!binding || binding.bodySessionID === brainSessionID || !this.ownsBinding(binding)) return
+      const body = await this.context.session.get({ sessionID: binding.bodySessionID as never }) as { title?: unknown } | undefined
+      if (!isAutoBodyTitleForBrain(body?.title, brainSessionID)) return
+      const brain = await this.context.session.get({ sessionID: brainSessionID as never }) as { title?: unknown } | undefined
+      const nextTitle = bodyTitleForBrain(brainSessionID, brain?.title)
+      if (body?.title === nextTitle) return
+      await (this.context.session as any).update?.({ sessionID: binding.bodySessionID, title: nextTitle })
+    })
+  }
+
+  /** Refresh a Body title only while it still equals the auto title assigned at creation. */
+  async refreshCreatedBodyTitle(brainSessionID: string, createdTitle: string): Promise<void> {
+    return this.queueBodyTitleSync(brainSessionID, async () => {
+      const binding = this.store.getByBrain(brainSessionID)
+      if (!binding || binding.bodySessionID === brainSessionID || !this.ownsBinding(binding)) return
+      const body = await this.context.session.get({ sessionID: binding.bodySessionID as never }) as { title?: unknown } | undefined
+      if (body?.title !== createdTitle) return
+      const brain = await this.context.session.get({ sessionID: brainSessionID as never }) as { title?: unknown } | undefined
+      const nextTitle = bodyTitleForBrain(brainSessionID, brain?.title)
+      if (body?.title === nextTitle) return
+      await (this.context.session as any).update?.({ sessionID: binding.bodySessionID, title: nextTitle })
+    })
   }
 
   async setBodyModel(brainSessionID: string, ref: ModelRef): Promise<void> {
@@ -283,27 +386,90 @@ export class BrainBodyService {
     })
   }
 
-  async modelState(brainSessionID: string): Promise<{
-    choice: ModelRef | null
-    lastChoice: ModelRef | null
-    bodyModel: ModelRef | null
-    defaultModel: ModelRef | null
-    staleRecoveredAt: number | null
-  }> {
+  private matchesBindingLocation(info: unknown, binding: BrainBodyBinding): boolean {
+    const location = (info as { location?: { directory?: unknown; workspaceID?: unknown } } | undefined)?.location
+    if (!location || typeof location.directory !== "string" || !location.directory) return false
+    const sameDirectory = location.directory === binding.directory || (() => {
+      try {
+        return realpathSync(location.directory) === realpathSync(binding.directory)
+      } catch {
+        return false
+      }
+    })()
+    if (!sameDirectory) return false
+    if (binding.workspaceID && typeof location.workspaceID === "string" && binding.workspaceID !== location.workspaceID) return false
+    return true
+  }
+
+  async sessionView(sessionID: string): Promise<BrainBodySessionView> {
+    const none: BrainBodySessionView = { role: "none", brainSessionID: null, bodySessionID: null, hasBody: false, modelState: null }
+    const bodyBinding = this.store.getByBody(sessionID)
+    const brainBinding = bodyBinding ? undefined : this.store.getByBrain(sessionID)
+    let current: { agent?: unknown; location?: { directory?: string; workspaceID?: string } } | undefined
+    try {
+      current = await this.context.session.get({ sessionID: sessionID as never }) as { agent?: unknown; location?: { directory?: string; workspaceID?: string } }
+    } catch {
+      return none
+    }
+    if (!current) return none
+
+    if (bodyBinding) {
+      if (bodyBinding.bodySessionID !== sessionID || !this.matchesBindingLocation(current, bodyBinding)) return none
+      let brain: unknown
+      try {
+        brain = await this.context.session.get({ sessionID: bodyBinding.brainSessionID as never })
+      } catch {
+        return none
+      }
+      if (!brain || !this.matchesBindingLocation(brain, bodyBinding)) return none
+      return {
+        role: "body",
+        brainSessionID: bodyBinding.brainSessionID,
+        bodySessionID: sessionID,
+        hasBody: true,
+        modelState: null,
+      }
+    }
+
+    const role: BrainBodySessionView["role"] = brainBinding || String(current.agent ?? "") === BRAIN_AGENT_ID ? "brain" : "none"
+    if (role === "none") return none
+    const brainSessionID = brainBinding?.brainSessionID ?? sessionID
+    const validBinding = brainBinding && brainBinding.brainSessionID === sessionID && this.matchesBindingLocation(current, brainBinding) ? brainBinding : undefined
+    let bodySessionID: string | null = null
+    let hasBody = false
+    if (validBinding?.bodySessionID) {
+      try {
+        const body = await this.context.session.get({ sessionID: validBinding.bodySessionID as never })
+        if (body && this.matchesBindingLocation(body, validBinding)) {
+          bodySessionID = validBinding.bodySessionID
+          hasBody = true
+        }
+      } catch {}
+    }
+    const modelState = await this.buildModelState(brainSessionID, validBinding)
+    return { role: "brain", brainSessionID, bodySessionID, hasBody, modelState }
+  }
+
+  async modelState(brainSessionID: string): Promise<BrainBodyModelState> {
+    return this.buildModelState(brainSessionID, this.store.getByBrain(brainSessionID))
+  }
+
+  private async buildModelState(brainSessionID: string, binding: BrainBodyBinding | undefined): Promise<BrainBodyModelState> {
     const choice = this.store.getModelChoice(brainSessionID) ?? null
-    const lastChoice = this.store.getLastModelChoice() ?? null
+    const lastChoice = (await this.store.readLastModelChoice().catch(() => undefined)) ?? null
     const configured = this.configuredDefaultModel?.() ?? null
     let bodyModel: ModelRef | null = null
-    const binding = this.store.getByBrain(brainSessionID)
     if (binding) {
       try {
         const info: any = await this.context.session.get({ sessionID: binding.bodySessionID as never })
-        const model = info?.model
-        if (model && typeof model.providerID === "string" && typeof (model.id ?? model.modelID) === "string") {
-          bodyModel = {
-            providerID: model.providerID,
-            modelID: model.id ?? model.modelID,
-            ...(typeof model.variant === "string" && model.variant ? { variant: model.variant } : {}),
+        if (info && this.matchesBindingLocation(info, binding)) {
+          const model = info?.model
+          if (model && typeof model.providerID === "string" && typeof (model.id ?? model.modelID) === "string") {
+            bodyModel = {
+              providerID: model.providerID,
+              modelID: model.id ?? model.modelID,
+              ...(typeof model.variant === "string" && model.variant && model.variant !== "default" ? { variant: model.variant } : {}),
+            }
           }
         }
       } catch {
@@ -323,15 +489,17 @@ export class BrainBodyService {
       ? brainLocation.workspaceID
       : undefined
 
-    const model = this.creationModel(brainSessionID)
+    const model = await this.creationModel(brainSessionID)
     const shareKey = createShareKey()
     const sharedDirectory = sharedDirectoryPath(directory, shareKey)
     await ensureSharedDirectory(directory, shareKey)
 
+    const createdTitle = bodyTitleForBrain(brainSessionID, (brain as { title?: unknown } | undefined)?.title)
     let bodySessionID: string
     try {
       const created = await (this.context.session as any).create({
-        title: "Body for " + brainSessionID,
+        title: createdTitle,
+        agent: configuredBodyAgent(this.context.options),
         location: { directory, ...(workspaceID === undefined ? {} : { workspaceID }) },
         permissions: BODY_SESSION_PERMISSIONS,
         metadata: BODY_SESSION_METADATA,
@@ -359,6 +527,8 @@ export class BrainBodyService {
       await removeSharedDirectory(sharedDirectory)
       throw error
     }
+    // A title can be generated while this binding is being created, before the event is observable here.
+    await this.refreshCreatedBodyTitle(brainSessionID, createdTitle).catch(() => undefined)
     return binding
   }
 

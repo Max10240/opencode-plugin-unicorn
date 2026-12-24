@@ -13,7 +13,7 @@ directory, created lazily on the first task, which does all perception, research
 - **Brain agent.** A primary `brain` agent whose system prompt is replaced with a short decision-only template.
 - **Two tools only.** Brain sees `ask_body_to_do` and `read_shared_files_for_brain`; every other tool, skill, MCP,
   and Code Mode tool is hidden from its requests.
-- **Fixed pairing.** The first `ask_body_to_do` creates one Body session (default agent, default model) in the
+- **Fixed pairing.** The first `ask_body_to_do` creates one Body session (configured default agent, default model) in the
   Brain's project location and persists the binding. Compaction, restarts, and later turns keep the same pair.
 - **Self-contained reply path.** The bound Body gets `reply_to_brain` and loses generic cross-session messaging
   tools, so it has one unambiguous way to report back. Other sessions keep the normal tool set.
@@ -62,19 +62,46 @@ the Body's report arrives as a later message and wakes Brain to decide the next 
 replies too early or the Brain needs a different model, choose the model on the Brain or Body session as usual —
 the plugin never hardcodes a model or provider.
 
+## Body agent
+
+A newly created Body uses the `defaultAgent` plugin option, which defaults to `build`. Set it in the standalone plugin
+options, or under `brainBody` when using Unicorn (for example `brainBody: { defaultAgent: "plan" }`). The plugin
+does not add a footer picker or remember agent switches.
+
 ## Body model
 
 - **Deterministic default.** A newly created Body always gets an explicit model: your saved
-  choice for that Brain if you made one, otherwise the configured global default model.
-  It never inherits the Brain session's model.
+  choice for that Brain first, otherwise the most recent Body model and reasoning variant
+  chosen in any Brain, otherwise the configured global default model. It never inherits the
+  Brain session's model.
 - **Blocked without a default.** If neither exists, Body creation is blocked at the first
   task that needs it — simply opening or switching to the Brain agent never triggers this.
   Brain receives a failure message; pick a model in the footer (below) and retry.
-- **Footer picker.** Brain sessions show `🤖 Body · <model>` in the prompt footer status
-  area. Clicking it opens the model picker. Choosing before the Body exists applies at
-  creation; choosing afterwards switches the existing Body session immediately, so the
-  next task uses the new model. The choice is stored per Brain session across restarts
-  and compactions, kept when the Body is deleted and recreated, and cleared with the Brain.
+- **Footer picker and status.** The footer shows only the peer. Brain sessions show compact
+  content such as `⠋ Body · <model> (<variant>)`; the model area is an independent left-click
+  target for the existing model picker. Choosing before the Body exists applies at creation;
+  choosing afterwards switches the existing Body immediately, so the next task uses the new
+  model. The choice is stored per Brain session across restarts and compactions, kept when
+  the Body is deleted and recreated, and cleared with the Brain.
+- **Footer navigation and narrow screens.** In Brain, clicking the `Body` status area focuses
+  the bound Body; a Body session shows only `<status> Brain` and focuses Brain when clicked.
+  Existing session tabs are reused, falling back to session routing when tabs are disabled.
+  Glyphs cover error, permission, question, retry, running spinner, queued, idle `○`,
+  unknown `?` and uncreated `–`; uncreated is display-only and ordinary sessions stay hidden.
+  Narrow terminals keep role and reasoning variant while truncating only the model name by
+  terminal column width.
+- **Title sync.** Body session titles follow the Brain title as `Body For <Brain title>`.
+  Automatic and manual Brain renames update the bound Body (including overriding a custom Body
+  title); empty or placeholder titles fall back to `Body For <Brain session ID>`. At startup
+  only legacy auto-ID titles (`Body for <Brain session ID>` / `Body For <Brain session ID>`)
+  migrate; custom Body titles are not overwritten with an old Brain title.
+
+## Brain model memory
+
+- Submitting a Brain session creation, agent switch, or model change stores that Brain model and variant in plugin storage. Later Brain sessions use the remembered selection as the default `brain` agent model.
+- An explicit `agents.brain.model` configuration still wins, and existing sessions keep their saved model. The plugin never changes requests or other agents.
+- A missing, disabled, non-chat, or unknown stored model/variant is skipped safely with normal OpenCode fallback.
+- Locations sharing one OpenCode server share plugin storage; a light 1s poll refreshes each location's `brain` default and connected TUIs. No new configuration option is required.
 
 ## Tools
 
@@ -86,7 +113,7 @@ the plugin never hardcodes a model or provider.
 
 ## Behavior notes
 
-- The Body uses the default agent and default model with no custom system prompt; each task message explains the
+- The Body uses the configured default agent (`build` by default) and default model with no custom system prompt; each task message explains the
   Brain/Body relationship and the review-directory tip.
 - Deleting the Brain removes its binding and shared review directory. Deleting the Body removes the binding and
   directory; the next task lazily creates a fresh Body.

@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { writeFile } from "node:fs/promises"
+import { readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { createOpenCodeE2E } from "../../opencode-plugin-unicorn/test/e2e-utils.js"
 import { api, createSession, fullCodeMode, prompt, waitFor } from "../../opencode-plugin-show-img/test/e2e-utils.js"
@@ -145,7 +145,7 @@ function partText(part: Record<string, any> | undefined) {
     .join("\n")
 }
 
-const longCode = (marker: string) => `await tools.shell({ command: "sleep 10" }); return "${marker}"`
+const longCode = (marker: string) => `await tools.shell({ command: "true && sleep 10" }); return "${marker}"`
 
 test("backgrounds a long execute at the threshold in full Code Mode and delivers its result", async () => {
   const { e2e, sessionID } = await executeE2E("full_codemode", 1_500)
@@ -275,6 +275,65 @@ test("backgrounds a long execute when loaded standalone on the server", async ()
     expect(tool?.state.status).toBe("completed")
     expect(typeof tool?.state.metadata?.jobID).toBe("string")
     expect(partText(tool)).toContain("1.5 seconds")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("rejects consecutive sleep commands before execution per session", async () => {
+  const EXPECTED = "Don’t sleep or poll; if you have nothing else to do, briefly update the user and end your turn—you’ll resume automatically when the task finishes."
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../dist"),
+    pluginOptions: { thresholdMs: 1_500 },
+  })
+  try {
+    const sessionA = await createSession(e2e, "Sleep-Guard-A")
+    const sessionB = await createSession(e2e, "Sleep-Guard-B")
+    const marker = path.join(e2e.workspace, "blocked-sleep-marker.txt")
+    const note = path.join(e2e.workspace, "sleep-guard-note.txt")
+    await writeFile(note, "note\n")
+
+    const turn = async (sessionID: string, label: string, toolName: string, args: Record<string, unknown>) => {
+      const callID = `call_sleep_${crypto.randomUUID()}`
+      const message = `E2E_SLEEP_${label}`
+      e2e.proxy.mock.prependFixture({
+        match: { userMessage: message, sequenceIndex: 0 },
+        response: { toolCalls: [{ id: callID, name: toolName, arguments: JSON.stringify(args) }] },
+      })
+      e2e.proxy.mock.prependFixture({ match: { toolCallId: callID }, response: { content: `ACK_${label}` } })
+      await prompt(e2e, sessionID, message)
+      return toolPart(await exportedMessages(e2e, sessionID), callID)
+    }
+    const shell = (sessionID: string, label: string, command: string) =>
+      turn(sessionID, label, "shell", { command })
+    const expectBlocked = (part: Record<string, any> | undefined) => {
+      expect(part?.state.status).toBe("error")
+      expect(part?.state.error?.message).toBe(EXPECTED)
+    }
+
+    const first = await shell(sessionA, "A_FIRST", "sleep 0")
+    expect(first?.state.status).toBe("completed")
+
+    const blocked = await shell(sessionA, "A_BLOCKED", `  sleep 0; printf executed > ${JSON.stringify(marker)}`)
+    expectBlocked(blocked)
+    const markerExists = await readFile(marker, "utf8").then(() => true, () => false)
+    expect(markerExists).toBe(false)
+
+    expectBlocked(await shell(sessionA, "A_BLOCKED_AGAIN", "sleep 0"))
+
+    const reset = await shell(sessionA, "A_RESET", "true")
+    expect(reset?.state.status).toBe("completed")
+    const afterReset = await shell(sessionA, "A_AFTER_RESET", "sleep 0")
+    expect(afterReset?.state.status).toBe("completed")
+
+    const read = await turn(sessionA, "A_NON_BASH", "read", { path: note })
+    expect(read?.name).toBe("read")
+    expect(read?.state.status).toBe("completed")
+    expectBlocked(await shell(sessionA, "A_STILL_BLOCKED", "sleep 0"))
+
+    const otherSession = await shell(sessionB, "B_FIRST", "sleep 0")
+    expect(otherSession?.state.status).toBe("completed")
+    expectBlocked(await shell(sessionA, "A_ISOLATED", "sleep 0"))
   } finally {
     await e2e.close()
   }

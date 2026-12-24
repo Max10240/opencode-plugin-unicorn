@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { bodyFooterText, modelVariantIDs } from "../src/protocol.js"
+import { bodyTitleForBrain, brainTitleForBody, isAutoBodyTitleForBrain, modelVariantIDs } from "../src/protocol.js"
 import { bodyModelOptions, bodyVariantOptions, effectiveBodyModel, modelDisplayName } from "../src/body-model.js"
 
 const models = [
@@ -41,11 +41,25 @@ test("variant options list Default first, then catalog variant ids in order", ()
   expect(options[0]).toMatchObject({ title: "Default", description: "Provider default" })
 })
 
-test("footer text shows robot icon with model name or the no-default state", () => {
+test("model display name resolves catalog names or falls back to model id", () => {
   expect(modelDisplayName(models, { providerID: "prov-a", modelID: "model-a" })).toBe("Model A")
   expect(modelDisplayName(models, { providerID: "prov-a", modelID: "missing" })).toBe("missing")
   expect(modelDisplayName(models, null)).toBeUndefined()
-  expect(bodyFooterText("Model A")).toBe("🤖 Body · Model A")
-  expect(bodyFooterText("Model A", "high")).toBe("🤖 Body · Model A (high)")
-  expect(bodyFooterText(undefined)).toBe("🤖 Body · no default model")
+})
+
+
+test("Body title follows a non-default Brain title and falls back to the Brain ID", () => {
+  expect(bodyTitleForBrain("ses_brain", "Research Notes")).toBe("Body For Research Notes")
+  expect(bodyTitleForBrain("ses_brain", "  Trimmed title  ")).toBe("Body For Trimmed title")
+  expect(bodyTitleForBrain("ses_brain", undefined)).toBe("Body For ses_brain")
+  expect(bodyTitleForBrain("ses_brain", "   ")).toBe("Body For ses_brain")
+  expect(bodyTitleForBrain("ses_brain", 42)).toBe("Body For ses_brain")
+  expect(bodyTitleForBrain("ses_brain", "New session - 2026-12-23T12:00:00.000Z")).toBe("Body For ses_brain")
+  expect(bodyTitleForBrain("ses_brain", "Child session - 2026-12-23T12:00:00.000Z")).toBe("Body For ses_brain")
+  expect(brainTitleForBody("  Manual title  ")).toBe("Manual title")
+  expect(isAutoBodyTitleForBrain("Body for ses_brain", "ses_brain")).toBe(true)
+  expect(isAutoBodyTitleForBrain("Body For ses_brain", "ses_brain")).toBe(true)
+  expect(isAutoBodyTitleForBrain("Custom Body", "ses_brain")).toBe(false)
+  expect(isAutoBodyTitleForBrain("Body For Other Title", "ses_brain")).toBe(false)
+  expect(isAutoBodyTitleForBrain("Body for ses_other", "ses_brain")).toBe(false)
 })

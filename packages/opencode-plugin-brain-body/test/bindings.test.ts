@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { access, mkdtemp, readFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { BrainBodyService, BrainBodyStore, parseBinding } from "../src/bindings.js"
+import { BrainBodyService, BrainBodyStore, configuredBodyAgent, parseBinding } from "../src/bindings.js"
 import { BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS } from "../src/protocol.js"
 
 function memoryStorage() {
@@ -68,7 +68,8 @@ test("lazy binding is persisted, reused by both sides, and hydrated after restar
 
     expect(binding.bodySessionID).toBe("ses_body")
     expect(createInput).toEqual({
-      title: "Body for ses_brain",
+      title: "Body For ses_brain",
+      agent: "build",
       location: { directory: workspace, workspaceID: "ws_1" },
       permissions: BODY_SESSION_PERMISSIONS,
       metadata: BODY_SESSION_METADATA,
@@ -98,6 +99,39 @@ test("lazy binding is persisted, reused by both sides, and hydrated after restar
     expect(restartedStore.getByBrain("ses_brain")).toBeUndefined()
     expect(restartedStore.getByBody("ses_body")).toBeUndefined()
     expect(memory.entries.size).toBe(0)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test("Body agent uses the plugin defaultAgent option and falls back to build", async () => {
+  expect(configuredBodyAgent(undefined)).toBe("build")
+  expect(configuredBodyAgent({})).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: "" })).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: "   " })).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: 42 })).toBe("build")
+  expect(configuredBodyAgent({ defaultAgent: " plan " })).toBe("plan")
+
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-agent-"))
+  try {
+    const createdAgents: string[] = []
+    const makeService = (options?: Record<string, unknown>) => {
+      const memory = memoryStorage()
+      const context = {
+        storage: memory.storage,
+        options,
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, location: { directory: workspace } }),
+          create: async (input: any) => { createdAgents.push(input.agent); return { id: "ses_body_" + createdAgents.length } },
+        },
+        location: { directory: workspace },
+      } as any
+      return new BrainBodyService(context, new BrainBodyStore(context), () => ({ providerID: "global-prov", modelID: "global-model" }))
+    }
+
+    await makeService({ defaultAgent: "plan" }).ensureBody("ses_plan")
+    await makeService().ensureBody("ses_default")
+    expect(createdAgents).toEqual(["plan", "build"])
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
@@ -194,7 +228,7 @@ test("creation model prefers saved choice, blocks without any default, and switc
     // A different Brain with no choice of its own inherits the globally remembered one.
     const second = await service.ensureBody("ses_brain2")
     expect(second.bodySessionID).toBe("ses_body_2")
-    expect(createInputs.at(-1).title).toBe("Body for ses_brain2")
+    expect(createInputs.at(-1).title).toBe("Body For ses_brain2")
     expect(createInputs.at(-1).model).toEqual({ providerID: "next-prov", id: "next-model", variant: "high" })
 
     await service.cleanupDeletedSession("ses_brain")
@@ -204,6 +238,272 @@ test("creation model prefers saved choice, blocks without any default, and switc
     expect(memory.entries.get("brain-body/model-choice-last")).toEqual({ providerID: "next-prov", modelID: "next-model", variant: "high" })
   } finally {
     await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test("a different location inherits the latest persisted variant without reloading", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-cross-location-"))
+  try {
+    const memory = memoryStorage()
+    const createInputs: any[] = []
+    const makeContext = () => ({
+      storage: memory.storage,
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, location: { directory: workspace } }),
+        create: async (input: any) => { createInputs.push(input); return { id: "ses_body_" + createInputs.length } },
+        switchModel: async () => {},
+      },
+      model: {
+        list: async () => ({ data: [{ providerID: "opencode-go", id: "deepseek-v4.1-flash", variants: [{ id: "high" }] }] }),
+      },
+      location: { directory: workspace },
+    }) as any
+    const firstContext = makeContext()
+    const secondContext = makeContext()
+    const firstStore = new BrainBodyStore(firstContext)
+    const secondStore = new BrainBodyStore(secondContext)
+    await firstStore.hydrate()
+    await secondStore.hydrate()
+    const first = new BrainBodyService(firstContext, firstStore, () => ({ providerID: "opencode-go", modelID: "deepseek-v4.1-flash" }))
+    const second = new BrainBodyService(secondContext, secondStore, () => ({ providerID: "opencode-go", modelID: "deepseek-v4.1-flash" }))
+
+    await first.setBodyModel("ses_first", { providerID: "opencode-go", modelID: "deepseek-v4.1-flash", variant: "high" })
+    await second.ensureBody("ses_second")
+
+    expect(createInputs[0].model).toEqual({ providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "high" })
+    expect((await second.modelState("ses_second")).lastChoice).toEqual({ providerID: "opencode-go", modelID: "deepseek-v4.1-flash", variant: "high" })
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test("cross-instance model reads refresh replacement/deletion and fall back on storage failure", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-model-refresh-"))
+  try {
+    const memory = memoryStorage()
+    const createInputs: any[] = []
+    const makeContext = () => ({
+      storage: memory.storage,
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, location: { directory: workspace } }),
+        create: async (input: any) => { createInputs.push(input); return { id: "ses_body_" + createInputs.length } },
+        switchModel: async () => {},
+      },
+      model: {
+        list: async () => ({ data: [{ providerID: "opencode-go", id: "deepseek-v4.1-flash", variants: [{ id: "high" }] }] }),
+      },
+      location: { directory: workspace },
+    }) as any
+    const firstContext = makeContext()
+    const secondContext = makeContext()
+    const firstStore = new BrainBodyStore(firstContext)
+    const secondStore = new BrainBodyStore(secondContext)
+    await firstStore.hydrate()
+    await secondStore.hydrate()
+    const fallback = () => ({ providerID: "fallback-prov", modelID: "fallback-model" })
+    const first = new BrainBodyService(firstContext, firstStore, fallback)
+    const second = new BrainBodyService(secondContext, secondStore, fallback)
+    const high = { providerID: "opencode-go", modelID: "deepseek-v4.1-flash", variant: "high" }
+    const plain = { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" }
+
+    await first.setBodyModel("ses_first", high)
+    await second.ensureBody("ses_second_1")
+    expect(createInputs.at(-1).model).toEqual({ providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "high" })
+
+    // The latest shared value wins over a previously cached variant.
+    await first.setBodyModel("ses_first", plain)
+    await second.ensureBody("ses_second_2")
+    expect(createInputs.at(-1).model).toEqual({ providerID: "opencode-go", id: "deepseek-v4.1-flash" })
+
+    // A deleted shared choice clears the stale cache and falls back to the configured default.
+    memory.entries.delete("brain-body/model-choice-last")
+    await second.ensureBody("ses_second_3")
+    expect(createInputs.at(-1).model).toEqual({ providerID: "fallback-prov", id: "fallback-model" })
+
+    await first.setBodyModel("ses_first", high)
+    await second.ensureBody("ses_second_4")
+    expect(createInputs.at(-1).model).toEqual({ providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "high" })
+
+    // A storage read failure uses this instance's cached value, or the default when it has none.
+    const originalGet = memory.storage.get
+    memory.storage.get = async (key: string) => {
+      if (key === "brain-body/model-choice-last") throw new Error("storage offline")
+      return originalGet(key)
+    }
+    try {
+      await second.ensureBody("ses_second_5")
+      expect(createInputs.at(-1).model).toEqual({ providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "high" })
+
+      const thirdContext = makeContext()
+      const third = new BrainBodyService(thirdContext, new BrainBodyStore(thirdContext), fallback)
+      await third.ensureBody("ses_third")
+      expect(createInputs.at(-1).model).toEqual({ providerID: "fallback-prov", id: "fallback-model" })
+    } finally {
+      memory.storage.get = originalGet
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test("startup title migration only touches auto ID titles while real Brain renames override custom titles", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-title-migrate-"))
+  try {
+    const titles = new Map<string, string | undefined>([["ses_brain", "Current Brain Title"]])
+    const updates: any[] = []
+    const context = {
+      storage: memoryStorage().storage,
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, title: titles.get(sessionID), location: { directory: workspace } }),
+        create: async (input: any) => { titles.set("ses_body_1", input.title); return { id: "ses_body_1" } },
+        update: async (input: any) => { updates.push(input); titles.set(input.sessionID, input.title) },
+      },
+      location: { directory: workspace },
+    } as any
+    const service = new BrainBodyService(context, new BrainBodyStore(context), () => ({ providerID: "fallback-prov", modelID: "fallback-model" }))
+    await service.ensureBody("ses_brain")
+    expect(titles.get("ses_body_1")).toBe("Body For Current Brain Title")
+    expect(updates).toEqual([])
+
+    titles.set("ses_body_1", "My Custom Body")
+    await service.migrateLegacyBodyTitle("ses_brain")
+    expect(titles.get("ses_body_1")).toBe("My Custom Body")
+    expect(updates).toEqual([])
+
+    // A creation-time refresh must not overwrite a title the user changed meanwhile.
+    await service.refreshCreatedBodyTitle("ses_brain", "Body For Current Brain Title")
+    expect(titles.get("ses_body_1")).toBe("My Custom Body")
+    expect(updates).toEqual([])
+
+    for (const legacy of ["Body for ses_brain", "Body For ses_brain"]) {
+      titles.set("ses_body_1", legacy)
+      await service.migrateLegacyBodyTitle("ses_brain")
+      expect(titles.get("ses_body_1")).toBe("Body For Current Brain Title")
+    }
+    expect(updates).toEqual([
+      { sessionID: "ses_body_1", title: "Body For Current Brain Title" },
+      { sessionID: "ses_body_1", title: "Body For Current Brain Title" },
+    ])
+
+    titles.set("ses_brain", "   ")
+    titles.set("ses_body_1", "Body for ses_brain")
+    await service.migrateLegacyBodyTitle("ses_brain")
+    expect(titles.get("ses_body_1")).toBe("Body For ses_brain")
+
+    // Only an actual Brain rename event overrides an existing custom Body title.
+    titles.set("ses_body_1", "My Custom Body")
+    await service.syncBodyTitle("ses_brain", "Renamed Brain")
+    expect(titles.get("ses_body_1")).toBe("Body For Renamed Brain")
+    expect(updates.at(-1)).toEqual({ sessionID: "ses_body_1", title: "Body For Renamed Brain" })
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test("title sync from one location never writes a binding owned by another location", async () => {
+  const firstDir = await mkdtemp(path.join(os.tmpdir(), "brain-body-title-loc-a-"))
+  const secondDir = await mkdtemp(path.join(os.tmpdir(), "brain-body-title-loc-b-"))
+  try {
+    const memory = memoryStorage()
+    const titles = new Map<string, string | undefined>()
+    const updates: any[] = []
+    const makeContext = (directory: string) => ({
+      storage: memory.storage,
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, title: titles.get(sessionID), location: { directory } }),
+        create: async (input: any) => { titles.set("ses_body_1", input.title); return { id: "ses_body_1" } },
+        update: async (input: any) => { updates.push(input); titles.set(input.sessionID, input.title) },
+      },
+      location: { directory },
+    }) as any
+    const firstContext = makeContext(firstDir)
+    const secondContext = makeContext(secondDir)
+    const first = new BrainBodyService(firstContext, new BrainBodyStore(firstContext), () => ({ providerID: "fallback-prov", modelID: "fallback-model" }))
+    await first.ensureBody("ses_brain_a")
+
+    // The second location's plugin instance hydrates all shared bindings during startup.
+    const secondStore = new BrainBodyStore(secondContext)
+    await secondStore.hydrate()
+    const second = new BrainBodyService(secondContext, secondStore, () => ({ providerID: "fallback-prov", modelID: "fallback-model" }))
+    titles.set("ses_brain_a", "Brain A Title")
+    titles.set("ses_body_1", "Body for ses_brain_a")
+
+    await second.migrateLegacyBodyTitle("ses_brain_a")
+    await second.syncBodyTitle("ses_brain_a", "Injected Rename")
+    await second.refreshCreatedBodyTitle("ses_brain_a", "Body for ses_brain_a")
+    expect(titles.get("ses_body_1")).toBe("Body for ses_brain_a")
+    expect(updates).toEqual([])
+
+    await first.migrateLegacyBodyTitle("ses_brain_a")
+    expect(titles.get("ses_body_1")).toBe("Body For Brain A Title")
+    expect(updates).toEqual([{ sessionID: "ses_body_1", title: "Body For Brain A Title" }])
+  } finally {
+    await rm(firstDir, { recursive: true, force: true })
+    await rm(secondDir, { recursive: true, force: true })
+  }
+})
+
+test("session view validates existence and binding location without exposing title fields", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-view-"))
+  const otherWorkspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-view-other-"))
+  try {
+    const memory = memoryStorage()
+    const agents = new Map<string, string>([["ses_brain", "brain"], ["ses_plain", "build"], ["ses_body_1", "build"]])
+    const locations = new Map<string, string>([["ses_brain", workspace], ["ses_body_1", workspace], ["ses_plain", workspace]])
+    let bodyMissing = false
+    let brainMissing = false
+    const context = {
+      storage: memory.storage,
+      session: {
+        get: async ({ sessionID }: { sessionID: string }) => {
+          if (bodyMissing && sessionID === "ses_body_1") throw new Error("Session.NotFoundError")
+          if (brainMissing && sessionID === "ses_brain") throw new Error("Session.NotFoundError")
+          return { id: sessionID, agent: agents.get(sessionID), location: { directory: locations.get(sessionID) ?? workspace } }
+        },
+        create: async () => ({ id: "ses_body_1" }),
+        update: async () => {},
+      },
+      location: { directory: workspace },
+    } as any
+    const service = new BrainBodyService(context, new BrainBodyStore(context), () => ({ providerID: "fallback-prov", modelID: "fallback-model" }))
+
+    const before = await service.sessionView("ses_brain")
+    expect(before).toMatchObject({ role: "brain", brainSessionID: "ses_brain", bodySessionID: null, hasBody: false })
+    expect(Object.keys(before).sort()).toEqual(["bodySessionID", "brainSessionID", "hasBody", "modelState", "role"])
+    expect(before.modelState?.defaultModel).toEqual({ providerID: "fallback-prov", modelID: "fallback-model" })
+    expect(await service.sessionView("ses_plain")).toMatchObject({ role: "none", brainSessionID: null, bodySessionID: null, hasBody: false, modelState: null })
+    agents.set("ses_plain", "brain")
+    expect(await service.sessionView("ses_plain")).toMatchObject({ role: "brain", brainSessionID: "ses_plain", bodySessionID: null, hasBody: false })
+    agents.set("ses_plain", "build")
+
+    await service.ensureBody("ses_brain")
+    const brainView = await service.sessionView("ses_brain")
+    expect(brainView).toMatchObject({ role: "brain", brainSessionID: "ses_brain", bodySessionID: "ses_body_1", hasBody: true })
+    expect(brainView.modelState?.bodyModel).toBeDefined()
+    const bodyView = await service.sessionView("ses_body_1")
+    expect(bodyView).toEqual({ role: "body", brainSessionID: "ses_brain", bodySessionID: "ses_body_1", hasBody: true, modelState: null })
+
+    bodyMissing = true
+    expect(await service.sessionView("ses_body_1")).toMatchObject({ role: "none" })
+    expect(await service.sessionView("ses_brain")).toMatchObject({ role: "brain", bodySessionID: null, hasBody: false })
+    bodyMissing = false
+    brainMissing = true
+    expect(await service.sessionView("ses_body_1")).toMatchObject({ role: "none" })
+    expect(await service.sessionView("ses_brain")).toMatchObject({ role: "none" })
+    brainMissing = false
+
+    locations.set("ses_body_1", otherWorkspace)
+    expect(await service.sessionView("ses_body_1")).toMatchObject({ role: "none" })
+    expect(await service.sessionView("ses_brain")).toMatchObject({ role: "brain", bodySessionID: null, hasBody: false })
+    locations.set("ses_body_1", workspace)
+    locations.set("ses_brain", otherWorkspace)
+    expect(await service.sessionView("ses_body_1")).toMatchObject({ role: "none" })
+    expect(await service.sessionView("ses_brain")).toMatchObject({ role: "brain", bodySessionID: null, hasBody: false })
+    locations.set("ses_brain", workspace)
+    expect(await service.sessionView("ses_body_1")).toMatchObject({ role: "body", brainSessionID: "ses_brain" })
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await rm(otherWorkspace, { recursive: true, force: true })
   }
 })
 

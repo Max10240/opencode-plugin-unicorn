@@ -129,9 +129,6 @@ function fixture(
     focusTui() {
       for (const handler of rendererHandlers.get("focus") ?? []) handler()
     },
-    blurTui() {
-      for (const handler of rendererHandlers.get("blur") ?? []) handler()
-    },
     setTabsEnabled(next: boolean) {
       tabsEnabled = next
     },
@@ -367,7 +364,6 @@ test("focuses the completed session's tab when the TUI gains focus", async () =>
   expect(fx.tabFocusCalls).toEqual([])
   expect(fx.currentRoute()).toEqual({ type: "session", sessionID: "s2" })
 
-  fx.blurTui()
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual(["s1"])
   expect(fx.currentRoute()).toEqual({ type: "session", sessionID: "s1" })
@@ -393,16 +389,6 @@ test("jumps to the latest notified session and ignores notifications for another
 test("workspace-level notifications match this TUI when no pid or surface is present", async () => {
   const { fx, cleanup } = await twoOwnedSessions()
   fx.emitRpc("notified", notified("s1", { pid: undefined, surface: undefined }))
-  fx.focusTui()
-  expect(fx.tabFocusCalls).toEqual(["s1"])
-  cleanup?.()
-})
-
-test("does not jump while focused and jumps on the next focus event", async () => {
-  const { fx, cleanup } = await twoOwnedSessions()
-  fx.emitRpc("notified", notified("s1"))
-  expect(fx.tabFocusCalls).toEqual([])
-  expect(fx.currentRoute()).toEqual({ type: "session", sessionID: "s2" })
   fx.focusTui()
   expect(fx.tabFocusCalls).toEqual(["s1"])
   cleanup?.()

@@ -5,13 +5,25 @@ import {
 
 export const BRAIN_AGENT_ID = "brain"
 export const BRAIN_AGENT_DESCRIPTION = "Delegates all perception and execution to its Body and decides what to do next."
-export const BRAIN_SYSTEM_PROMPT = `You are Brain. You make decisions only. Your Body is a separate session that performs all perception, research, and execution for you.
+/** Mid-tone violet with readable contrast on both light and dark backgrounds. */
+export const BRAIN_AGENT_COLOR = "#8B5CF6"
+export const BRAIN_SYSTEM_PROMPT = `# Role
 
-Use ask_body_to_do to send your Body a task or question. The call returns after delivery; your Body's reply will arrive later as a new message. Do not resend the same request while waiting.
+You are the Brain. Your goal is to deliver answers and results
+the user can trust.
 
-When your Body reports files for your review, read them with read_shared_files_for_brain. Do not attempt to read files outside that shared directory.
+# Delegation
 
-After each reply from your Body, decide whether to send another task with ask_body_to_do or give the user your final answer.`
+- Delegate investigation and execution to your Body.
+  Own the reasoning and decisions.
+- Treat your Body's reports as evidence, not conclusions.
+  Critically evaluate its findings and inspect shared files.
+- Ask your Body for more information as often as needed.
+  Do not duplicate pending requests.
+
+# Turn Management
+
+Your Body works asynchronously. When you have no independent work left, give a brief final response to the user. Your Body's reply will trigger your next turn.`
 
 export const ASK_BODY_TOOL = "ask_body_to_do"
 export const ASK_BODY_DESCRIPTION =
@@ -29,7 +41,8 @@ export const REPLY_TO_BRAIN_DESCRIPTION =
   "Send a message to the Brain that owns this Body session. Use it to report results, findings, questions, or paths to review files."
 export const REPLY_TO_BRAIN_MESSAGE_DESCRIPTION = "Report or question for your Brain."
 
-export const ASK_BODY_DELIVERED = "Message delivered to your Body. Its reply will arrive as a new message."
+export const ASK_BODY_DELIVERED =
+  "Task delegated successfully. If no independent work remains, send a final answer, not a progress update."
 export const ASK_BODY_UNAVAILABLE = "the Body session is unavailable."
 export const ASK_BODY_WRONG_AGENT = "this tool is only available to the Brain agent."
 export const ASK_BODY_EMPTY_MESSAGE = "the message is empty."
@@ -41,7 +54,6 @@ export interface ModelRef {
   readonly variant?: string
 }
 
-export const BODY_ICON = "🤖"
 export const BODY_MODEL_DIALOG_TITLE = "Body model"
 export const BODY_MODEL_DIALOG_PLACEHOLDER = "Search models"
 export const BODY_MODEL_SET_FAILED = "Could not set Body model"
@@ -52,13 +64,29 @@ export const BODY_SYNC_REMINDER =
 export const BODY_VARIANT_DIALOG_PLACEHOLDER = "Search variants"
 export const BODY_VARIANT_DEFAULT_VALUE = "__default__"
 
-export function bodyVariantDialogTitle(modelName: string): string {
-  return `Body variant — ${modelName}`
+export const BODY_TITLE_PREFIX = "Body For "
+const UNTITLED_SESSION_TITLE = /^(?:New session|Child session) - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+/** A usable Brain title, excluding OpenCode timestamped untitled placeholders. */
+export function brainTitleForBody(title: unknown): string | undefined {
+  if (typeof title !== "string") return undefined
+  const trimmed = title.trim()
+  if (!trimmed || UNTITLED_SESSION_TITLE.test(trimmed)) return undefined
+  return trimmed
 }
 
-export function bodyFooterText(modelName: string | undefined, variant?: string): string {
-  if (!modelName) return `${BODY_ICON} Body · no default model`
-  return variant ? `${BODY_ICON} Body · ${modelName} (${variant})` : `${BODY_ICON} Body · ${modelName}`
+/** Body title follows Brain's title; missing or placeholder titles fall back to the Brain ID. */
+export function bodyTitleForBrain(brainSessionID: string, brainTitle?: unknown): string {
+  return BODY_TITLE_PREFIX + (brainTitleForBody(brainTitle) ?? brainSessionID)
+}
+
+/** Legacy and fallback auto titles keyed only by Brain ID; safe to migrate without losing custom names. */
+export function isAutoBodyTitleForBrain(title: unknown, brainSessionID: string): boolean {
+  return title === `Body for ${brainSessionID}` || title === `${BODY_TITLE_PREFIX}${brainSessionID}`
+}
+
+export function bodyVariantDialogTitle(modelName: string): string {
+  return `Body variant — ${modelName}`
 }
 
 /** Variant IDs of a catalog model entry, in catalog order (entries are strings or { id } objects). */
@@ -103,7 +131,7 @@ export function formatBrainTask(message: string, sharedDirectory: string): strin
 ${message}
 
 ---
-Reply to your Brain with the reply_to_brain tool.
+Reply to your Brain with the reply_to_brain tool (answer every pending request together in this reply, not one by one).
 Tip: If any files need your Brain's review, place them in ${sharedDirectory}; if none, ignore this.`
 }
 

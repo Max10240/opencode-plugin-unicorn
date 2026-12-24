@@ -15,6 +15,7 @@ import {
   BODY_SYNC_REMINDER,
   ASK_BODY_UNAVAILABLE,
   ASK_BODY_WRONG_AGENT,
+  BRAIN_AGENT_COLOR,
   BRAIN_AGENT_DESCRIPTION,
   BRAIN_AGENT_ID,
   BRAIN_AGENT_PERMISSIONS,
@@ -37,6 +38,17 @@ import {
   formatNotAFile,
 } from "./protocol.js"
 import { resolveReadableSharedFile, sharedDirectoryPath } from "./shared-directory.js"
+import {
+  RECENT_BRAIN_MODEL_KEY,
+  RECENT_BRAIN_POLL_INTERVAL_MS,
+  brainAgentModel,
+  isBrainAgent,
+  modelRefFromSession,
+  parseStoredRecentBrainModel,
+  resolveRecentBrainModel,
+  sameRecentBrainModel,
+  type StoredRecentBrainModel,
+} from "./recent-brain.js"
 
 export type BrainBodyPluginContext = Pick<Context, "agent" | "session" | "tool" | "storage" | "location" | "model"> & {
   readonly event?: Pick<Context["event"], "subscribe">
@@ -56,6 +68,11 @@ function hideTools(tools: Record<string, unknown>, names: readonly string[]): vo
 }
 
 type PermissionRuleLike = { readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }
+
+type CapturedModelEditor = {
+  readonly default?: { readonly get?: () => { providerID: string; modelID: string } | undefined }
+  readonly get?: (providerID: string, modelID: string) => { readonly id?: string; readonly type?: string; readonly enabled?: boolean; readonly variants?: readonly unknown[] } | undefined
+}
 
 /** Replace rules for the managed actions, then append ours last (last match wins). Idempotent on reload. */
 function withRules(
@@ -82,7 +99,19 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
   ]
   const store = new BrainBodyStore(context)
   await store.hydrate().catch(() => undefined)
-  const capturedModelEditor: { editor?: { default?: { get?: () => { providerID: string; modelID: string } | undefined } } } = {}
+  let recentBrainModel: StoredRecentBrainModel | undefined
+  try {
+    recentBrainModel = parseStoredRecentBrainModel(await context.storage.get(RECENT_BRAIN_MODEL_KEY))
+  } catch (error) {
+    warn("could not read recent Brain model", error)
+  }
+  const capturedModelEditor: { editor?: CapturedModelEditor } = {}
+  let agentTransformReady = false
+  let modelReloadTimer: ReturnType<typeof setTimeout> | undefined
+  let recentPollTimer: ReturnType<typeof setInterval> | undefined
+  let recentPollInFlight = false
+  let recentBrainDisposed = false
+  let recentBrainQueue: Promise<void> = Promise.resolve()
   const service = new BrainBodyService(context, store, () => {
     const current = capturedModelEditor.editor?.default?.get?.()
     return current ? { providerID: current.providerID, modelID: current.modelID } : undefined
@@ -116,6 +145,92 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
     if (typeof busy !== "number") return false
     const idle = info?.time?.idle
     return idle === undefined || busy > idle
+  }
+  const reloadBrainAgent = async (): Promise<void> => {
+    if (recentBrainDisposed) return
+    const reload = (context.agent as unknown as { readonly reload?: () => Promise<void> }).reload
+    if (typeof reload !== "function") return
+    try {
+      await reload.call(context.agent)
+    } catch (error) {
+      warn("could not refresh Brain model default", error)
+    }
+  }
+  const scheduleBrainAgentReload = () => {
+    if (!agentTransformReady || modelReloadTimer !== undefined) return
+    modelReloadTimer = setTimeout(() => {
+      modelReloadTimer = undefined
+      void reloadBrainAgent()
+    }, 0)
+    modelReloadTimer.unref?.()
+  }
+  const applyRecentBrainSelection = async (next: StoredRecentBrainModel | undefined) => {
+    if (sameRecentBrainModel(recentBrainModel, next)) return
+    recentBrainModel = next
+    await reloadBrainAgent()
+  }
+  const persistRecentBrainSelection = async (ref: { providerID: string; modelID: string; variant?: string }) => {
+    const stored: StoredRecentBrainModel = { ...ref, updatedAt: Date.now() }
+    try {
+      await context.storage.set(RECENT_BRAIN_MODEL_KEY, stored as never)
+    } catch (error) {
+      warn("could not persist recent Brain model", error)
+      return
+    }
+    await applyRecentBrainSelection(stored)
+  }
+  const enqueueRecentBrain = (work: () => Promise<void>) => {
+    recentBrainQueue = recentBrainQueue
+      .then(() => (recentBrainDisposed ? undefined : work()))
+      .catch((error) => warn("recent Brain model tracking failed", error))
+  }
+  const observeBrainSelection = (type: string, data: Record<string, unknown>) => {
+    if (recentBrainDisposed) return
+    if (type === "session.created") {
+      if (!isBrainAgent(data.agent)) return
+      const ref = modelRefFromSession(data.model)
+      if (!ref) return
+      enqueueRecentBrain(() => persistRecentBrainSelection(ref))
+      return
+    }
+    if (type === "session.model.selected") {
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      if (!sessionID) return
+      const ref = modelRefFromSession(data.model)
+      if (!ref) return
+      enqueueRecentBrain(async () => {
+        const info = await sessionInfo(sessionID)
+        if (!isBrainAgent(info?.agent)) return
+        await persistRecentBrainSelection(ref)
+      })
+      return
+    }
+    if (type === "session.agent.selected") {
+      if (!isBrainAgent(data.agent)) return
+      const sessionID = typeof data.sessionID === "string" ? data.sessionID : undefined
+      if (!sessionID) return
+      enqueueRecentBrain(async () => {
+        const info = await sessionInfo(sessionID)
+        if (!isBrainAgent(info?.agent)) return
+        const ref = modelRefFromSession(info?.model)
+        if (ref) await persistRecentBrainSelection(ref)
+      })
+    }
+  }
+  const pollRecentBrainSelection = async () => {
+    if (recentPollInFlight) return
+    recentPollInFlight = true
+    try {
+      const stored = parseStoredRecentBrainModel(await context.storage.get(RECENT_BRAIN_MODEL_KEY))
+      if (recentBrainDisposed) return
+      if (!sameRecentBrainModel(recentBrainModel, stored)) {
+        await applyRecentBrainSelection(stored)
+      }
+    } catch (error) {
+      warn("could not refresh recent Brain model", error)
+    } finally {
+      recentPollInFlight = false
+    }
   }
   const scheduleRecheck = (bodySessionID: string) => {
     if (recheckTimers.has(bodySessionID)) return
@@ -152,6 +267,19 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
   }
   let watchdog: CmuxNotifyController | undefined
   const cleanups: Disposable[] = []
+  cleanups.push({
+    dispose: async () => {
+      recentBrainDisposed = true
+      if (recentPollTimer !== undefined) {
+        clearInterval(recentPollTimer)
+        recentPollTimer = undefined
+      }
+      if (modelReloadTimer !== undefined) {
+        clearTimeout(modelReloadTimer)
+        modelReloadTimer = undefined
+      }
+    },
+  })
 
   try {
     if (typeof context.model?.transform === "function") {
@@ -159,12 +287,22 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
         // Keep the live editor: the config plugin sets the configured default in a later
         // transform of the same replay, so read it at use time instead of registration time.
         capturedModelEditor.editor = editor
+        scheduleBrainAgentReload()
       })
       cleanups.push(modelRegistration)
     }
 
     if (typeof context.rpc?.register === "function") {
       const rpcRegistration = await context.rpc.register(BrainBodyRpc, {
+        getSessionView: async (raw, request) => {
+          const sessionID = (raw as { sessionID?: unknown })?.sessionID
+          if (typeof sessionID !== "string" || !sessionID) return request.error("invalid", "Invalid session ID", {})
+          try {
+            return await service.sessionView(sessionID)
+          } catch (error) {
+            return request.error("invalid", describeError(error, "Could not read the Brain Body view"), {})
+          }
+        },
         getBodyModelState: async (raw, request) => {
           const sessionID = (raw as { sessionID?: unknown })?.sessionID
           if (typeof sessionID !== "string" || !sessionID) return request.error("invalid", "Invalid session ID", {})
@@ -208,6 +346,12 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
           agent.description = BRAIN_AGENT_DESCRIPTION
           agent.mode = "primary"
         }
+        if (!agent.color) agent.color = BRAIN_AGENT_COLOR
+        // Remembered Brain selection is only a default; explicit agent configuration wins.
+        if (!agent.model) {
+          const remembered = resolveRecentBrainModel(recentBrainModel, capturedModelEditor.editor)
+          if (remembered) agent.model = brainAgentModel(remembered) as never
+        }
         const brainPermissions = [
           ...BRAIN_AGENT_PERMISSIONS,
           // The delegated built-in reader checks the "read" action; allow only this location's shared root.
@@ -226,6 +370,7 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
       }
     })
     cleanups.push(agentRegistration)
+    agentTransformReady = true
 
     const toolRegistration = await context.tool.transform((editor) => {
       registerTools(editor)
@@ -315,6 +460,17 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
       warn("end-of-turn watchdog disabled", error)
     }
 
+    // Migrate only this location's legacy auto-ID titles; custom titles and other locations stay intact.
+    for (const binding of store.listBindings()) {
+      if (!sameDirectory(binding.directory, locationDirectory)) continue
+      void service.migrateLegacyBodyTitle(binding.brainSessionID).catch((error) => warn("could not migrate Body title", error))
+    }
+
+    recentPollTimer = setInterval(() => {
+      void pollRecentBrainSelection()
+    }, RECENT_BRAIN_POLL_INTERVAL_MS)
+    recentPollTimer.unref?.()
+
     const abort = new AbortController()
     if (typeof context.event?.subscribe === "function") {
       void watchSessionEvents(context, service, () => watchdog, abort.signal, (sessionID) => {
@@ -325,7 +481,7 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
           clearTimeout(timer)
           recheckTimers.delete(sessionID)
         }
-      })
+      }, observeBrainSelection)
     }
 
     return async () => {
@@ -514,13 +670,18 @@ async function watchSessionEvents(
   getController: () => CmuxNotifyController | undefined,
   signal: AbortSignal,
   forgetSessionState: (sessionID: string) => void,
+  observeBrainSelection?: (type: string, data: Record<string, unknown>) => void,
 ): Promise<void> {
   while (!signal.aborted) {
     try {
       for await (const event of context.event!.subscribe({
         signal,
         types: [
+          "session.created",
+          "session.model.selected",
+          "session.agent.selected",
           "session.deleted",
+          "session.renamed",
           "session.moved",
           "session.execution.started",
           "session.execution.succeeded",
@@ -547,6 +708,15 @@ async function watchSessionEvents(
           forgetSessionState(sessionID)
           await service.cleanupDeletedSession(sessionID).catch(() => undefined)
           void controller?.onSessionDeleted(sessionID)
+          continue
+        }
+        if (typed.type === "session.renamed") {
+          // Per-Brain title updates are serialized in the service; never block unrelated session events.
+          void service.syncBodyTitle(sessionID, data.title).catch((error) => warn("could not sync Body title", error))
+          continue
+        }
+        if (typed.type === "session.created" || typed.type === "session.model.selected" || typed.type === "session.agent.selected") {
+          observeBrainSelection?.(typed.type, data)
           continue
         }
         if (!controller) continue

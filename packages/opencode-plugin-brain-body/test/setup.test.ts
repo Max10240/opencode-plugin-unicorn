@@ -8,6 +8,7 @@ import {
   ASK_BODY_DESCRIPTION,
   ASK_BODY_TOOL,
   BODY_SYNC_REMINDER,
+  BRAIN_AGENT_COLOR,
   BRAIN_AGENT_DESCRIPTION,
   BRAIN_SYSTEM_PROMPT,
   READ_SHARED_TOOL,
@@ -22,7 +23,10 @@ import {
 } from "../src/protocol.js"
 import { setupBrainBody } from "../src/setup.js"
 
-async function harness(configuredDefault: { providerID: string; modelID: string } | false = { providerID: "prov", modelID: "global-model" }) {
+async function harness(
+  configuredDefault: { providerID: string; modelID: string } | false = { providerID: "prov", modelID: "global-model" },
+  initialAgents: Record<string, any> = {},
+) {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-setup-"))
   const agents = new Map<string, any>([["build", {
     id: "build",
@@ -30,7 +34,7 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
     mode: "primary",
     hidden: false,
     permissions: [{ action: "*", resource: "*", effect: "allow" }],
-  }]])
+  }], ...Object.entries(initialAgents)])
   const tools = new Map<string, any>()
   const hooks = new Map<string, (input: any) => Promise<void>>()
   const prompts: any[] = []
@@ -38,8 +42,15 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
   const readerCalls: any[] = []
   const createInputs: any[] = []
   const switchCalls: any[] = []
+  const updateCalls: any[] = []
+  const sessionTitles = new Map<string, string | undefined>()
   const events: any[] = []
   const eventWaiters = new Set<() => void>()
+  const pushEvent = (event: any) => {
+    events.push(event)
+    for (const wake of eventWaiters) wake()
+    eventWaiters.clear()
+  }
   let rpcHandlers: any
   let brainBusy = false
   let creates = 0
@@ -58,13 +69,21 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
     },
     get: async ({ sessionID }: { sessionID: string }) => ({
       id: sessionID,
+      title: sessionTitles.get(sessionID),
       location: { directory: workspace },
       time: sessionID === "ses_brain" && brainBusy ? { busy: 200, idle: 100 } : { busy: 100, idle: 200 },
     }),
     create: async (input: any) => {
       creates += 1
+      const id = "ses_body_" + creates
       createInputs.push(input)
-      return { id: "ses_body_1" }
+      sessionTitles.set(id, input.title)
+      return { id }
+    },
+    update: async (input: any) => {
+      updateCalls.push(input)
+      sessionTitles.set(input.sessionID, input.title)
+      pushEvent({ type: "session.renamed", data: { sessionID: input.sessionID, title: input.title } })
     },
     switchModel: async (input: any) => { switchCalls.push(input) },
     prompt: async (input: any) => { prompts.push(input) },
@@ -155,6 +174,8 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
     readerCalls,
     createInputs,
     switchCalls,
+    updateCalls,
+    sessionTitles,
     context,
     cleanup,
     hook,
@@ -162,10 +183,20 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
     getRpcHandlers: () => rpcHandlers,
     setBrainBusy: (value: boolean) => { brainBusy = value },
     emitEvent: async (event: any) => {
-      events.push(event)
-      for (const wake of eventWaiters) wake()
-      eventWaiters.clear()
+      pushEvent(event)
       await new Promise<void>((resolve) => setImmediate(resolve))
+    },
+    flush: async () => {
+      for (let i = 0; i < 8; i += 1) await new Promise<void>((resolve) => setImmediate(resolve))
+    },
+    setTitle: (sessionID: string, title: string | undefined) => { sessionTitles.set(sessionID, title) },
+    getTitle: (sessionID: string) => sessionTitles.get(sessionID),
+    waitFor: async (check: () => boolean, label: string) => {
+      for (let i = 0; i < 1000; i += 1) {
+        if (check()) return
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      throw new Error("Timed out waiting for " + label)
     },
   }
 }
@@ -173,7 +204,8 @@ async function harness(configuredDefault: { providerID: string; modelID: string 
 test("registers the brain agent and filters tools and system prompt by session role", async () => {
   const h = await harness()
   try {
-    expect(h.agents.get("brain")).toMatchObject({ description: BRAIN_AGENT_DESCRIPTION, mode: "primary" })
+    expect(h.agents.get("brain")).toMatchObject({ description: BRAIN_AGENT_DESCRIPTION, mode: "primary", color: BRAIN_AGENT_COLOR })
+    expect(BRAIN_AGENT_COLOR).toBe("#8B5CF6")
     const brainPermissions = h.agents.get("brain")?.permissions ?? []
     expect(brainPermissions.slice(0, 3)).toEqual([
       { action: "*", resource: "*", effect: "deny" },
@@ -332,7 +364,7 @@ test("ask creates the Body with the configured global default model", async () =
     const result = await ask.execute({ message: "TASK" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
     expect(result.content).toBe(ASK_BODY_DELIVERED)
     expect(h.createInputs).toHaveLength(1)
-    expect(h.createInputs[0].title).toBe("Body for ses_brain")
+    expect(h.createInputs[0].title).toBe("Body For ses_brain")
     expect(h.createInputs[0].model).toEqual({ providerID: "prov", id: "global-model" })
   } finally {
     await h.cleanup()
@@ -381,9 +413,105 @@ test("RPC model choice applies at creation and switches an existing Body", async
     expect(h.switchCalls.at(-1)).toEqual({ sessionID: "ses_body_1", model: { providerID: "next-prov", id: "next-model", variant: "high" } })
     const afterVariant = await handlers.getBodyModelState({ sessionID: "ses_brain" }, request)
     expect(afterVariant.lastChoice).toEqual({ providerID: "next-prov", modelID: "next-model", variant: "high" })
+    const brainView = await handlers.getSessionView({ sessionID: "ses_brain" }, request)
+    expect(brainView).toMatchObject({ role: "brain", brainSessionID: "ses_brain", bodySessionID: "ses_body_1", hasBody: true })
+    const bodyView = await handlers.getSessionView({ sessionID: "ses_body_1" }, request)
+    expect(bodyView).toMatchObject({ role: "body", brainSessionID: "ses_brain", bodySessionID: "ses_body_1", hasBody: true })
+    const plainView = await handlers.getSessionView({ sessionID: "ses_plain" }, request)
+    expect(plainView).toMatchObject({ role: "none", hasBody: false })
+    const invalidView = await handlers.getSessionView({}, request)
+    expect(JSON.stringify(invalidView)).toContain("invalid")
     const invalid = await handlers.setBodyModel({ sessionID: "ses_brain" }, request)
     expect(JSON.stringify(invalid)).toContain("invalid")
   } finally {
+    await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("Brain title changes rename only its bound Body and fall back to the Brain ID", async () => {
+  const h = await harness()
+  try {
+    const ask = h.tools.get(ASK_BODY_TOOL)
+    h.setTitle("ses_brain", "Initial Research")
+    h.setTitle("ses_other_brain", "Other Brain")
+    await ask.execute({ message: "TASK_ONE" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
+    await ask.execute({ message: "TASK_TWO" }, { sessionID: "ses_other_brain", agent: "brain", progress: async () => {} })
+    expect(h.createInputs.map((input: any) => input.title)).toEqual(["Body For Initial Research", "Body For Other Brain"])
+    await h.flush()
+    expect(h.updateCalls).toEqual([])
+
+    // Existing non-default Body titles and titles from any source follow the Brain event.
+    h.setTitle("ses_body_1", "Hand-written Body title")
+    await h.emitEvent({ type: "session.renamed", data: { sessionID: "ses_brain", title: "  Manual Rename  " } })
+    await h.waitFor(() => h.getTitle("ses_body_1") === "Body For Manual Rename", "manual Brain title to reach Body")
+    expect(h.updateCalls).toEqual([{ sessionID: "ses_body_1", title: "Body For Manual Rename" }])
+    expect(h.getTitle("ses_body_2")).toBe("Body For Other Brain")
+    await h.flush()
+    expect(h.updateCalls).toHaveLength(1)
+
+    // Unbound sessions and Body events are ignored and cannot recurse or leak across Brains.
+    await h.emitEvent({ type: "session.renamed", data: { sessionID: "ses_unbound", title: "Ignored" } })
+    h.setTitle("ses_body_1", "Body renamed elsewhere")
+    await h.emitEvent({ type: "session.renamed", data: { sessionID: "ses_body_1", title: "Body renamed elsewhere" } })
+    await h.flush()
+    expect(h.updateCalls).toHaveLength(1)
+    expect(h.getTitle("ses_body_2")).toBe("Body For Other Brain")
+
+    // Blank and placeholder titles keep the Brain ID as the stable fallback.
+    await h.emitEvent({ type: "session.renamed", data: { sessionID: "ses_brain", title: "   " } })
+    await h.waitFor(() => h.updateCalls.length === 2, "blank title fallback")
+    expect(h.updateCalls.at(-1)).toEqual({ sessionID: "ses_body_1", title: "Body For ses_brain" })
+    await h.emitEvent({ type: "session.renamed", data: { sessionID: "ses_other_brain", title: "New session - 2026-12-23T12:00:00.000Z" } })
+    await h.waitFor(() => h.updateCalls.length === 3, "placeholder title fallback")
+    expect(h.updateCalls.at(-1)).toEqual({ sessionID: "ses_body_2", title: "Body For ses_other_brain" })
+    await h.flush()
+    expect(h.updateCalls).toHaveLength(3)
+  } finally {
+    await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("a pending Body title update does not block unrelated session deletion events", async () => {
+  const h = await harness()
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  try {
+    const ask = h.tools.get(ASK_BODY_TOOL)
+    await ask.execute({ message: "TASK_ONE" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
+    await ask.execute({ message: "TASK_TWO" }, { sessionID: "ses_brain_2", agent: "brain", progress: async () => {} })
+    expect(h.storageEntries.has("brain-body/binding/brain/ses_brain_2")).toBe(true)
+
+    const session = (h.context as any).session
+    const realUpdate = session.update.bind(session)
+    let markStarted = () => {}
+    const updateStarted = new Promise<void>((resolve) => { markStarted = resolve })
+    session.update = async (input: any) => {
+      if (input.sessionID === "ses_body_1") {
+        markStarted()
+        await gate
+      }
+      return realUpdate(input)
+    }
+    h.setTitle("ses_body_1", "Body For Original Title")
+    await h.emitEvent({ type: "session.renamed", data: { sessionID: "ses_brain", title: "Slow Rename" } })
+    await updateStarted
+
+    // Deletion of another Brain must be processed while the first Brain's title update is pending.
+    await h.emitEvent({ type: "session.deleted", data: { sessionID: "ses_brain_2" } })
+    await h.waitFor(
+      () => !h.storageEntries.has("brain-body/binding/brain/ses_brain_2") &&
+        !h.storageEntries.has("brain-body/binding/body/ses_body_2"),
+      "deletion processed while title update is pending",
+    )
+    expect(h.storageEntries.has("brain-body/binding/brain/ses_brain")).toBe(true)
+
+    release()
+    await h.flush()
+    expect(h.getTitle("ses_body_1")).toBe("Body For Slow Rename")
+  } finally {
+    release()
     await h.cleanup()
     await rm(h.workspace, { recursive: true, force: true })
   }
@@ -445,6 +573,27 @@ test("idle Body without a reply gets one reminder; busy Brain gets none until it
   } finally {
     await h.cleanup()
     await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("uses the default Brain color unless one is already configured", async () => {
+  const configured = await harness(
+    { providerID: "prov", modelID: "global-model" },
+    { brain: { id: "brain", name: "brain", mode: "primary", color: "#123456", permissions: [] } },
+  )
+  try {
+    expect(configured.agents.get("brain")?.color).toBe("#123456")
+  } finally {
+    await configured.cleanup()
+    await rm(configured.workspace, { recursive: true, force: true })
+  }
+  const defaults = await harness()
+  try {
+    expect(defaults.agents.get("brain")?.color).toBe(BRAIN_AGENT_COLOR)
+    expect(defaults.agents.get("build")?.color).toBeUndefined()
+  } finally {
+    await defaults.cleanup()
+    await rm(defaults.workspace, { recursive: true, force: true })
   }
 })
 
