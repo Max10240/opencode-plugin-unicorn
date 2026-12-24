@@ -23,6 +23,7 @@ At minimum, every plugin must handle and test these scenarios; every behavior ch
 - session deletion, including removal of persisted state, caches, watchers, and queued messages;
 - revert of a specific message, including references to removed rows;
 - revert across a compaction boundary, including restoring pre-compaction history without stale injected instructions;
+- differences in transport across models, providers, and authentication methods, including HTTP (JSON or SSE), WebSocket, and fallback from WebSocket to HTTP for the same model after a connection failure; design, implement, and test plugins without relying on a single transport;
 - plugin or server restart, including persisted state and unfinished background work.
 
 Identifiers and persisted references must stay stable across compaction and fork, must not resolve after revert or deletion, and must reject cross-session use. Add E2E for the affected scenarios; one happy-path chat is not enough.

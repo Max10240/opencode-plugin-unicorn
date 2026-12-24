@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { responseIdFromNative } from "./capture.js"
 import type { CostMessage } from "./session-cost.js"
 
 export interface HistoryRow {
@@ -9,6 +10,17 @@ export interface HistoryRow {
   readonly type: string
   readonly data: Record<string, unknown>
   readonly timeCreated: number
+  readonly completedAt?: number
+}
+
+/** Lightweight diagnostics used by regressions to assert incremental query counts. */
+export const historyReadStats = { rowsQueries: 0, rowsReturned: 0, modelQueries: 0 }
+
+/** Resets diagnostic counters without changing data. */
+export function resetHistoryReadStats() {
+  historyReadStats.rowsQueries = 0
+  historyReadStats.rowsReturned = 0
+  historyReadStats.modelQueries = 0
 }
 
 const channels = ["latest", "dev", "beta", "next", "prod"]
@@ -26,9 +38,9 @@ export function resolveHistoryDBPath(explicit?: string): string {
   return path.join(data, name)
 }
 
-type DBLike = { query(sql: string, ...params: unknown[]): Record<string, unknown>[]; close(): void }
+export type DBLike = { query(sql: string, ...params: unknown[]): Record<string, unknown>[]; close(): void }
 
-async function openReadonly(filePath: string): Promise<DBLike | undefined> {
+export async function openReadonly(filePath: string): Promise<DBLike | undefined> {
   if (!fs.existsSync(filePath)) return undefined
   try {
     const sqlite = (await import("bun:sqlite")) as unknown as {
@@ -66,8 +78,17 @@ function parseData(value: unknown): Record<string, unknown> {
   }
 }
 
+export interface TerminalStepIdentity {
+  readonly id: string
+  readonly responseId?: string
+}
+
 export interface HistoryReader {
   rows(sessionID: string, afterSeq?: number): Promise<HistoryRow[]>
+  /** Recovers the model ref of a just-finished assistant when a server restart missed its step.started event. */
+  model(sessionID: string, messageID: string): Promise<{ providerID: string; id: string } | undefined>
+  /** Recovers terminal step response identity for persisted raw captures after a restart. */
+  terminalResponseIds(sessionID: string): Promise<TerminalStepIdentity[]>
   close(): void
 }
 
@@ -77,27 +98,33 @@ export async function openHistoryReader(dbPath: string): Promise<HistoryReader |
   if (!db) return undefined
   return {
     rows: async (sessionID, afterSeq) => {
+      historyReadStats.rowsQueries++
       try {
-        // Only billable message types are read, and only the fields the
+        // Only terminal billable rows are read, and only the fields the
         // estimate needs are extracted in SQL: full row payloads (tool
-        // output, content parts) never enter the JS heap, so even very long
-        // sessions stay cheap to scan. JSON parsing stays in SQLite.
+        // output, content parts) never enter the JS heap. Running rows are
+        // excluded so a later in-place completion at the same seq is still
+        // picked up by seq > watermark.
         const select =
           "SELECT id, seq, type, time_created, " +
           "json_extract(data, '$.model.providerID') AS provider_id, " +
           "json_extract(data, '$.model.id') AS model_id, " +
           "json_extract(data, '$.cost') AS msg_cost, " +
           "json_extract(data, '$.status') AS msg_status, " +
+          "json_extract(data, '$.time.completed') AS msg_completed_at, " +
           "json_extract(data, '$.tokens.input') AS tok_input, " +
           "json_extract(data, '$.tokens.output') AS tok_output, " +
           "json_extract(data, '$.tokens.reasoning') AS tok_reasoning, " +
           "json_extract(data, '$.tokens.cache.read') AS tok_cache_read, " +
           "json_extract(data, '$.tokens.cache.write') AS tok_cache_write " +
-          "FROM session_message WHERE session_id = ? AND type IN ('assistant', 'compaction')"
+          "FROM session_message WHERE session_id = ? AND (" +
+          "(type = 'assistant' AND json_extract(data, '$.time.completed') IS NOT NULL) OR " +
+          "(type = 'compaction' AND json_extract(data, '$.status') = 'completed'))"
         const rows =
           afterSeq !== undefined && afterSeq > 0
             ? db.query(select + " AND seq > ? ORDER BY seq ASC", sessionID, afterSeq)
             : db.query(select + " ORDER BY seq ASC", sessionID)
+        historyReadStats.rowsReturned += rows.length
         return rows.map((row) => ({
           id: String(row.id),
           seq: Number(row.seq ?? 0),
@@ -117,7 +144,48 @@ export async function openHistoryReader(dbPath: string): Promise<HistoryReader |
             },
           },
           timeCreated: Number(row.time_created ?? 0),
+          ...(typeof row.msg_completed_at === "number" ? { completedAt: row.msg_completed_at } : {}),
         }))
+      } catch (error) {
+        throw error
+      }
+    },
+    model: async (sessionID, messageID) => {
+      historyReadStats.modelQueries++
+      try {
+        const row = db.query(
+          "SELECT json_extract(data, '$.model.providerID') AS provider_id, " +
+            "json_extract(data, '$.model.id') AS model_id " +
+            "FROM session_message WHERE session_id = ? AND id = ? LIMIT 1",
+          sessionID,
+          messageID,
+        )[0]
+        if (typeof row?.provider_id !== "string" || typeof row?.model_id !== "string") return undefined
+        return { providerID: row.provider_id, id: row.model_id }
+      } catch {
+        return undefined
+      }
+    },
+    terminalResponseIds: async (sessionID) => {
+      try {
+        const rows = db.query(
+          "SELECT id, json_extract(data, '$.native') AS native " +
+            "FROM session_message WHERE session_id = ? AND type = 'assistant' " +
+            "AND json_extract(data, '$.time.completed') IS NOT NULL",
+          sessionID,
+        )
+        return rows.map((row) => {
+          let native: unknown = row.native
+          if (typeof native === "string") {
+            try {
+              native = JSON.parse(native)
+            } catch {
+              native = undefined
+            }
+          }
+          const responseId = responseIdFromNative(native)
+          return { id: String(row.id), ...(responseId ? { responseId } : {}) }
+        })
       } catch {
         return []
       }
@@ -154,6 +222,6 @@ export function rowToCostMessage(row: HistoryRow): CostMessage {
     model,
     cost: typeof data.cost === "number" ? data.cost : undefined,
     tokens,
-    time: { created: row.timeCreated },
+    time: { created: row.timeCreated, ...(row.completedAt === undefined ? {} : { completed: row.completedAt }) },
   }
 }

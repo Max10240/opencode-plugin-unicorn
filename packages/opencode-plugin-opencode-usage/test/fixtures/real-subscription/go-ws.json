@@ -1,0 +1,570 @@
+{
+  "fixture": "real-opencode-go-ws-2026-12-25",
+  "provenance": "Derived from one isolated OpenCode 2.6.7 server session using the local logged-in OpenCode Go subscription. Only whitelisted numeric usage/billing fields, model/provider ids, transport path, relative timings and anonymized ids are retained. No prompts, outputs, reasoning text, tool input/output, headers, credentials or raw protocol frames are stored.",
+  "whitelist": [
+    "event.type",
+    "event.createdRel",
+    "event.t",
+    "event.seq",
+    "session anon",
+    "message anon",
+    "tool anon",
+    "tool name",
+    "model provider/id",
+    "finish",
+    "cost",
+    "tokens",
+    "usage numeric billing fields (cost, input_tokens, output_tokens, total_tokens, cached_tokens, reasoning_tokens, opencode.list_cost, opencode.allowance, opencode.billing_source)"
+  ],
+  "transport": {
+    "providerID": "opencode-go",
+    "modelID": "deepseek-v4.1-flash",
+    "path": "/inference/go/openai/v1/responses",
+    "transport": "websocket"
+  },
+  "frames": [
+    {
+      "step": 1,
+      "frame": {
+        "type": "response.completed",
+        "usage": {
+          "cost": 0,
+          "input_tokens": 751,
+          "output_tokens": 94,
+          "total_tokens": 845,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens_details": {
+            "reasoning_tokens": 13
+          },
+          "opencode": {
+            "billing_source": "go",
+            "list_cost": 0.00016905,
+            "allowance": 0.00010143
+          }
+        }
+      }
+    },
+    {
+      "step": 2,
+      "frame": {
+        "type": "response.completed",
+        "usage": {
+          "cost": 0,
+          "input_tokens": 918,
+          "output_tokens": 9,
+          "total_tokens": 927,
+          "input_tokens_details": {
+            "cached_tokens": 512
+          },
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "opencode": {
+            "billing_source": "go",
+            "list_cost": 0.00006784,
+            "allowance": 0.0000407
+          }
+        }
+      }
+    },
+    {
+      "step": 3,
+      "frame": {
+        "type": "response.completed",
+        "usage": {
+          "cost": 0,
+          "input_tokens": 939,
+          "output_tokens": 41,
+          "total_tokens": 980,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens_details": {
+            "reasoning_tokens": 38
+          },
+          "opencode": {
+            "billing_source": "go",
+            "list_cost": 0.00016545,
+            "allowance": 0.00009927
+          }
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "t": 70,
+      "createdRel": 61,
+      "type": "session.created",
+      "seq": 0,
+      "session": "s1"
+    },
+    {
+      "t": 4327,
+      "createdRel": 4311,
+      "type": "session.inbox.enqueued",
+      "seq": 1,
+      "session": "s1"
+    },
+    {
+      "t": 4329,
+      "createdRel": 4313,
+      "type": "session.execution.started",
+      "seq": 2,
+      "session": "s1"
+    },
+    {
+      "t": 4329,
+      "createdRel": 4317,
+      "type": "session.instructions.updated",
+      "seq": 3,
+      "session": "s1"
+    },
+    {
+      "t": 4329,
+      "createdRel": 4318,
+      "type": "session.inbox.delivered",
+      "seq": 4,
+      "session": "s1"
+    },
+    {
+      "t": 7801,
+      "createdRel": 7791,
+      "type": "session.step.started",
+      "seq": 5,
+      "session": "s1",
+      "message": "m1",
+      "model": {
+        "providerID": "opencode-go",
+        "id": "deepseek-v4.1-flash"
+      },
+      "startedRel": 4326
+    },
+    {
+      "t": 7801,
+      "createdRel": 7794,
+      "type": "session.step.first-token",
+      "seq": 6,
+      "session": "s1",
+      "message": "m1"
+    },
+    {
+      "t": 7801,
+      "createdRel": 7797,
+      "type": "session.reasoning.started",
+      "seq": 7,
+      "session": "s1",
+      "message": "m1"
+    },
+    {
+      "t": 7801,
+      "createdRel": 7800,
+      "type": "session.reasoning.delta",
+      "seq": null,
+      "session": "s1",
+      "message": "m1"
+    },
+    {
+      "t": 7892,
+      "createdRel": 7884,
+      "type": "session.reasoning.delta",
+      "seq": null,
+      "session": "s1",
+      "message": "m1"
+    },
+    {
+      "t": 7892,
+      "createdRel": 7884,
+      "type": "session.tool.input.started",
+      "seq": 8,
+      "session": "s1",
+      "message": "m1",
+      "tool": "tool1",
+      "name": "read"
+    },
+    {
+      "t": 7892,
+      "createdRel": 7886,
+      "type": "session.reasoning.ended",
+      "seq": 9,
+      "session": "s1",
+      "message": "m1"
+    },
+    {
+      "t": 7892,
+      "createdRel": 7887,
+      "type": "session.tool.input.ended",
+      "seq": 10,
+      "session": "s1",
+      "message": "m1",
+      "tool": "tool1",
+      "chars": 116
+    },
+    {
+      "t": 7892,
+      "createdRel": 7888,
+      "type": "session.tool.called",
+      "seq": 11,
+      "session": "s1",
+      "message": "m1",
+      "tool": "tool1",
+      "executed": false
+    },
+    {
+      "t": 7892,
+      "createdRel": 7890,
+      "type": "session.step.streamed",
+      "seq": 12,
+      "session": "s1",
+      "message": "m1"
+    },
+    {
+      "t": 7892,
+      "createdRel": 7891,
+      "type": "rpc.max10240.opencode-usage.changed",
+      "seq": null,
+      "session": "s1",
+      "rpc": true
+    },
+    {
+      "t": 7901,
+      "createdRel": 7893,
+      "type": "session.tool.success",
+      "seq": 13,
+      "session": "s1",
+      "message": "m1",
+      "tool": "tool1",
+      "executed": false
+    },
+    {
+      "t": 7901,
+      "createdRel": 7894,
+      "type": "session.step.ended",
+      "seq": 14,
+      "session": "s1",
+      "message": "m1",
+      "finish": "tool-calls",
+      "cost": 0,
+      "tokens": {
+        "input": 751,
+        "output": 81,
+        "reasoning": 13,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 7902,
+      "createdRel": 7894,
+      "type": "session.usage.updated",
+      "seq": null,
+      "session": "s1",
+      "source": null,
+      "cost": 0,
+      "tokens": {
+        "input": 751,
+        "output": 81,
+        "reasoning": 13,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 9264,
+      "createdRel": 9251,
+      "type": "session.step.started",
+      "seq": 15,
+      "session": "s1",
+      "message": "m2",
+      "model": {
+        "providerID": "opencode-go",
+        "id": "deepseek-v4.1-flash"
+      },
+      "startedRel": 7899
+    },
+    {
+      "t": 9264,
+      "createdRel": 9254,
+      "type": "session.step.first-token",
+      "seq": 16,
+      "session": "s1",
+      "message": "m2"
+    },
+    {
+      "t": 9264,
+      "createdRel": 9255,
+      "type": "session.text.started",
+      "seq": 17,
+      "session": "s1",
+      "message": "m2"
+    },
+    {
+      "t": 9264,
+      "createdRel": 9256,
+      "type": "session.text.delta",
+      "seq": null,
+      "session": "s1",
+      "message": "m2"
+    },
+    {
+      "t": 9264,
+      "createdRel": 9256,
+      "type": "session.text.ended",
+      "seq": 18,
+      "session": "s1",
+      "message": "m2"
+    },
+    {
+      "t": 9264,
+      "createdRel": 9258,
+      "type": "session.step.streamed",
+      "seq": 19,
+      "session": "s1",
+      "message": "m2"
+    },
+    {
+      "t": 9264,
+      "createdRel": 9258,
+      "type": "session.step.ended",
+      "seq": 20,
+      "session": "s1",
+      "message": "m2",
+      "finish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 406,
+        "output": 9,
+        "reasoning": 0,
+        "cacheRead": 512,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 9264,
+      "createdRel": 9259,
+      "type": "session.usage.updated",
+      "seq": null,
+      "session": "s1",
+      "source": null,
+      "cost": 0,
+      "tokens": {
+        "input": 1157,
+        "output": 90,
+        "reasoning": 13,
+        "cacheRead": 512,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 9264,
+      "createdRel": 9261,
+      "type": "session.execution.succeeded",
+      "seq": 21,
+      "session": "s1"
+    },
+    {
+      "t": 9264,
+      "createdRel": 9263,
+      "type": "rpc.max10240.opencode-usage.changed",
+      "seq": null,
+      "session": "s1",
+      "rpc": true
+    },
+    {
+      "t": 9889,
+      "createdRel": 9872,
+      "type": "session.inbox.enqueued",
+      "seq": 22,
+      "session": "s1"
+    },
+    {
+      "t": 9889,
+      "createdRel": 9875,
+      "type": "session.execution.started",
+      "seq": 23,
+      "session": "s1"
+    },
+    {
+      "t": 9889,
+      "createdRel": 9879,
+      "type": "session.inbox.delivered",
+      "seq": 24,
+      "session": "s1"
+    },
+    {
+      "t": 11110,
+      "createdRel": 11105,
+      "type": "session.step.started",
+      "seq": 25,
+      "session": "s1",
+      "message": "m3",
+      "model": {
+        "providerID": "opencode-go",
+        "id": "deepseek-v4.1-flash"
+      },
+      "startedRel": 9887
+    },
+    {
+      "t": 11110,
+      "createdRel": 11107,
+      "type": "session.step.first-token",
+      "seq": 26,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11110,
+      "createdRel": 11108,
+      "type": "session.reasoning.started",
+      "seq": 27,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11110,
+      "createdRel": 11109,
+      "type": "session.reasoning.delta",
+      "seq": null,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11210,
+      "createdRel": 11210,
+      "type": "session.reasoning.delta",
+      "seq": null,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11308,
+      "type": "session.reasoning.delta",
+      "seq": null,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11308,
+      "type": "session.text.started",
+      "seq": 28,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11310,
+      "type": "session.text.delta",
+      "seq": null,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11311,
+      "type": "session.reasoning.ended",
+      "seq": 29,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11314,
+      "type": "session.text.ended",
+      "seq": 30,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11315,
+      "type": "session.step.streamed",
+      "seq": 31,
+      "session": "s1",
+      "message": "m3"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11316,
+      "type": "session.step.ended",
+      "seq": 32,
+      "session": "s1",
+      "message": "m3",
+      "finish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 939,
+        "output": 3,
+        "reasoning": 38,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 11323,
+      "createdRel": 11318,
+      "type": "session.usage.updated",
+      "seq": null,
+      "session": "s1",
+      "source": null,
+      "cost": 0,
+      "tokens": {
+        "input": 2096,
+        "output": 93,
+        "reasoning": 51,
+        "cacheRead": 512,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 11323,
+      "createdRel": 11320,
+      "type": "session.execution.succeeded",
+      "seq": 33,
+      "session": "s1"
+    },
+    {
+      "t": 11323,
+      "createdRel": 11323,
+      "type": "rpc.max10240.opencode-usage.changed",
+      "seq": null,
+      "session": "s1",
+      "rpc": true
+    },
+    {
+      "t": 11953,
+      "createdRel": 11940,
+      "type": "session.deleted",
+      "seq": 34,
+      "session": "s1"
+    }
+  ],
+  "expected": {
+    "allowance": 0.0002414,
+    "allowanceCount": 3,
+    "listCost": 0,
+    "listCostCount": 0,
+    "liveCost": 0,
+    "liveCount": 0,
+    "estimated": 0,
+    "pendingCount": 0
+  },
+  "expectedAfterTurn1": {
+    "allowance": 0.00014213,
+    "allowanceCount": 2,
+    "listCost": 0,
+    "listCostCount": 0,
+    "liveCost": 0,
+    "liveCount": 0,
+    "estimated": 0,
+    "pendingCount": 0
+  },
+  "notes": [
+    "Real gateway frame exposed usage.opencode = { billing_source: go, list_cost, allowance }; allowance is quota and never replaced by list_cost.",
+    "One terminal frame per model step; captured once per step over WebSocket without HTTP hooks.",
+    "No estimated, pending or live catalog amount for Go provider steps."
+  ]
+}

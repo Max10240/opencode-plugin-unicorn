@@ -1,0 +1,535 @@
+{
+  "fixture": "real-chatgpt-http-2026-12-25",
+  "provenance": "Derived from one isolated OpenCode 2.6.7 server session using the local logged-in ChatGPT subscription. Only whitelisted usage/billing numbers, model/provider ids, catalog rates, relative timings and anonymized ids are retained. No prompts, outputs, reasoning text, tool input/output, headers, credentials or raw protocol frames are stored.",
+  "whitelist": [
+    "event.type",
+    "event.createdRel",
+    "event.t",
+    "event.seq",
+    "session anon",
+    "message anon",
+    "tool anon",
+    "tool name",
+    "model provider/id",
+    "finish",
+    "cost",
+    "tokens",
+    "host catalog unit prices",
+    "raw normalized token counts"
+  ],
+  "transport": {
+    "providerID": "openai",
+    "modelID": "gpt-5.6-luna",
+    "transport": "http"
+  },
+  "rawHttpUsage": [
+    {
+      "tokens": {
+        "input": 458,
+        "output": 18,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "tokens": {
+        "input": 505,
+        "output": 10,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "tokens": {
+        "input": 528,
+        "output": 5,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    }
+  ],
+  "officialSteps": [
+    {
+      "message": "m4",
+      "tokens": {
+        "input": 458,
+        "output": 18,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      },
+      "amount": 0.0001132,
+      "price": {
+        "input": 0.2,
+        "output": 1.2,
+        "cacheRead": 0.02,
+        "cacheWrite": 0.25
+      }
+    },
+    {
+      "message": "m5",
+      "tokens": {
+        "input": 505,
+        "output": 10,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      },
+      "amount": 0.000113,
+      "price": {
+        "input": 0.2,
+        "output": 1.2,
+        "cacheRead": 0.02,
+        "cacheWrite": 0.25
+      }
+    },
+    {
+      "message": "m6",
+      "tokens": {
+        "input": 528,
+        "output": 5,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      },
+      "amount": 0.0001116,
+      "price": {
+        "input": 0.2,
+        "output": 1.2,
+        "cacheRead": 0.02,
+        "cacheWrite": 0.25
+      }
+    }
+  ],
+  "hostCatalogPrice": {
+    "input": 0.2,
+    "output": 1.2,
+    "cacheRead": 0.02,
+    "cacheWrite": 0.25
+  },
+  "events": [
+    {
+      "t": 11957,
+      "createdRel": 11954,
+      "type": "session.created",
+      "seq": 0,
+      "session": "s2"
+    },
+    {
+      "t": 11967,
+      "createdRel": 11958,
+      "type": "session.inbox.enqueued",
+      "seq": 1,
+      "session": "s2"
+    },
+    {
+      "t": 11967,
+      "createdRel": 11959,
+      "type": "session.execution.started",
+      "seq": 2,
+      "session": "s2"
+    },
+    {
+      "t": 11967,
+      "createdRel": 11961,
+      "type": "session.instructions.updated",
+      "seq": 3,
+      "session": "s2"
+    },
+    {
+      "t": 11967,
+      "createdRel": 11962,
+      "type": "session.inbox.delivered",
+      "seq": 4,
+      "session": "s2"
+    },
+    {
+      "t": 12975,
+      "createdRel": 12966,
+      "type": "session.step.started",
+      "seq": 5,
+      "session": "s2",
+      "message": "m4",
+      "model": {
+        "providerID": "openai",
+        "id": "gpt-5.6-luna"
+      },
+      "startedRel": 11966
+    },
+    {
+      "t": 12975,
+      "createdRel": 12968,
+      "type": "session.step.first-token",
+      "seq": 6,
+      "session": "s2",
+      "message": "m4"
+    },
+    {
+      "t": 12975,
+      "createdRel": 12969,
+      "type": "session.tool.input.started",
+      "seq": 7,
+      "session": "s2",
+      "message": "m4",
+      "tool": "tool2",
+      "name": "read"
+    },
+    {
+      "t": 13200,
+      "createdRel": 13197,
+      "type": "session.tool.input.ended",
+      "seq": 8,
+      "session": "s2",
+      "message": "m4",
+      "tool": "tool2",
+      "chars": 19
+    },
+    {
+      "t": 13200,
+      "createdRel": 13199,
+      "type": "session.tool.called",
+      "seq": 9,
+      "session": "s2",
+      "message": "m4",
+      "tool": "tool2",
+      "executed": false
+    },
+    {
+      "t": 13202,
+      "createdRel": 13201,
+      "type": "session.tool.success",
+      "seq": 10,
+      "session": "s2",
+      "message": "m4",
+      "tool": "tool2",
+      "executed": false
+    },
+    {
+      "t": 14722,
+      "createdRel": 14713,
+      "type": "session.step.streamed",
+      "seq": 11,
+      "session": "s2",
+      "message": "m4"
+    },
+    {
+      "t": 14722,
+      "createdRel": 14714,
+      "type": "session.step.ended",
+      "seq": 12,
+      "session": "s2",
+      "message": "m4",
+      "finish": "tool-calls",
+      "cost": 0,
+      "tokens": {
+        "input": 458,
+        "output": 18,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 14722,
+      "createdRel": 14715,
+      "type": "session.usage.updated",
+      "seq": null,
+      "session": "s2",
+      "source": null,
+      "cost": 0,
+      "tokens": {
+        "input": 458,
+        "output": 18,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 14722,
+      "createdRel": 14721,
+      "type": "rpc.max10240.opencode-usage.changed",
+      "seq": null,
+      "session": "s2",
+      "rpc": true
+    },
+    {
+      "t": 16215,
+      "createdRel": 16205,
+      "type": "session.step.started",
+      "seq": 13,
+      "session": "s2",
+      "message": "m5",
+      "model": {
+        "providerID": "openai",
+        "id": "gpt-5.6-luna"
+      },
+      "startedRel": 14720
+    },
+    {
+      "t": 16215,
+      "createdRel": 16207,
+      "type": "session.step.first-token",
+      "seq": 14,
+      "session": "s2",
+      "message": "m5"
+    },
+    {
+      "t": 16215,
+      "createdRel": 16208,
+      "type": "session.text.started",
+      "seq": 15,
+      "session": "s2",
+      "message": "m5"
+    },
+    {
+      "t": 16215,
+      "createdRel": 16208,
+      "type": "session.text.delta",
+      "seq": null,
+      "session": "s2",
+      "message": "m5"
+    },
+    {
+      "t": 16215,
+      "createdRel": 16209,
+      "type": "session.text.delta",
+      "seq": null,
+      "session": "s2",
+      "message": "m5"
+    },
+    {
+      "t": 16215,
+      "createdRel": 16209,
+      "type": "session.text.ended",
+      "seq": 16,
+      "session": "s2",
+      "message": "m5"
+    },
+    {
+      "t": 16215,
+      "createdRel": 16210,
+      "type": "session.step.streamed",
+      "seq": 17,
+      "session": "s2",
+      "message": "m5"
+    },
+    {
+      "t": 16215,
+      "createdRel": 16210,
+      "type": "session.step.ended",
+      "seq": 18,
+      "session": "s2",
+      "message": "m5",
+      "finish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 505,
+        "output": 10,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 16215,
+      "createdRel": 16211,
+      "type": "session.usage.updated",
+      "seq": null,
+      "session": "s2",
+      "source": null,
+      "cost": 0,
+      "tokens": {
+        "input": 963,
+        "output": 28,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 16215,
+      "createdRel": 16212,
+      "type": "session.execution.succeeded",
+      "seq": 19,
+      "session": "s2"
+    },
+    {
+      "t": 16215,
+      "createdRel": 16214,
+      "type": "rpc.max10240.opencode-usage.changed",
+      "seq": null,
+      "session": "s2",
+      "rpc": true
+    },
+    {
+      "t": 16828,
+      "createdRel": 16819,
+      "type": "session.inbox.enqueued",
+      "seq": 20,
+      "session": "s2"
+    },
+    {
+      "t": 16828,
+      "createdRel": 16820,
+      "type": "session.execution.started",
+      "seq": 21,
+      "session": "s2"
+    },
+    {
+      "t": 16828,
+      "createdRel": 16823,
+      "type": "session.inbox.delivered",
+      "seq": 22,
+      "session": "s2"
+    },
+    {
+      "t": 18101,
+      "createdRel": 18079,
+      "type": "session.step.started",
+      "seq": 23,
+      "session": "s2",
+      "message": "m6",
+      "model": {
+        "providerID": "openai",
+        "id": "gpt-5.6-luna"
+      },
+      "startedRel": 16826
+    },
+    {
+      "t": 18101,
+      "createdRel": 18084,
+      "type": "session.step.first-token",
+      "seq": 24,
+      "session": "s2",
+      "message": "m6"
+    },
+    {
+      "t": 18101,
+      "createdRel": 18087,
+      "type": "session.text.started",
+      "seq": 25,
+      "session": "s2",
+      "message": "m6"
+    },
+    {
+      "t": 18101,
+      "createdRel": 18089,
+      "type": "session.text.delta",
+      "seq": null,
+      "session": "s2",
+      "message": "m6"
+    },
+    {
+      "t": 18101,
+      "createdRel": 18089,
+      "type": "session.text.ended",
+      "seq": 26,
+      "session": "s2",
+      "message": "m6"
+    },
+    {
+      "t": 18101,
+      "createdRel": 18092,
+      "type": "session.step.streamed",
+      "seq": 27,
+      "session": "s2",
+      "message": "m6"
+    },
+    {
+      "t": 18101,
+      "createdRel": 18092,
+      "type": "session.step.ended",
+      "seq": 28,
+      "session": "s2",
+      "message": "m6",
+      "finish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 528,
+        "output": 5,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 18101,
+      "createdRel": 18094,
+      "type": "session.usage.updated",
+      "seq": null,
+      "session": "s2",
+      "source": null,
+      "cost": 0,
+      "tokens": {
+        "input": 1491,
+        "output": 33,
+        "reasoning": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      }
+    },
+    {
+      "t": 18101,
+      "createdRel": 18096,
+      "type": "session.execution.succeeded",
+      "seq": 29,
+      "session": "s2"
+    },
+    {
+      "t": 18101,
+      "createdRel": 18099,
+      "type": "rpc.max10240.opencode-usage.changed",
+      "seq": null,
+      "session": "s2",
+      "rpc": true
+    },
+    {
+      "t": 18710,
+      "createdRel": 18706,
+      "type": "session.deleted",
+      "seq": 30,
+      "session": "s2"
+    }
+  ],
+  "expected": {
+    "allowance": 0,
+    "allowanceCount": 0,
+    "listCost": 0,
+    "listCostCount": 0,
+    "liveCost": 0.00033779999999999997,
+    "liveCount": 3,
+    "estimated": 0,
+    "pendingCount": 0
+  },
+  "expectedAfterTurn1": {
+    "allowance": 0,
+    "allowanceCount": 0,
+    "listCost": 0,
+    "listCostCount": 0,
+    "liveCost": 0.0002262,
+    "liveCount": 2,
+    "estimated": 0,
+    "pendingCount": 0
+  },
+  "localOfficialPaidControl": {
+    "note": "Same recorded normalized tokens priced locally with the official host catalog formula (input*0.2 + output*1.2 + cacheRead*0.02 + cacheWrite*0.25 per million). This is a local formula comparison, not a real non-subscription API request or invoice.",
+    "amounts": [
+      0.0001132,
+      0.000113,
+      0.0001116
+    ],
+    "total": 0.0003378
+  },
+  "notes": [
+    "Host live model cost is zero (ChatGPT subscription); plugin prices normalized official step tokens with the host official catalog rates and displays plain currency, never EST.",
+    "Raw HTTP normalized tokens equal official step billed tokens each step.",
+    "Three completed steps, three changed notifications, no duplicate or delayed settlement."
+  ]
+}
