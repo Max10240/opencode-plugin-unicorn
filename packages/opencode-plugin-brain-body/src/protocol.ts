@@ -54,7 +54,6 @@ export interface ModelRef {
   readonly variant?: string
 }
 
-export const BODY_ICON = "🤖"
 export const BODY_MODEL_DIALOG_TITLE = "Body model"
 export const BODY_MODEL_DIALOG_PLACEHOLDER = "Search models"
 export const BODY_MODEL_SET_FAILED = "Could not set Body model"
@@ -65,13 +64,29 @@ export const BODY_SYNC_REMINDER =
 export const BODY_VARIANT_DIALOG_PLACEHOLDER = "Search variants"
 export const BODY_VARIANT_DEFAULT_VALUE = "__default__"
 
-export function bodyVariantDialogTitle(modelName: string): string {
-  return `Body variant — ${modelName}`
+export const BODY_TITLE_PREFIX = "Body For "
+const UNTITLED_SESSION_TITLE = /^(?:New session|Child session) - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+/** A usable Brain title, excluding OpenCode timestamped untitled placeholders. */
+export function brainTitleForBody(title: unknown): string | undefined {
+  if (typeof title !== "string") return undefined
+  const trimmed = title.trim()
+  if (!trimmed || UNTITLED_SESSION_TITLE.test(trimmed)) return undefined
+  return trimmed
 }
 
-export function bodyFooterText(modelName: string | undefined, variant?: string): string {
-  if (!modelName) return `${BODY_ICON} Body · no default model`
-  return variant ? `${BODY_ICON} Body · ${modelName} (${variant})` : `${BODY_ICON} Body · ${modelName}`
+/** Body title follows Brain's title; missing or placeholder titles fall back to the Brain ID. */
+export function bodyTitleForBrain(brainSessionID: string, brainTitle?: unknown): string {
+  return BODY_TITLE_PREFIX + (brainTitleForBody(brainTitle) ?? brainSessionID)
+}
+
+/** Legacy and fallback auto titles keyed only by Brain ID; safe to migrate without losing custom names. */
+export function isAutoBodyTitleForBrain(title: unknown, brainSessionID: string): boolean {
+  return title === `Body for ${brainSessionID}` || title === `${BODY_TITLE_PREFIX}${brainSessionID}`
+}
+
+export function bodyVariantDialogTitle(modelName: string): string {
+  return `Body variant — ${modelName}`
 }
 
 /** Variant IDs of a catalog model entry, in catalog order (entries are strings or { id } objects). */

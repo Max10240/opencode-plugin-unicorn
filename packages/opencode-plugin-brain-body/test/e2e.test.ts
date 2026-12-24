@@ -87,6 +87,20 @@ function lastUserText(body: any): string {
   return typeof user?.content === "string" ? user.content : JSON.stringify(user?.content)
 }
 
+async function renameSession(e2e: OpenCodeE2E, sessionID: string, title: string): Promise<void> {
+  const response = await fetch(`${e2e.baseURL}/api/session/${sessionID}`, {
+    method: "PATCH",
+    headers: headers(),
+    body: JSON.stringify({ title }),
+  })
+  if (!response.ok) throw new Error(`Renaming ${sessionID} failed (${response.status}): ${await response.text()}`)
+}
+
+async function sessionTitle(e2e: OpenCodeE2E, sessionID: string): Promise<string | undefined> {
+  const info = await api<{ data: { title?: string } }>(e2e, `/api/session/${sessionID}`)
+  return info.data.title
+}
+
 async function waitForBrainAgent(e2e: OpenCodeE2E): Promise<void> {
   await waitFor(async () => {
     const agents = await api<{ data: Array<{ id: string }> }>(e2e, `/api/agent?${new URLSearchParams({ "location[directory]": e2e.workspace })}`)
@@ -160,7 +174,7 @@ test("Brain directs a lazily-created default Body, reads only shared files, hide
     const bodyID = ids.find((id) => id !== brainID)!
     expect(ids).toHaveLength(2)
     const bodyInfo = await api<{ data: { title?: string; model?: { providerID?: string; id?: string }; metadata?: Record<string, unknown> } }>(e2e, `/api/session/${bodyID}`)
-    expect(bodyInfo.data.title).toBe("Body for " + brainID)
+    expect(bodyInfo.data.title).toBe("Body For Brain E2E")
     expect(bodyInfo.data.model).toMatchObject({ providerID: "openai", id: "gpt-5.6-luna" })
     expect(bodyInfo.data.metadata?.cmuxNotify).toBe("muted")
 
@@ -534,8 +548,140 @@ test("Body model choice applies before creation and switches the existing Body",
     expect(ids2).toHaveLength(4)
     const body2ID = ids2.find((id) => id !== brainID && id !== created2.data.id && id !== bodyID)!
     const info2 = await api<{ data: { title?: string; model?: { providerID?: string; id?: string; variant?: string } } }>(e2e, "/api/session/" + body2ID)
-    expect(info2.data.title).toBe("Body for " + created2.data.id)
+    expect(info2.data.title).toBe("Body For Model Brain 2")
     expect(info2.data.model).toMatchObject({ providerID: "openai", id: "gpt-5.6-luna", variant: "high" })
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("Body title follows automatic and manual Brain titles without touching its own renames", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, ".."),
+    configure(config) {
+      config.model = "openai/gpt-5.6-luna"
+    },
+  })
+  try {
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "TITLE_TURN_1", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: "call_title_ask", name: ASK_BODY_TOOL, arguments: JSON.stringify({ message: "TITLE_TASK_1" }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_title_ask" }, response: { content: "TITLE_DISPATCHED" } })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /TITLE_TASK_1/, sequenceIndex: 0 },
+      response: { content: "TITLE_BODY_DONE" },
+    })
+    // Prepend last so the generated-title request wins over the turn fixtures.
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /Here is the (first message of the conversation|conversation so far)/ },
+      response: { content: "Auto Generated Brain Title" },
+    })
+    await waitForBrainAgent(e2e)
+    const created = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      agent: BRAIN_AGENT_ID,
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+    const brainID = created.data.id
+    await prompt(e2e, brainID, "TITLE_TURN_1")
+    const ids = await waitFor(async () => {
+      const list = await sessionIDs(e2e)
+      return list.length >= 2 ? list : false
+    }, "title test Body creation")
+    const bodyID = ids.find((id) => id !== brainID)!
+
+    await waitFor(async () => {
+      return (await sessionTitle(e2e, brainID)) === "Auto Generated Brain Title" &&
+        (await sessionTitle(e2e, bodyID)) === "Body For Auto Generated Brain Title"
+    }, "automatic Brain title mirrored to Body")
+
+    await renameSession(e2e, brainID, "Manual Brain Title")
+    await waitFor(async () => (await sessionTitle(e2e, bodyID)) === "Body For Manual Brain Title", "manual Brain rename mirrored to Body")
+
+    // Renaming the Body directly is not a Brain title change and must not recurse or get reset.
+    await renameSession(e2e, bodyID, "Custom Body Label")
+    await waitFor(async () => (await sessionTitle(e2e, bodyID)) === "Custom Body Label", "Body rename applied")
+    expect(await sessionTitle(e2e, brainID)).toBe("Manual Brain Title")
+
+    // A later Brain rename replaces an already custom Body title, without echoing the old target.
+    await renameSession(e2e, brainID, "Final Brain Title")
+    await waitFor(async () => (await sessionTitle(e2e, bodyID)) === "Body For Final Brain Title", "custom Body title updated from Brain")
+    expect(await sessionTitle(e2e, brainID)).toBe("Final Brain Title")
+
+    // Startup migration must leave a custom Body title alone when the Brain did not rename.
+    await renameSession(e2e, bodyID, "Custom Body Label")
+    await waitFor(async () => (await sessionTitle(e2e, bodyID)) === "Custom Body Label", "custom Body title before restart")
+    await e2e.restart()
+    await waitForBrainAgent(e2e)
+    await waitFor(async () => (await sessionTitle(e2e, bodyID)) === "Custom Body Label" &&
+      (await sessionTitle(e2e, brainID)) === "Final Brain Title", "custom Body title preserved across restart")
+
+    // Legacy auto-ID titles are safe to migrate from the Brain's current title on startup.
+    await renameSession(e2e, bodyID, "Body for " + brainID)
+    await waitFor(async () => (await sessionTitle(e2e, bodyID)) === "Body for " + brainID, "legacy auto title before restart")
+    await e2e.restart()
+    await waitForBrainAgent(e2e)
+    await waitFor(async () => (await sessionTitle(e2e, bodyID)) === "Body For Final Brain Title", "legacy auto title migrated on startup")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("session view RPC identifies uncreated Brain, bound Brain, Body and ordinary sessions", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, ".."),
+    configure(config) {
+      config.model = "openai/gpt-5.6-luna"
+    },
+  })
+  try {
+    addTurnFixtures(e2e, "VIEW_TURN_1", "VIEW_TASK_1", "VIEW_REPORT_1")
+    await waitForBrainAgent(e2e)
+    const created = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "View Brain",
+      agent: BRAIN_AGENT_ID,
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+    const brainID = created.data.id
+    const plain = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "Plain View",
+      agent: "build",
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+
+    const before = await brainRpc<any>(e2e, "getSessionView", { sessionID: brainID })
+    expect(before).toMatchObject({ role: "brain", brainSessionID: brainID, bodySessionID: null, hasBody: false })
+    expect(before.modelState?.defaultModel).toEqual({ providerID: "openai", modelID: "gpt-5.6-luna" })
+    expect(await brainRpc<any>(e2e, "getSessionView", { sessionID: plain.data.id })).toMatchObject({ role: "none", brainSessionID: null, bodySessionID: null, hasBody: false })
+
+    await prompt(e2e, brainID, "VIEW_TURN_1")
+    const ids = await waitFor(async () => {
+      const list = await sessionIDs(e2e)
+      return list.length === 3 ? list : false
+    }, "Brain, plain and created Body sessions")
+    const bodyID = ids.find((id) => id !== brainID && id !== plain.data.id)!
+
+    const brainView = await brainRpc<any>(e2e, "getSessionView", { sessionID: brainID })
+    expect(brainView).toMatchObject({ role: "brain", brainSessionID: brainID, bodySessionID: bodyID, hasBody: true })
+    expect(brainView.modelState?.bodyModel).toMatchObject({ providerID: "openai", modelID: "gpt-5.6-luna" })
+    const bodyView = await brainRpc<any>(e2e, "getSessionView", { sessionID: bodyID })
+    expect(bodyView).toEqual({
+      role: "body",
+      brainSessionID: brainID,
+      bodySessionID: bodyID,
+      hasBody: true,
+      modelState: null,
+    })
+
+    await deleteSession(e2e, bodyID)
+    await waitFor(async () => {
+      const current = await brainRpc<any>(e2e, "getSessionView", { sessionID: brainID })
+      return current.role === "brain" && current.hasBody === false && current.bodySessionID === null
+    }, "deleted Body removed from session view")
+    expect(await brainRpc<any>(e2e, "getSessionView", { sessionID: bodyID })).toMatchObject({ role: "none", brainSessionID: null, bodySessionID: null, hasBody: false })
   } finally {
     await e2e.close()
   }

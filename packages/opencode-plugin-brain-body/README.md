@@ -71,16 +71,30 @@ does not add a footer picker or remember agent switches.
 ## Body model
 
 - **Deterministic default.** A newly created Body always gets an explicit model: your saved
-  choice for that Brain if you made one, otherwise the configured global default model.
-  It never inherits the Brain session's model.
+  choice for that Brain first, otherwise the most recent Body model and reasoning variant
+  chosen in any Brain, otherwise the configured global default model. It never inherits the
+  Brain session's model.
 - **Blocked without a default.** If neither exists, Body creation is blocked at the first
   task that needs it — simply opening or switching to the Brain agent never triggers this.
   Brain receives a failure message; pick a model in the footer (below) and retry.
-- **Footer picker.** Brain sessions show `🤖 Body · <model>` in the prompt footer status
-  area. Clicking it opens the model picker. Choosing before the Body exists applies at
-  creation; choosing afterwards switches the existing Body session immediately, so the
-  next task uses the new model. The choice is stored per Brain session across restarts
-  and compactions, kept when the Body is deleted and recreated, and cleared with the Brain.
+- **Footer picker and status.** The footer shows only the peer. Brain sessions show compact
+  content such as `⠋ Body · <model> (<variant>)`; the model area is an independent left-click
+  target for the existing model picker. Choosing before the Body exists applies at creation;
+  choosing afterwards switches the existing Body immediately, so the next task uses the new
+  model. The choice is stored per Brain session across restarts and compactions, kept when
+  the Body is deleted and recreated, and cleared with the Brain.
+- **Footer navigation and narrow screens.** In Brain, clicking the `Body` status area focuses
+  the bound Body; a Body session shows only `<status> Brain` and focuses Brain when clicked.
+  Existing session tabs are reused, falling back to session routing when tabs are disabled.
+  Glyphs cover error, permission, question, retry, running spinner, queued, idle `○`,
+  unknown `?` and uncreated `–`; uncreated is display-only and ordinary sessions stay hidden.
+  Narrow terminals keep role and reasoning variant while truncating only the model name by
+  terminal column width.
+- **Title sync.** Body session titles follow the Brain title as `Body For <Brain title>`.
+  Automatic and manual Brain renames update the bound Body (including overriding a custom Body
+  title); empty or placeholder titles fall back to `Body For <Brain session ID>`. At startup
+  only legacy auto-ID titles (`Body for <Brain session ID>` / `Body For <Brain session ID>`)
+  migrate; custom Body titles are not overwritten with an old Brain title.
 
 ## Brain model memory
 

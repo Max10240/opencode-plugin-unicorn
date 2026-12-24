@@ -294,6 +294,15 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
 
     if (typeof context.rpc?.register === "function") {
       const rpcRegistration = await context.rpc.register(BrainBodyRpc, {
+        getSessionView: async (raw, request) => {
+          const sessionID = (raw as { sessionID?: unknown })?.sessionID
+          if (typeof sessionID !== "string" || !sessionID) return request.error("invalid", "Invalid session ID", {})
+          try {
+            return await service.sessionView(sessionID)
+          } catch (error) {
+            return request.error("invalid", describeError(error, "Could not read the Brain Body view"), {})
+          }
+        },
         getBodyModelState: async (raw, request) => {
           const sessionID = (raw as { sessionID?: unknown })?.sessionID
           if (typeof sessionID !== "string" || !sessionID) return request.error("invalid", "Invalid session ID", {})
@@ -449,6 +458,12 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
       }
     } catch (error) {
       warn("end-of-turn watchdog disabled", error)
+    }
+
+    // Migrate only this location's legacy auto-ID titles; custom titles and other locations stay intact.
+    for (const binding of store.listBindings()) {
+      if (!sameDirectory(binding.directory, locationDirectory)) continue
+      void service.migrateLegacyBodyTitle(binding.brainSessionID).catch((error) => warn("could not migrate Body title", error))
     }
 
     recentPollTimer = setInterval(() => {
@@ -666,6 +681,7 @@ async function watchSessionEvents(
           "session.model.selected",
           "session.agent.selected",
           "session.deleted",
+          "session.renamed",
           "session.moved",
           "session.execution.started",
           "session.execution.succeeded",
@@ -692,6 +708,11 @@ async function watchSessionEvents(
           forgetSessionState(sessionID)
           await service.cleanupDeletedSession(sessionID).catch(() => undefined)
           void controller?.onSessionDeleted(sessionID)
+          continue
+        }
+        if (typed.type === "session.renamed") {
+          // Per-Brain title updates are serialized in the service; never block unrelated session events.
+          void service.syncBodyTitle(sessionID, data.title).catch((error) => warn("could not sync Body title", error))
           continue
         }
         if (typed.type === "session.created" || typed.type === "session.model.selected" || typed.type === "session.agent.selected") {
