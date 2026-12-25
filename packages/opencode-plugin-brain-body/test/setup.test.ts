@@ -11,6 +11,8 @@ import {
   BRAIN_AGENT_COLOR,
   BRAIN_AGENT_DESCRIPTION,
   BRAIN_SYSTEM_PROMPT,
+  BODY_SESSION_PERMISSIONS,
+  CROSS_SESSION_TOOL_IDS,
   READ_SHARED_TOOL,
   REPLY_TO_BRAIN_DELIVERED,
   REPLY_TO_BRAIN_TOOL,
@@ -22,10 +24,18 @@ import {
   formatNotAFile,
 } from "../src/protocol.js"
 import { setupBrainBody } from "../src/setup.js"
+import { resolveSendMessageSender } from "../../opencode-plugin-send-message-across-sessions/src/protocol.js"
+import { resetSessionDirectoryForTests } from "../../opencode-plugin-send-message-across-sessions/src/session-directory.js"
+import { setupSendMessageAcrossSessions } from "../../opencode-plugin-send-message-across-sessions/src/setup.js"
 
 async function harness(
   configuredDefault: { providerID: string; modelID: string } | false = { providerID: "prov", modelID: "global-model" },
   initialAgents: Record<string, any> = {},
+  seed?: (input: {
+    workspace: string
+    storageEntries: Map<string, unknown>
+    sessionPermissions: Map<string, unknown>
+  }) => void,
 ) {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "brain-body-setup-"))
   const agents = new Map<string, any>([["build", {
@@ -44,6 +54,7 @@ async function harness(
   const switchCalls: any[] = []
   const updateCalls: any[] = []
   const sessionTitles = new Map<string, string | undefined>()
+  const sessionPermissions = new Map<string, unknown>()
   const events: any[] = []
   const eventWaiters = new Set<() => void>()
   const pushEvent = (event: any) => {
@@ -71,6 +82,7 @@ async function harness(
       id: sessionID,
       title: sessionTitles.get(sessionID),
       location: { directory: workspace },
+      ...(sessionPermissions.has(sessionID) ? { permissions: sessionPermissions.get(sessionID) } : {}),
       time: sessionID === "ses_brain" && brainBusy ? { busy: 200, idle: 100 } : { busy: 100, idle: 200 },
     }),
     create: async (input: any) => {
@@ -82,8 +94,14 @@ async function harness(
     },
     update: async (input: any) => {
       updateCalls.push(input)
-      sessionTitles.set(input.sessionID, input.title)
-      pushEvent({ type: "session.renamed", data: { sessionID: input.sessionID, title: input.title } })
+      if ("title" in input) {
+        sessionTitles.set(input.sessionID, input.title)
+        pushEvent({ type: "session.renamed", data: { sessionID: input.sessionID, title: input.title } })
+      }
+      if ("permissions" in input) {
+        sessionPermissions.set(input.sessionID, input.permissions)
+        pushEvent({ type: "session.permissions", data: { sessionID: input.sessionID, permissions: input.permissions } })
+      }
     },
     switchModel: async (input: any) => { switchCalls.push(input) },
     prompt: async (input: any) => { prompts.push(input) },
@@ -162,6 +180,7 @@ async function harness(
       },
     },
   } as any
+  seed?.({ workspace, storageEntries, sessionPermissions })
   const cleanup = await setupBrainBody(context)
   const hook = hooks.get("context")!
   return {
@@ -176,6 +195,7 @@ async function harness(
     switchCalls,
     updateCalls,
     sessionTitles,
+    sessionPermissions,
     context,
     cleanup,
     hook,
@@ -272,6 +292,9 @@ test("ask lazily creates one Body, delivers the exact template without IDs, and 
     expect(h.getCreates()).toBe(1)
     const binding = (h.storageEntries.get("brain-body/binding/brain/ses_brain") as any)
     expect(binding.bodySessionID).toBe("ses_body_1")
+    expect(h.createInputs[0].permissions).toEqual(BODY_SESSION_PERMISSIONS)
+    expect(h.createInputs[0].permissions).not.toContainEqual({ action: "send_message_across_sessions", resource: "*", effect: "deny" })
+    expect(h.createInputs[0].permissions).toContainEqual({ action: "list_online_sessions", resource: "*", effect: "deny" })
     expect(binding.sharedDirectory).toContain(path.join(h.workspace, ".opencode-plugin-brain"))
     expect(binding.sharedDirectory).not.toContain("ses_brain")
     expect(h.prompts).toEqual([{
@@ -310,7 +333,7 @@ test("ask lazily creates one Body, delivers the exact template without IDs, and 
       },
     }
     await h.hook(bodyInput)
-    expect(Object.keys(bodyInput.tools).sort()).toEqual(["bash", "read", REPLY_TO_BRAIN_TOOL].sort())
+    expect(Object.keys(bodyInput.tools).sort()).toEqual(["bash", "read", REPLY_TO_BRAIN_TOOL, "send_message_across_sessions"].sort())
     expect(bodyInput.system).toEqual([{ type: "text", text: "default prompt" }])
   } finally {
     await h.cleanup()
@@ -351,6 +374,181 @@ test("reply_to_brain delivers only for a bound Body and read_shared_files_for_br
     expect(directory.content).toBe(formatNotAFile("."))
     const beforeAsk = await readTool.execute({ path: "note.txt" }, { sessionID: "ses_brain_unbound", agent: "brain", progress: async () => {} })
     expect(beforeAsk.content).toBe(formatFileNotFound("note.txt"))
+  } finally {
+    await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("only a bound Body resolves its Brain as cross-session sender and unbind/cleanup drop it", async () => {
+  const h = await harness()
+  let cleaned = false
+  try {
+    const ask = h.tools.get(ASK_BODY_TOOL)
+    await ask.execute({ message: "TASK" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
+    expect(await resolveSendMessageSender("ses_body_1")).toEqual({ status: "resolved", senderSessionID: "ses_brain" })
+    expect(await resolveSendMessageSender("ses_normal")).toEqual({ status: "unresolved" })
+    expect(await resolveSendMessageSender("ses_brain")).toEqual({ status: "unresolved" })
+
+    await h.emitEvent({ type: "session.deleted", data: { sessionID: "ses_body_1" } })
+    await h.waitFor(() => !h.storageEntries.has("brain-body/binding/body/ses_body_1"), "Body unbind")
+    expect(await resolveSendMessageSender("ses_body_1")).toEqual({ status: "unresolved" })
+
+    await ask.execute({ message: "TASK_TWO" }, { sessionID: "ses_brain_2", agent: "brain", progress: async () => {} })
+    expect(await resolveSendMessageSender("ses_body_2")).toEqual({ status: "resolved", senderSessionID: "ses_brain_2" })
+    await h.cleanup()
+    cleaned = true
+    expect(await resolveSendMessageSender("ses_body_2")).toEqual({ status: "unresolved" })
+  } finally {
+    if (!cleaned) await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("two Brain/Body bindings send concurrently with isolated Brain senders", async () => {
+  resetSessionDirectoryForTests()
+  const h = await harness()
+  let cleanupSend: (() => Promise<void>) | undefined
+  try {
+    cleanupSend = await setupSendMessageAcrossSessions(h.context as any)
+    const ask = h.tools.get(ASK_BODY_TOOL)
+    await ask.execute({ message: "TASK_A" }, { sessionID: "ses_brain_a", agent: "brain", progress: async () => {} })
+    await ask.execute({ message: "TASK_B" }, { sessionID: "ses_brain_b", agent: "brain", progress: async () => {} })
+    const send = h.tools.get("send_message_across_sessions")
+    expect(send).toBeDefined()
+    h.prompts.length = 0
+    const toolContext = (sessionID: string) => ({ sessionID, progress: async () => {} })
+    const [left, right] = await Promise.all([
+      send.execute({ target_session_id: "ses_target", message: "FROM_A", need_reply: true }, toolContext("ses_body_1")),
+      send.execute({ target_session_id: "ses_target", message: "FROM_B", need_reply: true }, toolContext("ses_body_2")),
+    ])
+    expect(left.metadata).toMatchObject({ sent: true, target_session_id: "ses_target" })
+    expect(right.metadata).toMatchObject({ sent: true, target_session_id: "ses_target" })
+    expect(h.prompts).toHaveLength(2)
+    const promptA = h.prompts.find((prompt: any) => prompt.text.includes("FROM_A"))
+    const promptB = h.prompts.find((prompt: any) => prompt.text.includes("FROM_B"))
+    expect(promptA.text).toContain("Message from <ses_brain_a>")
+    expect(promptA.text).not.toContain("ses_body_1")
+    expect(promptA.text).not.toContain("ses_brain_b")
+    expect(promptB.text).toContain("Message from <ses_brain_b>")
+    expect(promptB.text).not.toContain("ses_body_2")
+    expect(promptB.text).not.toContain("ses_brain_a")
+  } finally {
+    await cleanupSend?.()
+    resetSessionDirectoryForTests()
+    await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("known Body validation failure or concurrent unbind returns sent:false without delivery or ID leak", async () => {
+  resetSessionDirectoryForTests()
+  const h = await harness()
+  let cleanupSend: (() => Promise<void>) | undefined
+  const originalGet = h.context.session.get
+  try {
+    cleanupSend = await setupSendMessageAcrossSessions(h.context as any)
+    const ask = h.tools.get(ASK_BODY_TOOL)
+    await ask.execute({ message: "TASK" }, { sessionID: "ses_brain", agent: "brain", progress: async () => {} })
+    const send = h.tools.get("send_message_across_sessions")
+    expect(send).toBeDefined()
+
+    let failBody = true
+    h.context.session.get = async (input: any) => {
+      if (failBody && input.sessionID === "ses_body_1") throw new Error("session unavailable")
+      return originalGet(input)
+    }
+    h.prompts.length = 0
+    const failed = await send.execute(
+      { target_session_id: "ses_target", message: "BLOCKED", need_reply: false },
+      { sessionID: "ses_body_1", progress: async () => {} },
+    )
+    expect(failed.metadata).toEqual({ sent: false })
+    expect(JSON.stringify(failed)).not.toContain("ses_body_1")
+    expect(h.prompts).toHaveLength(0)
+
+    failBody = false
+    let release!: () => void
+    let resolveStarted!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const started = new Promise<void>((resolve) => { resolveStarted = resolve })
+    h.context.session.get = async (input: any) => {
+      if (input.sessionID === "ses_body_1") {
+        resolveStarted()
+        await gate
+      }
+      return originalGet(input)
+    }
+    const pending = send.execute(
+      { target_session_id: "ses_target", message: "RACE", need_reply: false },
+      { sessionID: "ses_body_1", progress: async () => {} },
+    )
+    await started
+    await h.emitEvent({ type: "session.deleted", data: { sessionID: "ses_body_1" } })
+    await h.waitFor(() => !h.storageEntries.has("brain-body/binding/body/ses_body_1"), "Body unbound during validation")
+    release()
+    const raced = await pending
+    expect(raced.metadata).toEqual({ sent: false })
+    expect(JSON.stringify(raced)).not.toContain("ses_body_1")
+    expect(h.prompts).toHaveLength(0)
+  } finally {
+    h.context.session.get = originalGet
+    await cleanupSend?.()
+    resetSessionDirectoryForTests()
+    await h.cleanup()
+    await rm(h.workspace, { recursive: true, force: true })
+  }
+})
+
+test("startup migrates only the exact legacy Body permissions in this location", async () => {
+  const legacyPermissions = [
+    { action: REPLY_TO_BRAIN_TOOL, resource: "*", effect: "allow" },
+    { action: ASK_BODY_TOOL, resource: "*", effect: "deny" },
+    { action: READ_SHARED_TOOL, resource: "*", effect: "deny" },
+    { action: "question", resource: "*", effect: "deny" },
+    ...CROSS_SESSION_TOOL_IDS.map((action) => ({ action, resource: "*", effect: "deny" })),
+  ]
+  const customPermissions = [{ action: "bash", resource: "*", effect: "deny" }]
+  const h = await harness(
+    { providerID: "prov", modelID: "global-model" },
+    {},
+    ({ workspace, storageEntries, sessionPermissions }) => {
+      const bind = (suffix: string, directory: string) => {
+        const binding = {
+          brainSessionID: "ses_brain_" + suffix,
+          bodySessionID: "ses_body_" + suffix,
+          directory,
+          shareKey: "share_" + suffix,
+          sharedDirectory: path.join(directory, ".opencode-plugin-brain", "share_" + suffix),
+        }
+        storageEntries.set("brain-body/binding/brain/" + binding.brainSessionID, binding)
+        storageEntries.set("brain-body/binding/body/" + binding.bodySessionID, binding)
+      }
+      const extraPermissions = legacyPermissions.map((rule, index) => index === 0 ? { ...rule, custom: true } : rule)
+      bind("legacy", workspace)
+      bind("custom", workspace)
+      bind("extra", workspace)
+      bind("other", "/tmp/another-location")
+      sessionPermissions.set("ses_body_legacy", legacyPermissions)
+      sessionPermissions.set("ses_body_custom", customPermissions)
+      sessionPermissions.set("ses_body_extra", extraPermissions)
+      sessionPermissions.set("ses_body_other", legacyPermissions)
+    },
+  )
+  try {
+    await h.waitFor(
+      () => h.updateCalls.some((call: any) => call.sessionID === "ses_body_legacy" && Array.isArray(call.permissions)),
+      "legacy Body permissions migration",
+    )
+    await h.flush()
+    const extraPermissions = legacyPermissions.map((rule, index) => index === 0 ? { ...rule, custom: true } : rule)
+    expect(h.sessionPermissions.get("ses_body_legacy")).toEqual(BODY_SESSION_PERMISSIONS)
+    expect(h.sessionPermissions.get("ses_body_custom")).toEqual(customPermissions)
+    expect(h.sessionPermissions.get("ses_body_extra")).toEqual(extraPermissions)
+    expect(h.sessionPermissions.get("ses_body_other")).toEqual(legacyPermissions)
+    expect(h.updateCalls.filter((call: any) => call.sessionID === "ses_body_custom" && "permissions" in call)).toHaveLength(0)
+    expect(h.updateCalls.filter((call: any) => call.sessionID === "ses_body_extra" && "permissions" in call)).toHaveLength(0)
+    expect(h.updateCalls.filter((call: any) => call.sessionID === "ses_body_other" && "permissions" in call)).toHaveLength(0)
   } finally {
     await h.cleanup()
     await rm(h.workspace, { recursive: true, force: true })

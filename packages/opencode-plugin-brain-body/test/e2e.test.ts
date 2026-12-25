@@ -7,8 +7,10 @@ import { api, headers, prompt } from "../../opencode-plugin-show-img/test/e2e-ut
 import {
   ASK_BODY_DESCRIPTION,
   ASK_BODY_TOOL,
+  BODY_SESSION_PERMISSIONS,
   BRAIN_AGENT_ID,
   BRAIN_SYSTEM_PROMPT,
+  CROSS_SESSION_TOOL_IDS,
   READ_SHARED_DESCRIPTION,
   READ_SHARED_TOOL,
   REPLY_TO_BRAIN_TOOL,
@@ -404,7 +406,8 @@ test("Unicorn standalone integration hides overlapping cross-session tools from 
     expect(systemTexts(brainBody!)).toEqual([BRAIN_SYSTEM_PROMPT])
     expect(toolNames(bodyRequest!)).toContain(REPLY_TO_BRAIN_TOOL)
     expect(toolNames(bodyRequest!)).toContain("read")
-    for (const hidden of [ASK_BODY_TOOL, READ_SHARED_TOOL, "send_message_across_sessions", "list_online_sessions", "opencode_session_create", "opencode_session_prompt"]) {
+    expect(toolNames(bodyRequest!)).toContain("send_message_across_sessions")
+    for (const hidden of [ASK_BODY_TOOL, READ_SHARED_TOOL, "list_online_sessions", "opencode_session_create", "opencode_session_prompt"]) {
       expect(toolNames(bodyRequest!)).not.toContain(hidden)
     }
 
@@ -422,6 +425,252 @@ test("Unicorn standalone integration hides overlapping cross-session tools from 
     for (const hidden of [ASK_BODY_TOOL, READ_SHARED_TOOL, REPLY_TO_BRAIN_TOOL]) {
       expect(toolNames(normalBody)).not.toContain(hidden)
     }
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("bound Body sends cross-session messages as its Brain while replies still route to Brain", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn"),
+    pluginOptions: {
+      features: {
+        recommendedOpencodeConfig: false,
+        sessionRecord: false,
+        imageGen: false,
+        notepad: false,
+        showImg: false,
+        promptSearch: false,
+        sessionSearch: false,
+        sensitiveEncrypt: false,
+        sensitiveProtection: false,
+        opencodeGoUsage: false,
+        infiniteLoop: false,
+        delayedQueue: false,
+        retry: false,
+        recall: false,
+        memories: false,
+        collapseTranscript: false,
+        cmuxNotify: false,
+        ttft: false,
+        nonBlocking: false,
+      },
+    },
+    configure(config) {
+      config.model = "openai/gpt-5.6-luna"
+    },
+  })
+  try {
+    await waitForBrainAgent(e2e)
+    const target = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "Send Target",
+      agent: "compaction-e2e",
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+    const targetID = target.data.id
+    const created = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "Send Brain",
+      agent: BRAIN_AGENT_ID,
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+    const brainID = created.data.id
+
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: "SEND_FLOW_START", sequenceIndex: 0 },
+      response: { toolCalls: [{ id: "call_send_flow_ask", name: ASK_BODY_TOOL, arguments: JSON.stringify({ message: "SEND_FLOW_TASK" }) }] },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_send_flow_ask" }, response: { content: "SEND_FLOW_DISPATCHED" } })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /SEND_FLOW_TASK/, sequenceIndex: 0 },
+      response: {
+        toolCalls: [{
+          id: "call_send_flow_body",
+          name: "send_message_across_sessions",
+          arguments: JSON.stringify({ target_session_id: targetID, message: "BODY_TO_TARGET", need_reply: true }),
+        }],
+      },
+    })
+    e2e.proxy.mock.prependFixture({
+      match: { toolCallId: "call_send_flow_body" },
+      response: {
+        toolCalls: [{
+          id: "call_send_flow_fail",
+          name: "send_message_across_sessions",
+          arguments: JSON.stringify({ target_session_id: "ses_missing_target", message: "BODY_TO_MISSING", need_reply: false }),
+        }],
+      },
+    })
+    e2e.proxy.mock.prependFixture({
+      match: { toolCallId: "call_send_flow_fail" },
+      response: {
+        toolCalls: [{ id: "call_send_flow_report", name: REPLY_TO_BRAIN_TOOL, arguments: JSON.stringify({ message: "SEND_FLOW_BODY_REPORT" }) }],
+      },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_send_flow_report" }, response: { content: "SEND_FLOW_BODY_DONE" } })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /BODY_TO_TARGET/, sequenceIndex: 0 },
+      response: {
+        toolCalls: [{
+          id: "call_send_flow_reply",
+          name: "send_message_across_sessions",
+          arguments: JSON.stringify({ target_session_id: brainID, message: "TARGET_TO_BRAIN", need_reply: false }),
+        }],
+      },
+    })
+    e2e.proxy.mock.prependFixture({ match: { toolCallId: "call_send_flow_reply" }, response: { content: "SEND_FLOW_TARGET_DONE" } })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /TARGET_TO_BRAIN/, sequenceIndex: 0 },
+      response: { content: "SEND_FLOW_BRAIN_REPLY_DONE" },
+    })
+    e2e.proxy.mock.prependFixture({
+      match: { userMessage: /Message from your Body:\nSEND_FLOW_BODY_REPORT/, sequenceIndex: 0 },
+      response: { content: "SEND_FLOW_BRAIN_REPORT_DONE" },
+    })
+
+    await prompt(e2e, brainID, "SEND_FLOW_START")
+    const ids = await waitFor(async () => {
+      const list = await sessionIDs(e2e)
+      return list.length === 3 ? list : false
+    }, "Brain, target and Body sessions")
+    const bodyID = ids.find((id) => id !== brainID && id !== targetID)!
+
+    const bodyRequest = await waitFor(async () => {
+      const requests = e2e.proxy.mock.getRequests().map((entry) => entry.body as any)
+      return requests.find((body) => JSON.stringify(body.messages ?? []).includes("SEND_FLOW_TASK") && toolNames(body).includes(REPLY_TO_BRAIN_TOOL)) ?? false
+    }, "Body model request")
+    expect(toolNames(bodyRequest)).toContain("send_message_across_sessions")
+    for (const hidden of [ASK_BODY_TOOL, READ_SHARED_TOOL, "list_online_sessions", "opencode_session_create", "opencode_session_prompt", "question"]) {
+      expect(toolNames(bodyRequest)).not.toContain(hidden)
+    }
+
+    const bodyExport = await waitFor(async () => {
+      const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, "/api/experimental/session/" + bodyID + "/export")
+      const tools = exported.data.messages
+        .flatMap((message) => message.content ?? [])
+        .filter((part: any) => part.type === "tool" && part.name === "send_message_across_sessions")
+      return tools.length === 2 && tools.every((part: any) => part.state?.status === "completed") ? exported : false
+    }, "Body cross-session tool success and failure results")
+    const bodyTools = bodyExport.data.messages
+      .flatMap((message) => message.content ?? [])
+      .filter((part: any) => part.type === "tool" && part.name === "send_message_across_sessions")
+    expect(bodyTools[0].state.metadata).toMatchObject({ sent: true, target_session_id: targetID, delivery: "steer" })
+    expect(JSON.stringify(bodyTools[0].state.content)).toContain("Message sent to " + targetID)
+    expect(bodyTools[1].state.metadata).toMatchObject({ sent: false })
+    expect(JSON.stringify(bodyTools[1].state.content)).toContain("Message delivery failed")
+    expect(JSON.stringify(bodyExport.data.messages)).not.toContain("TARGET_TO_BRAIN")
+
+    const targetExport = await waitFor(async () => {
+      const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, "/api/experimental/session/" + targetID + "/export")
+      const serialized = JSON.stringify(exported.data.messages)
+      return serialized.includes("BODY_TO_TARGET") && serialized.includes("SEND_FLOW_TARGET_DONE") ? exported : false
+    }, "Target received Brain-authored message and replied")
+    const targetSerialized = JSON.stringify(targetExport.data.messages)
+    expect(targetSerialized).toContain("Message from <" + brainID + ">")
+    expect(targetSerialized).toContain("BODY_TO_TARGET")
+    expect(targetSerialized).not.toContain(bodyID)
+    const targetReply = targetExport.data.messages
+      .flatMap((message) => message.content ?? [])
+      .find((part: any) => part.type === "tool" && part.name === "send_message_across_sessions")
+    expect(targetReply?.state?.status).toBe("completed")
+    expect(targetReply?.state?.metadata).toMatchObject({ sent: true, target_session_id: brainID })
+
+    const brainExport = await waitFor(async () => {
+      const exported = await api<{ data: { messages: Array<Record<string, any>> } }>(e2e, "/api/experimental/session/" + brainID + "/export")
+      const serialized = JSON.stringify(exported.data.messages)
+      return serialized.includes("TARGET_TO_BRAIN") && serialized.includes("SEND_FLOW_BRAIN_REPLY_DONE") ? exported : false
+    }, "Brain received target reply")
+    const brainSerialized = JSON.stringify(brainExport.data.messages)
+    expect(brainSerialized).toContain("Message from <" + targetID + ">")
+    expect(brainSerialized).not.toContain(bodyID)
+    expect(brainSerialized).not.toContain("BODY_TO_TARGET")
+  } finally {
+    await e2e.close()
+  }
+})
+
+test("restart upgrades legacy Body permissions so an existing Body can use cross-session send", async () => {
+  const e2e = await createOpenCodeE2E({
+    pluginPackage: path.resolve(import.meta.dir, "../../opencode-plugin-unicorn"),
+    pluginOptions: {
+      features: {
+        recommendedOpencodeConfig: false,
+        sessionRecord: false,
+        imageGen: false,
+        notepad: false,
+        showImg: false,
+        promptSearch: false,
+        sessionSearch: false,
+        sensitiveEncrypt: false,
+        sensitiveProtection: false,
+        opencodeGoUsage: false,
+        infiniteLoop: false,
+        delayedQueue: false,
+        retry: false,
+        recall: false,
+        memories: false,
+        collapseTranscript: false,
+        cmuxNotify: false,
+        ttft: false,
+        nonBlocking: false,
+      },
+    },
+    configure(config) {
+      config.model = "openai/gpt-5.6-luna"
+    },
+  })
+  try {
+    addTurnFixtures(e2e, "LEGACY_TURN_1", "LEGACY_TASK_1", "LEGACY_REPORT_1")
+    await waitForBrainAgent(e2e)
+    const created = await api<{ data: { id: string } }>(e2e, "/api/session", {
+      title: "Legacy Permissions Brain",
+      agent: BRAIN_AGENT_ID,
+      model: { providerID: "openai", id: "gpt-5.6-luna" },
+      location: { directory: e2e.workspace },
+    })
+    const brainID = created.data.id
+    await prompt(e2e, brainID, "LEGACY_TURN_1")
+    await waitFor(async () => e2e.proxy.mock.getRequests().some((entry) => JSON.stringify(entry.body).includes("Message from your Body:\\nLEGACY_REPORT_1")), "initial Body report")
+    const ids = await waitFor(async () => {
+      const list = await sessionIDs(e2e)
+      return list.length === 2 ? list : false
+    }, "initial Brain and Body")
+    const bodyID = ids.find((id) => id !== brainID)!
+    const getPermissions = async () => {
+      const info = await api<{ data: { permissions?: unknown } }>(e2e, "/api/session/" + bodyID)
+      return info.data.permissions
+    }
+    expect(await getPermissions()).toEqual([...BODY_SESSION_PERMISSIONS])
+
+    const legacyPermissions = [
+      { action: REPLY_TO_BRAIN_TOOL, resource: "*", effect: "allow" },
+      { action: ASK_BODY_TOOL, resource: "*", effect: "deny" },
+      { action: READ_SHARED_TOOL, resource: "*", effect: "deny" },
+      { action: "question", resource: "*", effect: "deny" },
+      ...CROSS_SESSION_TOOL_IDS.map((action) => ({ action, resource: "*", effect: "deny" })),
+    ]
+    const patched = await fetch(e2e.baseURL + "/api/session/" + bodyID, {
+      method: "PATCH",
+      headers: headers(),
+      body: JSON.stringify({ permissions: legacyPermissions }),
+    })
+    expect(patched.ok).toBe(true)
+    await waitFor(async () => JSON.stringify(await getPermissions()) === JSON.stringify(legacyPermissions), "legacy Body permissions installed")
+
+    await e2e.restart()
+    await waitForBrainAgent(e2e)
+    await waitFor(async () => JSON.stringify(await getPermissions()) === JSON.stringify(BODY_SESSION_PERMISSIONS), "legacy Body permissions migration after restart")
+
+    addTurnFixtures(e2e, "LEGACY_TURN_2", "LEGACY_TASK_2", "LEGACY_REPORT_2")
+    await prompt(e2e, brainID, "LEGACY_TURN_2")
+    const bodyRequest = await waitFor(async () => {
+      const requests = e2e.proxy.mock.getRequests().map((entry) => entry.body as any)
+      return requests.find((body) => JSON.stringify(body.messages ?? []).includes("LEGACY_TASK_2") && toolNames(body).includes(REPLY_TO_BRAIN_TOOL)) ?? false
+    }, "Body request after permission migration")
+    expect(toolNames(bodyRequest)).toContain("send_message_across_sessions")
+    expect(toolNames(bodyRequest)).not.toContain("list_online_sessions")
+    expect(toolNames(bodyRequest)).not.toContain("opencode_session_create")
   } finally {
     await e2e.close()
   }

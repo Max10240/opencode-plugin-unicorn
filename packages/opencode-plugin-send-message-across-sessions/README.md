@@ -84,7 +84,9 @@ Just ask the agent in plain language:
 > Ask the backend session what shape the `/users` response will have, then adapt our client types.
 
 The agent uses `list_online_sessions` to find the target and `send_message_across_sessions` to deliver the message. If
-it does not know which session you mean, it returns the list and asks you to choose.
+it does not know which session you mean, it returns the list and asks you to choose. When a session bound as a
+Brain-body Body calls the send tool, the sender marker uses its Brain session ID so replies route to Brain; ordinary
+sessions keep their own sender ID.
 
 `list_online_sessions` returns up to 20 root peer sessions per page; subagent children are omitted. Pass `offset` to
 page through larger lists; the result metadata includes `total` and the next offset. The list is served from an

@@ -2,6 +2,7 @@ import { waitUntil, yieldTask } from "../../../test/support/wait.js"
 import { beforeEach, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool"
+import { registerSendMessageSenderResolver } from "../src/protocol.js"
 import { MESSAGE_PREFIX, MESSAGE_SUFFIX, REPLY_REQUEST, SEND_TOOL_DESCRIPTION, setupSendMessageAcrossSessions } from "../src/setup.js"
 import { acquireSessionDirectory, listOnlineSessions, listOnlineSessionsAcrossContexts, resetSessionDirectoryForTests } from "../src/session-directory.js"
 
@@ -129,6 +130,137 @@ test("reports a failed send without claiming the message was delivered", async (
     expect(result.content).toContain("Message delivery failed")
     expect(result.metadata).toMatchObject({ sent: false, error: "target offline" })
   } finally {
+    await cleanup()
+  }
+})
+
+test("a registered sender mapping applies only to the actual caller and ignores model input", async () => {
+  const prompts: Array<Record<string, unknown>> = []
+  const { registered, cleanup } = await setup(async (input) => {
+    prompts.push(input)
+  })
+  const unregister = registerSendMessageSenderResolver((sessionID) =>
+    sessionID === SENDER_ID ? { status: "resolved", senderSessionID: "ses_brain" } : undefined
+  )
+  try {
+    const result = await send(registered, {
+      target_session_id: TARGET_ID,
+      message: "from body",
+      need_reply: true,
+      sender: "ses_forged",
+    })
+    expect(prompts[0]).toMatchObject({ sessionID: TARGET_ID, delivery: "steer" })
+    expect(prompts[0]?.text).toBe(`${MESSAGE_PREFIX} <ses_brain>${MESSAGE_SUFFIX}: from body${REPLY_REQUEST}`)
+    expect(result.metadata).toMatchObject({ sent: true, target_session_id: TARGET_ID, delivery: "steer" })
+    expect(result.metadata.text).toContain("<ses_brain>")
+    expect(result.metadata.text).not.toContain("ses_forged")
+
+    // An ordinary caller keeps its own identity and also keeps actual-caller target validation.
+    const tool = registered.get("send_message_across_sessions")!
+    const ordinary = await tool.execute(
+      { target_session_id: TARGET_ID, message: "ordinary", need_reply: false, sender: "ses_brain" },
+      { sessionID: "ses_other", progress: async () => {} } as unknown as ToolContext,
+    ) as any
+    expect(prompts[1]?.text).toBe(`${MESSAGE_PREFIX} <ses_other>${MESSAGE_SUFFIX}: ordinary`)
+    expect(ordinary.metadata.text).toContain("<ses_other>")
+    expect(ordinary.metadata.text).not.toContain("ses_brain")
+
+    const self = await send(registered, { target_session_id: SENDER_ID, message: "self", need_reply: false })
+    expect(self.metadata.sent).toBe(false)
+    expect(prompts).toHaveLength(2)
+  } finally {
+    unregister()
+    await cleanup()
+  }
+})
+
+test("resolved senders keep failure results with the actual caller and fall back after unregister", async () => {
+  const prompts: Array<Record<string, unknown>> = []
+  let shouldFail = true
+  const { registered, cleanup } = await setup(async (input) => {
+    if (shouldFail) throw new Error("target offline")
+    prompts.push(input)
+  })
+  const unregister = registerSendMessageSenderResolver((sessionID) =>
+    sessionID === SENDER_ID ? { status: "resolved", senderSessionID: "ses_brain" } : undefined
+  )
+  try {
+    const failed = await send(registered, { target_session_id: TARGET_ID, message: "hello", need_reply: false })
+    expect(failed.content).toContain("Message delivery failed")
+    expect(failed.metadata).toMatchObject({ sent: false, error: "target offline" })
+
+    shouldFail = false
+    unregister()
+    unregister()
+    const fallback = await send(registered, { target_session_id: TARGET_ID, message: "fallback", need_reply: false })
+    expect(prompts[0]?.text).toBe(`${MESSAGE_PREFIX} <${SENDER_ID}>${MESSAGE_SUFFIX}: fallback`)
+    expect(fallback.metadata.sent).toBe(true)
+  } finally {
+    unregister()
+    await cleanup()
+  }
+})
+
+test("blocked bindings fail closed while unrelated resolver errors do not affect other callers", async () => {
+  const prompts: Array<Record<string, unknown>> = []
+  const { registered, cleanup } = await setup(async (input) => {
+    prompts.push(input)
+  })
+  const unregisterThrowing = registerSendMessageSenderResolver(() => {
+    throw new Error("unrelated resolver failure")
+  })
+  const unregisterBlocked = registerSendMessageSenderResolver((sessionID) =>
+    sessionID === SENDER_ID ? { status: "blocked" } : undefined
+  )
+  try {
+    const blocked = await send(registered, { target_session_id: TARGET_ID, message: "blocked", need_reply: false })
+    expect(blocked.metadata).toEqual({ sent: false })
+    expect(blocked.content).toContain("not sent")
+    expect(JSON.stringify(blocked)).not.toContain(SENDER_ID)
+    expect(prompts).toHaveLength(0)
+
+    const tool = registered.get("send_message_across_sessions")!
+    const ordinary = await tool.execute(
+      { target_session_id: TARGET_ID, message: "ordinary", need_reply: false },
+      { sessionID: "ses_other", progress: async () => {} } as unknown as ToolContext,
+    ) as any
+    expect(ordinary.metadata.sent).toBe(true)
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]?.text).toBe(`${MESSAGE_PREFIX} <ses_other>${MESSAGE_SUFFIX}: ordinary`)
+  } finally {
+    unregisterBlocked()
+    unregisterThrowing()
+    await cleanup()
+  }
+})
+
+test("unregistering during validation blocks instead of falling back to the Body identity", async () => {
+  const prompts: Array<Record<string, unknown>> = []
+  const { registered, cleanup } = await setup(async (input) => {
+    prompts.push(input)
+  })
+  let release!: () => void
+  let resolveStarted!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const started = new Promise<void>((resolve) => { resolveStarted = resolve })
+  const unregister = registerSendMessageSenderResolver(async (sessionID) => {
+    if (sessionID !== SENDER_ID) return undefined
+    resolveStarted()
+    await gate
+    return { status: "resolved", senderSessionID: "ses_brain" }
+  })
+  try {
+    const pending = send(registered, { target_session_id: TARGET_ID, message: "racing", need_reply: false })
+    await started
+    unregister()
+    release()
+    const result = await pending
+    expect(result.metadata).toEqual({ sent: false })
+    expect(JSON.stringify(result)).not.toContain(SENDER_ID)
+    expect(prompts).toHaveLength(0)
+  } finally {
+    unregister()
+    release()
     await cleanup()
   }
 })

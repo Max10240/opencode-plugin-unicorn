@@ -1,6 +1,7 @@
 import {
   CROSS_SESSION_TOOL_IDS,
   MESSAGE_PREFIX,
+  SEND_TOOL,
 } from "@max10240/opencode-plugin-send-message-across-sessions/protocol"
 
 export const BRAIN_AGENT_ID = "brain"
@@ -141,8 +142,11 @@ export function formatBodyReport(message: string): string {
 ${message}`
 }
 
-/** Tools hidden from a bound Body so reply_to_brain is its only route back to its Brain. */
+/** Every cross-session tool ID from the send-message plugin. */
 export { CROSS_SESSION_TOOL_IDS }
+
+/** Cross-session tools still hidden from a bound Body; it may send as its Brain, but cannot list or create peers. */
+export const BODY_DISABLED_CROSS_SESSION_TOOL_IDS = CROSS_SESSION_TOOL_IDS.filter((id) => id !== SEND_TOOL)
 
 export type PermissionRule = {
   readonly action: string
@@ -168,18 +172,43 @@ export const NON_BRAIN_TOOL_DENY_PERMISSIONS: readonly PermissionRule[] = [
   { action: REPLY_TO_BRAIN_TOOL, resource: "*", effect: "deny" },
 ]
 
-/**
- * Session policy for a lazily created Body (default agent): allow only reply_to_brain among
- * Brain/Body tools, and deny generic cross-session messaging so the reply path stays unique.
- */
-export const BODY_SESSION_PERMISSIONS: readonly PermissionRule[] = [
+const BODY_BASE_PERMISSIONS: readonly PermissionRule[] = [
   { action: REPLY_TO_BRAIN_TOOL, resource: "*", effect: "allow" },
   { action: ASK_BODY_TOOL, resource: "*", effect: "deny" },
   { action: READ_SHARED_TOOL, resource: "*", effect: "deny" },
   // The Body never asks the user directly; questions go through Brain instead.
   { action: "question", resource: "*", effect: "deny" },
+]
+
+/**
+ * Session policy for a lazily created Body (default agent): allow reply_to_brain and
+ * send_message_across_sessions with its Brain as sender; keep list/official peers hidden.
+ */
+export const BODY_SESSION_PERMISSIONS: readonly PermissionRule[] = [
+  ...BODY_BASE_PERMISSIONS,
+  ...BODY_DISABLED_CROSS_SESSION_TOOL_IDS.map((action): PermissionRule => ({ action, resource: "*", effect: "deny" })),
+]
+
+const LEGACY_BODY_SESSION_PERMISSIONS: readonly PermissionRule[] = [
+  ...BODY_BASE_PERMISSIONS,
   ...CROSS_SESSION_TOOL_IDS.map((action): PermissionRule => ({ action, resource: "*", effect: "deny" })),
 ]
+
+/** Upgrade only the exact legacy plugin policy; custom Body session permissions stay untouched. */
+export function upgradeLegacyBodyPermissions(value: unknown): readonly PermissionRule[] | undefined {
+  if (!Array.isArray(value) || value.length !== LEGACY_BODY_SESSION_PERMISSIONS.length) return undefined
+  const matches = LEGACY_BODY_SESSION_PERMISSIONS.every((expected, index) => {
+    const rule = value[index] as Partial<PermissionRule> | null | undefined
+    if (rule === null || typeof rule !== "object" || Array.isArray(rule)) return false
+    const keys = Object.keys(rule)
+    return keys.length === 3 &&
+      keys.every((key) => key === "action" || key === "resource" || key === "effect") &&
+      rule.action === expected.action &&
+      rule.resource === expected.resource &&
+      rule.effect === expected.effect
+  })
+  return matches ? BODY_SESSION_PERMISSIONS : undefined
+}
 
 /** Session metadata marking a Body as a background session for cmux-notify. */
 export const BODY_SESSION_METADATA = { cmuxNotify: "muted" } as const

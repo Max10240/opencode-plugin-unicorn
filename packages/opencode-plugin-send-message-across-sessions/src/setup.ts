@@ -1,7 +1,7 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result as ToolResult } from "@opencode/plugin/promise/tool"
 import { registerSendMessageControl } from "./control.js"
-import { LIST_TOOL, MESSAGE_PREFIX, MESSAGE_SUFFIX, REPLY_REQUEST, SEND_TOOL } from "./protocol.js"
+import { LIST_TOOL, MESSAGE_PREFIX, MESSAGE_SUFFIX, REPLY_REQUEST, SEND_TOOL, resolveSendMessageSender } from "./protocol.js"
 import { acquireSessionDirectory, listOnlineSessions, listRootOnlineSessionsAcrossContexts } from "./session-directory.js"
 import { resolveDisabledTools } from "./tool-policy.js"
 
@@ -68,15 +68,21 @@ export async function setupSendMessageAcrossSessions(context: PluginContext) {
         },
         execute: async (rawInput, tool) => {
           const input = rawInput as SendMessageInput
-          const available = await listRootOnlineSessionsAcrossContexts(context, tool.sessionID)
+          const callerSessionID = tool.sessionID
+          const available = await listRootOnlineSessionsAcrossContexts(context, callerSessionID)
           if (!input.target_session_id) return selectionResult(available)
 
-          if (input.target_session_id === tool.sessionID)
+          if (input.target_session_id === callerSessionID)
             return { content: "Cannot send a cross-session message to the current session.", metadata: { sent: false } }
 
           const target = available.find((session) => session.id === input.target_session_id)
-
-          const text = `${MESSAGE_PREFIX} <${tool.sessionID}>${MESSAGE_SUFFIX}: ${input.message}${input.need_reply === true ? REPLY_REQUEST : ""}`
+          // Only internal plugin mappings for the actual caller may change the visible sender.
+          const sender = await resolveSendMessageSender(callerSessionID)
+          if (sender.status === "blocked") {
+            return { content: "Message not sent: this bound Body's Brain could not be verified.", metadata: { sent: false } }
+          }
+          const senderSessionID = sender.status === "resolved" ? sender.senderSessionID : callerSessionID
+          const text = `${MESSAGE_PREFIX} <${senderSessionID}>${MESSAGE_SUFFIX}: ${input.message}${input.need_reply === true ? REPLY_REQUEST : ""}`
           const delivery = input.delivery === "queue" ? "queue" : "steer"
           try {
             await context.session.prompt({

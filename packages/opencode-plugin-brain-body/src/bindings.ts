@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { realpathSync } from "node:fs"
-import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS, BRAIN_AGENT_ID, bodyTitleForBrain, formatBodyReport, formatBrainTask, isAutoBodyTitleForBrain, modelVariantIDs, type ModelRef } from "./protocol.js"
+import { ASK_BODY_NO_DEFAULT_MODEL, BODY_SESSION_METADATA, BODY_SESSION_PERMISSIONS, BRAIN_AGENT_ID, bodyTitleForBrain, formatBodyReport, formatBrainTask, isAutoBodyTitleForBrain, modelVariantIDs, upgradeLegacyBodyPermissions, type ModelRef } from "./protocol.js"
 import { createShareKey, ensureSharedDirectory, removeSharedDirectory, sharedDirectoryPath } from "./shared-directory.js"
 
 export interface BrainBodyBinding {
@@ -348,6 +348,16 @@ export class BrainBodyService {
       if (body?.title === nextTitle) return
       await (this.context.session as any).update?.({ sessionID: binding.bodySessionID, title: nextTitle })
     })
+  }
+
+  /** Remove the legacy send-message deny only when the Body still has the exact plugin policy. */
+  async migrateLegacyBodyPermissions(bodySessionID: string): Promise<void> {
+    const binding = this.store.getByBody(bodySessionID)
+    if (!binding || binding.bodySessionID !== bodySessionID || !this.ownsBinding(binding)) return
+    const body = await this.context.session.get({ sessionID: bodySessionID as never }) as { permissions?: unknown } | undefined
+    const permissions = upgradeLegacyBodyPermissions(body?.permissions)
+    if (!permissions) return
+    await (this.context.session as any).update?.({ sessionID: bodySessionID, permissions })
   }
 
   /** Refresh a Body title only while it still equals the auto title assigned at creation. */

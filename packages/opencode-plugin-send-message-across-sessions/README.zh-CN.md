@@ -78,7 +78,7 @@
 > 问一下后端 session，`/users` 接口的响应结构会是什么样，然后把我们的 client 类型改好。
 
 Agent 会用 `list_online_sessions` 找到目标，再用 `send_message_across_sessions` 发送。如果它不知道你指哪个 session，会先把
-列表返回给你选择。
+列表返回给你选择。当已绑定的 Brain-body Body 调用发送工具时，发送者标记使用其 Brain 的 session ID，因此回复会路由到 Brain；普通 session 仍使用自己的 ID。
 
 `list_online_sessions` 每页最多返回 20 个根 peer session，不包含子 agent 会话；列表更大时传 `offset` 翻页，结果 metadata 包含 `total` 和下一页 offset。列表由事件维护的内存目录提供，工具执行期间不会查询会话数据库。
 

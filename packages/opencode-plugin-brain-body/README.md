@@ -15,14 +15,16 @@ directory, created lazily on the first task, which does all perception, research
   and Code Mode tool is hidden from its requests.
 - **Fixed pairing.** The first `ask_body_to_do` creates one Body session (configured default agent, default model) in the
   Brain's project location and persists the binding. Compaction, restarts, and later turns keep the same pair.
-- **Self-contained reply path.** The bound Body gets `reply_to_brain` and loses generic cross-session messaging
-  tools, so it has one unambiguous way to report back. Other sessions keep the normal tool set.
+- **Self-contained reply path.** The bound Body gets `reply_to_brain` and may use `send_message_across_sessions`
+  with its Brain as the visible sender; listing and official cross-session tools stay hidden. Other sessions keep
+  the normal tool set.
 - **Shared review directory.** Files for Brain review go under `.opencode-plugin-brain/<opaque-key>/` in the
   project directory. Brain can read relative or absolute paths only inside that directory; path traversal and
   symlink escapes are rejected. The directory is ignored through the repository's `.git/info/exclude`, never by
   editing `.gitignore`.
-- **No session IDs in prompts or messages.** Brain and Body never receive each other's session ID, and tool calls
-  carry only the message (or the path for Brain's reader).
+- **No session IDs in Brain/Body prompts or reports.** Brain and Body never receive each other's session ID, and
+  their internal tool calls carry only the message (or the path for Brain's reader). When the Body uses
+  `send_message_across_sessions`, the standard sender marker shows its Brain's session ID so replies route to Brain.
 
 ## Install
 
@@ -118,7 +120,7 @@ does not add a footer picker or remember agent switches.
 - Deleting the Brain removes its binding and shared review directory. Deleting the Body removes the binding and
   directory; the next task lazily creates a fresh Body.
 - A forked Brain gets a new session ID, so it does not inherit the parent's Body; its first task creates its own.
-- The Body keeps normal work tools; only the overlapping cross-session messaging tools are hidden. Its sessions are marked `cmuxNotify: "muted"` so cmux completion/failure notifications stay with the Brain session, and the `question` tool is disabled — the Body asks Brain instead of the user.
+- The Body keeps normal work tools and may call `send_message_across_sessions`, which identifies the sender as its Brain session so recipients reply to Brain; cross-session listing and official create/prompt tools stay hidden. Its sessions are marked `cmuxNotify: "muted"` so cmux completion/failure notifications stay with the Brain session, and the `question` tool is disabled — the Body asks Brain instead of the user.
 - The end-of-turn watchdog shares the cmux-notify controller: it reminds the Body to report only after the Body's execution truly ends with no pending input or watched background work, so queued follow-up turns do not trigger a premature reminder.
 - Sharing one OpenCode server is required for the Brain and Body to exchange messages.
 

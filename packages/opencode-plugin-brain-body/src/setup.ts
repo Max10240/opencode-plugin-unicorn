@@ -1,6 +1,7 @@
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result as ToolResult } from "@opencode/plugin/promise/tool"
 import { CmuxNotifyController, type BackgroundJob, type BackgroundWork } from "@max10240/opencode-plugin-cmux-notify/controller"
+import { registerSendMessageSenderResolver } from "@max10240/opencode-plugin-send-message-across-sessions/protocol"
 import { realpathSync } from "node:fs"
 import { readFile, realpath } from "node:fs/promises"
 import { BrainBodyService, BrainBodyStore, bodyReportText, brainTaskText } from "./bindings.js"
@@ -22,7 +23,7 @@ import {
   BRAIN_BODY_TOOL_IDS,
   BRAIN_SYSTEM_PROMPT,
   NON_BRAIN_TOOL_DENY_PERMISSIONS,
-  CROSS_SESSION_TOOL_IDS,
+  BODY_DISABLED_CROSS_SESSION_TOOL_IDS,
   READ_SHARED_DESCRIPTION,
   READ_SHARED_PATH_DESCRIPTION,
   READ_SHARED_TOOL,
@@ -267,6 +268,31 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
   }
   let watchdog: CmuxNotifyController | undefined
   const cleanups: Disposable[] = []
+  const unregisterSendMessageSender = registerSendMessageSenderResolver(async (sessionID) => {
+    // Ordinary sessions are excluded synchronously without reading any session state.
+    const binding = store.getByBody(sessionID)
+    if (!binding || binding.bodySessionID !== sessionID || !sameDirectory(binding.directory, locationDirectory)) return undefined
+    try {
+      const view = await service.sessionView(sessionID)
+      const current = store.getByBody(sessionID)
+      if (
+        view.role === "body" &&
+        view.brainSessionID &&
+        view.brainSessionID === binding.brainSessionID &&
+        current?.bodySessionID === sessionID &&
+        current.brainSessionID === view.brainSessionID &&
+        sameDirectory(current.directory, locationDirectory)
+      ) {
+        return { status: "resolved", senderSessionID: view.brainSessionID } as const
+      }
+    } catch {}
+    return { status: "blocked" } as const
+  })
+  cleanups.push({
+    dispose: async () => {
+      unregisterSendMessageSender()
+    },
+  })
   cleanups.push({
     dispose: async () => {
       recentBrainDisposed = true
@@ -388,7 +414,7 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
         return
       }
       if (sessionID && store.getByBody(sessionID)) {
-        hideTools(tools, [ASK_BODY_TOOL, READ_SHARED_TOOL, "question", ...CROSS_SESSION_TOOL_IDS])
+        hideTools(tools, [ASK_BODY_TOOL, READ_SHARED_TOOL, "question", ...BODY_DISABLED_CROSS_SESSION_TOOL_IDS])
         return
       }
       hideTools(tools, BRAIN_BODY_TOOL_IDS)
@@ -460,10 +486,11 @@ export async function setupBrainBody(context: BrainBodyPluginContext): Promise<(
       warn("end-of-turn watchdog disabled", error)
     }
 
-    // Migrate only this location's legacy auto-ID titles; custom titles and other locations stay intact.
+    // Migrate only this location's legacy auto-ID titles and exact legacy Body permissions.
     for (const binding of store.listBindings()) {
       if (!sameDirectory(binding.directory, locationDirectory)) continue
       void service.migrateLegacyBodyTitle(binding.brainSessionID).catch((error) => warn("could not migrate Body title", error))
+      void service.migrateLegacyBodyPermissions(binding.bodySessionID).catch((error) => warn("could not migrate Body permissions", error))
     }
 
     recentPollTimer = setInterval(() => {
